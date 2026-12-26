@@ -1574,7 +1574,9 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
             .Ok(n) => { st = n },
             .Err(e) => match e {
                 .Discard(n) if sh.subshell == 0 => {
-                    if sh.o.errexit { fail .Exit(n) }
+                    // born-2li
+                    // Ctrl-C at the prompt comes back to the prompt, `set -e` or not.
+                    if sh.o.errexit && n != 130 { fail .Exit(n) }
                     st = n
                     sh.last = n
                     sh.noerr = false

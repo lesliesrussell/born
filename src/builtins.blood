@@ -1556,7 +1556,11 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 0
             } }
             if eintr {
-                poll_signals(mut sh)?
+                // born-2li
+                // Ctrl-C leaves from here, so the terminal is put right first.
+                let r = try poll_signals(mut sh)
+                if r is .Err(_) && tty && (silent || max != std.u64.MAX) { let _ = Sys.tcsetattr(fd, 1, saved) }
+                r?
                 continue
             }
             if n <= 0 {
@@ -1663,6 +1667,17 @@ priv fn rest_field(o: std.bytes.Bytes, prot: Vec<bool>, ifs: str, p0: u64) -> st
     std.text.from_utf8_lossy(o.view_range(p, n))
 }
 
+// born-2li
+/// Reads what is there, seeing to signals that come first. An error counts as the end.
+priv fn read_on(mut sh: Sh, fd: i32, mut b: Vec<u8>) -> i64 needs { World } fails { Ctl } {
+    while true {
+        let n: i64 = try { Sys.read(fd, mut b)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { 0 } }
+        if n != -4 { return n }
+        poll_signals(mut sh)?
+    }
+    0
+}
+
 priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let trim = false
     let delim: u8 = '\n'
@@ -1703,11 +1718,18 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
         return 1
     }
     let all = std.bytes.Bytes.new()
-    if max == 0 { all = slurp(fd) } else {
+    if max == 0 {
+        let b = Vec.zeroed_u8(16384)
+        while true {
+            let got = read_on(mut sh, fd, mut b)?
+            if got <= 0 { break }
+            all.push_bytes(b.view_of()[0..got.to_u64()])
+        }
+    } else {
         let b = Vec.zeroed_u8(1)
         let seen: u64 = 0
         while seen < max + skip {
-            if (Sys.read(fd, mut b) ?? 0) <= 0 { break }
+            if read_on(mut sh, fd, mut b)? <= 0 { break }
             all.push_byte(b[0])
             if b[0] == delim { seen += 1 }
         }
