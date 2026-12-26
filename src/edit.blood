@@ -86,7 +86,7 @@ priv fn prompt(mut sh: Sh, s: str) -> str needs { World } fails { Ctl } { prompt
 
 // ---- the editor ----
 
-struct Ed { fresh: bool, back: i32, buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str }
+struct Ed { fresh: bool, back: i32, buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str, vi: Vi }
 
 enum Got1 { Line { s: str }, Eof, Cancel }
 
@@ -190,6 +190,20 @@ priv fn erase(mut e: Ed, a: u64, b: u64) {
     e.cur = a
 }
 
+// born-n6u
+priv fn cut_start(mut e: Ed) {
+    e.kill = e.buf[..e.cur].clone()
+    erase(mut e, 0, e.cur)
+}
+
+priv fn cut_word(mut e: Ed) {
+    let a = e.cur
+    while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
+    while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
+    e.kill = e.buf[a..e.cur].clone()
+    erase(mut e, a, e.cur)
+}
+
 priv fn word_left(e: Ed) -> u64 {
     let i = e.cur
     while i > 0 && !is_name(e.buf.byte(i - 1)) && e.buf.byte(i - 1) < 128 { i -= 1 }
@@ -210,8 +224,80 @@ priv fn browse(sh: Sh, mut e: Ed, up: bool) {
     if up { if e.hi == 0 { return } } else if e.hi >= n { return }
     if e.hi == n { e.draft = e.buf.clone() }
     e.hi = if up { e.hi - 1 } else { e.hi + 1 }
+    // born-n6u
+    // `u` works on one line, not across the history.
+    e.vi.undo.clear()
     e.buf = if e.hi == n { e.draft.clone() } else { sh.hist[e.hi].clone() }
     e.cur = e.buf.len()
+}
+
+/// What an arrow, Home, End or Delete key does, once its `ESC [` or `ESC O` has been read.
+priv fn special_key(sh: Sh, mut e: Ed) needs { Sys } {
+    let c = key()
+    let num: i32 = 0
+    while c >= '0' && c <= '9' || c == ';' {
+        num = if c == ';' { 0 } else { num * 10 + c - '0' }
+        c = key()
+    }
+    match c {
+        'A' => browse(sh, mut e, true),
+        'B' => browse(sh, mut e, false),
+        'C' => { e.cur = if num > 1 { word_right(e) } else if e.cur < e.buf.len() { e.buf.next_grapheme(e.cur) } else { e.cur } },
+        'D' => { e.cur = if num > 1 { word_left(e) } else if e.cur > 0 { e.buf.prev_grapheme(e.cur) } else { 0 } },
+        'H' => { e.cur = 0 },
+        'F' => { e.cur = e.buf.len() },
+        '~' => match num {
+            1 | 7 => { e.cur = 0 },
+            4 | 8 => { e.cur = e.buf.len() },
+            3 => { if e.cur < e.buf.len() { erase(mut e, e.cur, e.buf.next_grapheme(e.cur)) } },
+            _ => {},
+        },
+        _ => {},
+    }
+}
+
+/// Was that a bare Escape? The rest of a special key follows it at once.
+priv fn vi_alone(mut e: Ed) -> bool needs { Sys } {
+    if !e.vi.queue.is_empty() || e.vi.replaying { return true }
+    let p = PollFd { fd: 0, events: 1, revents: 0 }
+    if Sys.poll(mut p, 1, 50) <= 0 { return true }
+    let c = key()
+    if c == '[' || c == 'O' { return false }
+    e.vi.queue.push(c)
+    true
+}
+
+/// Opens `$VISUAL`, `$EDITOR` or vi on `text`. Gives the new text, or nothing if the editor failed.
+priv fn edit_text(mut sh: Sh, text: str) -> Option<str> needs { World } {
+    let t = cs("${std.sys.Env.var("TMPDIR") ?? "/tmp"}/born-edit.XXXXXX")
+    let fd = Sys.mkstemp(mut t) ?? -1
+    if fd < 0 {
+        warn(sh, "cannot create a temporary file")
+        return .None
+    }
+    puts(fd, "$text\n")
+    let _ = Sys.close(fd)
+    let path = std.text.from_utf8_lossy(t.view_of()[0..std.bytes.find_byte(t.view_of(), 0, t.len(), 0)])
+    let ed = get_or(sh, "VISUAL", "")
+    if ed.is_empty() { ed = get_or(sh, "EDITOR", "") }
+    if ed.is_empty() { ed = "vi" }
+    let last = sh.last
+    let _ = guard(mut sh, "$ed ${quote_single(path)}")
+    let ok = sh.last == 0
+    sh.last = last
+    let out: Option<str> = .None
+    if ok {
+        let f = Sys.open(cs(path), O_CLOEXEC, 0) ?? -1
+        if f >= 0 {
+            let got = std.text.from_utf8_lossy(slurp(f))
+            // Only the final newlines go: a blank before them may matter.
+            while got.ends_with("\n") { got = got[..(got.len() - 1)].clone() }
+            out = .Some(move got)
+            let _ = Sys.close(f)
+        }
+    }
+    let _ = Sys.unlink(cs(path))
+    out
 }
 
 /// Reads one edited line with the terminal in raw mode.
@@ -222,12 +308,66 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     let t = Term { w: saved.w }
     Sys.cfmakeraw(mut t)
     let _ = Sys.tcsetattr(0, 1, t)
-    let e = Ed { fresh: true, back: 0, buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: "", tabs: 0, hi: sh.hist.len(), draft: "" }
+    let e = Ed { fresh: true, back: 0, buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: sh.cut.clone(), tabs: 0, hi: sh.hist.len(), draft: "", vi: std.mem.replace(mut sh.vi, vi_new()) }
     draw(mut e)
     let out: Got1 = .Eof
     while true {
-        let k = if e.back != 0 { std.mem.replace(mut e.back, 0) } else { key() }
+        // born-n6u
+        let k = if e.back != 0 { std.mem.replace(mut e.back, 0) } else if sh.o.vi { vi_key(mut e) } else { key() }
         if k == -2 { continue }
+        if sh.o.vi && (e.vi.cmd || k == 27 || k == 22) {
+            if !e.vi.cmd && k == 22 {
+                // Ctrl-V: the next key as it is.
+                let c = vi_key(mut e)
+                insert(mut e, vi_char(mut e, c))
+                draw(mut e)
+                continue
+            }
+            if k == 27 && !vi_alone(mut e) {
+                // An arrow or other special key, not a bare Escape. Such a key ends what `.` repeats.
+                e.vi.recording = false
+                let ins = !e.vi.cmd
+                let was = (e.buf.clone(), e.cur, e.hi)
+                special_key(sh, mut e)
+                if !ins {
+                    if e.hi != was.2 { e.cur = 0 } else if e.buf != was.0 { e.vi.undo.push((was.0.clone(), was.1)) }
+                    vi_settle(mut e)
+                }
+                draw(mut e)
+                continue
+            }
+            if !e.vi.cmd {
+                vi_escape(mut e)
+                if e.vi.queue.is_empty() { draw(mut e) }
+                continue
+            }
+            let did = vi_command(mut sh, mut e, k)
+            if did is .Editor {
+                let _ = Sys.tcsetattr(0, 1, saved)
+                puts(1, "\r\n")
+                if edit_text(mut sh, e.buf) is .Some(t) {
+                    e.buf = t.clone()
+                    puts(1, "$t\r\n")
+                    out = .Line(move t)
+                    break
+                }
+                let _ = Sys.tcsetattr(0, 1, t)
+                e.fresh = true
+                e.row = 0
+                draw(mut e)
+                continue
+            }
+            if did is .Edited {
+                let p = PollFd { fd: 0, events: 1, revents: 0 }
+                if e.vi.queue.is_empty() && Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
+                continue
+            }
+            k = if did is .Submit { 13 } else if did is .Cancel { 3 } else { 4 }
+            if did is .Eof { e.buf = "" }
+        } else if sh.o.vi && k == 4 && !e.buf.is_empty() {
+            // In vi mode Ctrl-D accepts the line.
+            k = 13
+        }
         if k == -1 { break }
         if k != 9 { e.tabs = 0 }
         match k {
@@ -259,17 +399,8 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
                 e.kill = e.buf[e.cur..].clone()
                 erase(mut e, e.cur, e.buf.len())
             },
-            21 => {
-                e.kill = e.buf[..e.cur].clone()
-                erase(mut e, 0, e.cur)
-            },
-            23 => {
-                let a = e.cur
-                while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
-                while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
-                e.kill = e.buf[a..e.cur].clone()
-                erase(mut e, a, e.cur)
-            },
+            21 => cut_start(mut e),
+            23 => cut_word(mut e),
             25 => insert(mut e, e.kill.clone()),
             12 => {
                 puts(1, "\x1b[H\x1b[2J")
@@ -283,27 +414,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             27 => {
                 let a = key()
                 if a == '[' || a == 'O' {
-                    let c = key()
-                    let num: i32 = 0
-                    while c >= '0' && c <= '9' || c == ';' {
-                        num = if c == ';' { 0 } else { num * 10 + c - '0' }
-                        c = key()
-                    }
-                    match c {
-                        'A' => browse(sh, mut e, true),
-                        'B' => browse(sh, mut e, false),
-                        'C' => { e.cur = if num > 1 { word_right(e) } else if e.cur < e.buf.len() { e.buf.next_grapheme(e.cur) } else { e.cur } },
-                        'D' => { e.cur = if num > 1 { word_left(e) } else if e.cur > 0 { e.buf.prev_grapheme(e.cur) } else { 0 } },
-                        'H' => { e.cur = 0 },
-                        'F' => { e.cur = e.buf.len() },
-                        '~' => match num {
-                            1 | 7 => { e.cur = 0 },
-                            4 | 8 => { e.cur = e.buf.len() },
-                            3 => { if e.cur < e.buf.len() { erase(mut e, e.cur, e.buf.next_grapheme(e.cur)) } },
-                            _ => {},
-                        },
-                        _ => {},
-                    }
+                    special_key(sh, mut e)
                 } else if a == 'b' {
                     e.cur = word_left(e)
                 } else if a == 'f' {
@@ -333,9 +444,16 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
         }
         // During a paste, draw once at the end rather than after every character.
         let p = PollFd { fd: 0, events: 1, revents: 0 }
-        if e.back != 0 || Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
+        if e.back != 0 || e.vi.queue.is_empty() && Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
     }
     let _ = Sys.tcsetattr(0, 1, saved)
+    sh.cut = e.kill.clone()
+    e.vi.cmd = false
+    e.vi.recording = false
+    e.vi.replaying = false
+    e.vi.queue.clear()
+    e.vi.undo.clear()
+    sh.vi = std.mem.replace(mut e.vi, vi_new())
     out
 }
 

@@ -19,7 +19,7 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
         }
         so: Shopts { extglob: false, nullglob: false, dotglob: false, failglob: false, globstar: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit_errexit: false }
         shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false
-        sigs: false, pending: [], procs: [], orphans: [], parks: [], fed: false, deadly: [], touched: [], deaf: [], was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
+        sigs: false, pending: [], procs: [], orphans: [], parks: [], fed: false, deadly: [], touched: [], deaf: [], was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, vi: vi_new(), cut: "", reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
         rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
         tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", args_set: false, cmd: ""
     }
@@ -260,7 +260,7 @@ priv fn interactive(mut sh: Sh, login: bool, rc: str) -> i32 needs { World } {
     sh.o.interactive = true
     sh.o.histexpand = true
     sh.o.history = true
-    sh.o.emacs = true
+    sh.o.emacs = !sh.o.vi
     shopt_set(mut sh, "expand_aliases", true)
     if Sys.isatty(0) == 1 {
         // Take the terminal: our own process group, in the foreground.

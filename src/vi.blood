@@ -1,0 +1,580 @@
+// born-n6u
+/// Vi keys for the line editor (`set -o vi`): an insert mode, and a command mode entered with Escape.
+namespace born
+
+/// What the editor does after a command-mode key.
+enum Did { Edited, Submit, Cancel, Eof, Editor }
+
+/// What `.` repeats, and what `u` goes back to.
+struct Vi {
+    /// Command mode?
+    cmd: bool
+    /// Keys to be read before the keyboard, as when `.` replays a change.
+    queue: Vec<i32>
+    /// The keys of the last change, and of the one under way.
+    dot: Vec<i32>
+    rec: Vec<i32>
+    recording: bool
+    replaying: bool
+    undo: Vec<(str, u64)>
+    /// The last `f`, `F`, `t` or `T`, and its target.
+    find: u8
+    target: str
+    /// The last `/` or `?` pattern, and which of the two it was.
+    pat: str
+    back: bool
+    /// Ctrl-C came while a command was waiting for a key.
+    stop: bool
+}
+
+priv fn vi_new() -> Vi {
+    Vi {
+        cmd: false, queue: [], dot: [], rec: [], recording: false, replaying: false, undo: [], find: 0, target: "", pat: "", back: true, stop: false
+    }
+}
+
+/// The next key: a queued one, or one typed.
+priv fn vi_key(mut e: Ed) -> i32 needs { Sys } {
+    let k: i32 = -2
+    if e.vi.queue.try_remove(0) is .Some(q) { k = q } else {
+        while k == -2 { k = key() }
+        if k == 3 { e.vi.stop = true }
+    }
+    if e.vi.recording { e.vi.rec.push(k) }
+    k
+}
+
+/// One whole character whose first byte is `k`.
+priv fn vi_char(mut e: Ed, k: i32) -> str needs { Sys } {
+    if k < 0 { return "" }
+    let b: Vec<u8> = [k.to_u8()]
+    while b.len() < std.text.scalar_len(b[0]) {
+        let m = vi_key(mut e)
+        if m < 0 { break }
+        b.push(m.to_u8())
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+priv fn vi_save(mut e: Ed) {
+    if e.vi.undo.len() >= 500 { let _ = e.vi.undo.try_remove(0) }
+    e.vi.undo.push((e.buf.clone(), e.cur))
+}
+
+/// In command mode the cursor sits on a character, never past the last.
+priv fn vi_settle(mut e: Ed) { if e.cur >= e.buf.len() && e.cur > 0 { e.cur = e.buf.prev_grapheme(e.buf.len()) } }
+
+/// Escape in insert mode: back to command mode, one to the left.
+priv fn vi_escape(mut e: Ed) {
+    e.vi.cmd = true
+    if e.cur > 0 { e.cur = e.buf.prev_grapheme(e.cur) }
+    if e.vi.recording {
+        e.vi.recording = false
+        e.vi.dot = std.mem.take(mut e.vi.rec)
+    }
+    e.vi.replaying = false
+}
+
+/// Blank 0, word character 1, punctuation 2. With `big`, everything that isn't blank is one kind.
+priv fn vi_kind(s: str, i: u64, big: bool) -> u8 {
+    let c = s.byte(i)
+    if c == ' ' || c == '\t' || c == '\n' { 0 } else if big || is_name(c) || c >= 128 { 1 } else { 2 }
+}
+
+priv fn vi_word(s: str, i0: u64, big: bool) -> u64 {
+    let i = i0
+    let n = s.len()
+    if i >= n { return n }
+    let k = vi_kind(s, i, big)
+    if k != 0 { while i < n && vi_kind(s, i, big) == k { i = s.next_grapheme(i) } }
+    while i < n && vi_kind(s, i, big) == 0 { i += 1 }
+    i
+}
+
+/// The last character of this word, or of the next when already there. `stay`: `cw` counts the present one.
+priv fn vi_end(s: str, i0: u64, big: bool, stay: bool) -> u64 {
+    let n = s.len()
+    if i0 >= n { return i0 }
+    let i = if stay { i0 } else { s.next_grapheme(i0) }
+    while i < n && vi_kind(s, i, big) == 0 { i += 1 }
+    if i >= n { return s.prev_grapheme(n) }
+    let k = vi_kind(s, i, big)
+    while s.next_grapheme(i) < n && vi_kind(s, s.next_grapheme(i), big) == k { i = s.next_grapheme(i) }
+    i
+}
+
+priv fn vi_back(s: str, i0: u64, big: bool) -> u64 {
+    let i = i0
+    while i > 0 && vi_kind(s, s.prev_grapheme(i), big) == 0 { i = s.prev_grapheme(i) }
+    if i == 0 { return 0 }
+    let k = vi_kind(s, s.prev_grapheme(i), big)
+    while i > 0 && vi_kind(s, s.prev_grapheme(i), big) == k { i = s.prev_grapheme(i) }
+    i
+}
+
+/// Where `f`, `F`, `t` or `T` lands.
+priv fn vi_find(s: str, cur: u64, how: u8, c: str, count: u64, again: bool) -> Option<u64> {
+    if c.is_empty() || s.is_empty() { return .None }
+    let fwd = how == 'f' || how == 't'
+    let i = cur
+    // Repeating `t` must not stick to the character it already stands beside.
+    if again && how == 't' && i < s.len() { i = s.next_grapheme(i) }
+    if again && how == 'T' && i > 0 { i = s.prev_grapheme(i) }
+    // A count beyond the last one found stops there.
+    let at0: Option<u64> = .None
+    for _ in 0..count {
+        let hit = false
+        if fwd {
+            while i < s.len() && !hit {
+                i = s.next_grapheme(i)
+                hit = i < s.len() && s[i..s.next_grapheme(i)].clone() == c
+            }
+        } else {
+            while i > 0 && !hit {
+                i = s.prev_grapheme(i)
+                hit = s[i..s.next_grapheme(i)].clone() == c
+            }
+        }
+        if !hit { break }
+        at0 = .Some(i)
+    }
+    let .Some(i) = at0 else { return .None }
+    .Some(if how == 't' { s.prev_grapheme(i) } else if how == 'T' { s.next_grapheme(i) } else { i })
+}
+
+/// The bracket matching the first one at or after the cursor.
+priv fn vi_match(s: str, cur: u64) -> Option<u64> {
+    let i = cur
+    while i < s.len() && !"()[]{}".contains(s[i..s.next_grapheme(i)].clone()) { i = s.next_grapheme(i) }
+    if i >= s.len() { return .None }
+    let c = s.byte(i)
+    let fwd = c == '(' || c == '[' || c == '{'
+    let mate: u8 = match c { '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', _ => '{' }
+    let depth: u64 = 0
+    while true {
+        if s.byte(i) == c { depth += 1 }
+        if s.byte(i) == mate {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+        if fwd {
+            i += 1
+            if i >= s.len() { return .None }
+        } else {
+            if i == 0 { return .None }
+            i -= 1
+        }
+    }
+    .None
+}
+
+/// Where motion `k` leads, and whether an operator takes the character there too.
+priv fn vi_motion(mut e: Ed, k: i32, count: u64, op: u8) -> Option<(u64, bool)> needs { Sys } {
+    let s = e.buf.clone()
+    let i = e.cur
+    let n = s.len()
+    match k {
+        'h' | 8 | 127 => {
+            if i == 0 { return .None }
+            for _ in 0..count { if i > 0 { i = s.prev_grapheme(i) } }
+        },
+        'l' | ' ' => {
+            if i >= n || op == 0 && s.next_grapheme(i) >= n { return .None }
+            for _ in 0..count { if i < n { i = s.next_grapheme(i) } }
+        },
+        '0' => { i = 0 },
+        '^' => {
+            i = 0
+            while i < n && vi_kind(s, i, true) == 0 { i += 1 }
+        },
+        '$' => { i = n },
+        '|' => {
+            i = 0
+            for _ in 1..count { if i < n { i = s.next_grapheme(i) } }
+        },
+        'w' | 'W' => {
+            // `cw` stops at the end of the word, as `ce` does.
+            if op == 'c' && i < n && vi_kind(s, i, true) != 0 {
+                for t in 0..count { i = vi_end(s, i, k == 'W', t == 0) }
+                return .Some((i, true))
+            }
+            // On a blank it takes just that one.
+            if op == 'c' && i < n && count == 1 { return .Some((i, true)) }
+            for _ in 0..count { i = vi_word(s, i, k == 'W') }
+        },
+        'e' | 'E' => {
+            if i >= n { return .None }
+            for _ in 0..count { i = vi_end(s, i, k == 'E', false) }
+            return .Some((i, true))
+        },
+        'b' | 'B' => {
+            if i == 0 { return .None }
+            for _ in 0..count { i = vi_back(s, i, k == 'B') }
+        },
+        'f' | 'F' | 't' | 'T' => {
+            let c = vi_key(mut e)
+            if c == 27 || c == 3 || c < 0 { return .None }
+            e.vi.find = k.to_u8()
+            e.vi.target = vi_char(mut e, c)
+            let Some(x) = vi_find(s, i, e.vi.find, e.vi.target, count, false) else { return .None }
+            return .Some((x, k == 'f' || k == 't'))
+        },
+        ';' | ',' => {
+            let how = e.vi.find
+            if how == 0 { return .None }
+            if k == ',' { how = if how < 'a' { how + 32 } else { how - 32 } }
+            let Some(x) = vi_find(s, i, how, e.vi.target, count, true) else { return .None }
+            return .Some((x, how == 'f' || how == 't'))
+        },
+        '%' => {
+            let Some(x) = vi_match(s, i) else { return .None }
+            return .Some((x, true))
+        },
+        _ => { return .None },
+    }
+    .Some((i, false))
+}
+
+/// Starts inserting. The change goes on until Escape.
+priv fn vi_insert(mut e: Ed) { e.vi.cmd = false }
+
+/// Steps through history looking for the last pattern. `^` at its start means the start of the line.
+priv fn vi_seek(sh: Sh, mut e: Ed, older: bool) -> bool {
+    if e.vi.pat.is_empty() { return false }
+    let n = sh.hist.len()
+    let i = e.hi
+    while true {
+        if older { if i == 0 { return false } } else if i + 1 >= n { return false }
+        i = if older { i - 1 } else { i + 1 }
+        if if e.vi.pat.starts_with("^") { sh.hist[i].starts_with(e.vi.pat[1..].clone()) } else { sh.hist[i].contains(e.vi.pat) } { break }
+    }
+    if e.hi == n { e.draft = e.buf.clone() }
+    e.hi = i
+    e.vi.undo.clear()
+    e.buf = sh.hist[i].clone()
+    e.cur = 0
+    true
+}
+
+/// Reads the pattern after `/` or `?` on a line of its own. False when given up.
+priv fn vi_ask(mut e: Ed, lead: str) -> bool needs { Sys } {
+    let ps = e.ps.clone()
+    let buf = std.mem.take(mut e.buf)
+    let cur = e.cur
+    e.ps = lead.clone()
+    e.cur = 0
+    let ok = false
+    while true {
+        draw(mut e)
+        let k = vi_key(mut e)
+        if k == 13 || k == 10 {
+            ok = true
+            break
+        }
+        if k == 27 || k == 3 || k < 0 || (k == 8 || k == 127) && e.buf.is_empty() { break }
+        if k == 8 || k == 127 { erase(mut e, e.buf.prev_grapheme(e.cur), e.cur) } else if k >= 32 { insert(mut e, vi_char(mut e, k)) }
+    }
+    // An empty pattern repeats the last one.
+    if ok && !e.buf.is_empty() { e.vi.pat = e.buf.clone() }
+    e.ps = move ps
+    e.buf = move buf
+    e.cur = cur
+    ok
+}
+
+/// Swaps the case of the character at the cursor and steps over it.
+priv fn vi_toggle(mut e: Ed) {
+    if e.cur >= e.buf.len() { return }
+    let b = e.buf.next_grapheme(e.cur)
+    let c = e.buf[e.cur..b].clone()
+    let at0 = e.cur
+    erase(mut e, at0, b)
+    insert(mut e, if c.upper() != c { c.upper() } else { c.lower() })
+}
+
+/// Takes one command-mode key, and any that belong to it.
+priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
+    let k = k0
+    e.vi.stop = false
+    if !e.vi.replaying { e.vi.rec = [k] }
+    e.vi.recording = !e.vi.replaying
+    let given = false
+    let count: u64 = 0
+    while k >= '1' && k <= '9' || given && k == '0' {
+        given = true
+        count = std.num.min(count * 10 + (k - '0').to_u64(), 100000)
+        k = vi_key(mut e)
+    }
+    if !given { count = 1 }
+    let did: Did = .Edited
+    // Did it change the line, so that `.` should repeat it?
+    let change = false
+    let ok = true
+    match k {
+        13 | 10 => { did = .Submit },
+        3 => { did = .Cancel },
+        4 => { did = if e.buf.is_empty() { .Eof } else { .Submit } },
+        -1 => { did = .Eof },
+        27 => {},
+        'i' | 'a' | 'I' | 'A' => {
+            vi_save(mut e)
+            if k == 'a' && e.cur < e.buf.len() { e.cur = e.buf.next_grapheme(e.cur) }
+            if k == 'I' { e.cur = if vi_motion(mut e, '^', 1, 0) is .Some(m) { m.0 } else { 0 } }
+            if k == 'A' { e.cur = e.buf.len() }
+            vi_insert(mut e)
+            return .Edited
+        },
+        'c' | 'd' | 'y' | 'C' | 'D' | 'Y' | 's' | 'S' | 'x' | 'X' => {
+            let op: u8 = match k { 'c' | 'C' | 's' | 'S' => 'c', 'y' | 'Y' => 'y', _ => 'd' }
+            let a = e.cur
+            let b = e.cur
+            ok = true
+            if k == 'C' || k == 'D' || k == 'Y' { b = e.buf.len() } else if k == 'S' {
+                a = 0
+                b = e.buf.len()
+            } else if k == 's' || k == 'x' {
+                for _ in 0..count { if b < e.buf.len() { b = e.buf.next_grapheme(b) } }
+                if a == b && k == 'x' { ok = false }
+            } else if k == 'X' {
+                for _ in 0..count { if a > 0 { a = e.buf.prev_grapheme(a) } }
+                if a == b { ok = false }
+            } else {
+                let m = vi_key(mut e)
+                let more: u64 = 0
+                while m >= '1' && m <= '9' || more > 0 && m == '0' {
+                    more = std.num.min(more * 10 + (m - '0').to_u64(), 100000)
+                    m = vi_key(mut e)
+                }
+                if more > 0 { count = std.num.min(count * more, 100000) }
+                if m == k {
+                    a = 0
+                    b = e.buf.len()
+                } else if vi_motion(mut e, m, count, op) is .Some(t) {
+                    if t.0 < e.cur { a = t.0 } else { b = t.0 }
+                    if t.1 && b < e.buf.len() { b = e.buf.next_grapheme(b) }
+                    // `%` backwards takes the bracket it started on as well.
+                    if m == '%' && t.0 < e.cur && e.cur < e.buf.len() { b = e.buf.next_grapheme(e.cur) }
+                } else { ok = false }
+            }
+            if ok {
+                if op != 'y' { vi_save(mut e) }
+                if a < b { e.kill = e.buf[a..b].clone() }
+                if op != 'y' {
+                    erase(mut e, a, b)
+                    change = true
+                }
+                if op == 'c' {
+                    vi_insert(mut e)
+                    return .Edited
+                }
+            }
+        },
+        'r' => {
+            let c = vi_key(mut e)
+            let b = e.cur
+            let n: u64 = 0
+            while n < count && b < e.buf.len() {
+                b = e.buf.next_grapheme(b)
+                n += 1
+            }
+            if c == 27 || c == 3 || c < 0 || n == 0 { ok = false }
+            if ok {
+                let t = vi_char(mut e, c)
+                vi_save(mut e)
+                let a = e.cur
+                erase(mut e, a, b)
+                insert(mut e, t.repeat(n))
+                e.cur = e.buf.prev_grapheme(e.cur)
+                change = true
+            }
+        },
+        'R' => {
+            vi_save(mut e)
+            // Overwrites until Escape. `over` holds what Backspace puts back: place, old text, new length.
+            let over: Vec<(u64, str, u64)> = []
+            while true {
+                let c = vi_key(mut e)
+                if c == 27 || c == 3 || c < 0 { break }
+                if c == 13 || c == 10 {
+                    e.vi.recording = false
+                    return .Submit
+                }
+                if c == 8 || c == 127 {
+                    if over.try_pop() is .Some(o) {
+                        erase(mut e, o.0, o.0 + o.2)
+                        insert(mut e, o.1)
+                        e.cur = o.0
+                    } else if e.cur > 0 { e.cur = e.buf.prev_grapheme(e.cur) }
+                } else if c == 21 || c == 23 {
+                    over.clear()
+                    if c == 21 { cut_start(mut e) } else { cut_word(mut e) }
+                } else if c >= 32 {
+                    let t = vi_char(mut e, c)
+                    let a = e.cur
+                    let b = if a < e.buf.len() { e.buf.next_grapheme(a) } else { a }
+                    over.push((a, e.buf[a..b].clone(), t.len()))
+                    erase(mut e, a, b)
+                    insert(mut e, t)
+                }
+                if e.vi.queue.is_empty() { draw(mut e) }
+            }
+            if e.cur > 0 { e.cur = e.buf.prev_grapheme(e.cur) }
+            change = true
+        },
+        '~' => {
+            vi_save(mut e)
+            for _ in 0..count { vi_toggle(mut e) }
+            change = true
+        },
+        'p' | 'P' => {
+            if e.kill.is_empty() { ok = false } else {
+                vi_save(mut e)
+                if k == 'p' && e.cur < e.buf.len() { e.cur = e.buf.next_grapheme(e.cur) }
+                insert(mut e, e.kill.repeat(std.num.min(count, 1000)))
+                e.cur = e.buf.prev_grapheme(e.cur)
+                change = true
+            }
+        },
+        'u' => {
+            for _ in 0..count {
+                if e.vi.undo.try_pop() is .Some(t) {
+                    e.buf = t.0.clone()
+                    e.cur = t.1
+                } else { ok = false }
+            }
+        },
+        'U' => {
+            if e.vi.undo.is_empty() { ok = false } else {
+                let first = (e.vi.undo[0].0.clone(), e.vi.undo[0].1)
+                e.buf = move first.0
+                e.cur = first.1
+                e.vi.undo.clear()
+            }
+        },
+        '.' => {
+            e.vi.recording = false
+            if e.vi.dot.is_empty() || e.vi.replaying { ok = false } else {
+                let keys = e.vi.dot.clone()
+                if given {
+                    // The new count takes the place of the old one.
+                    while keys.len() > 1 && keys[0] >= '0' && keys[0] <= '9' { let _ = keys.try_remove(0) }
+                    let fresh: Vec<i32> = []
+                    let digits = "$count"
+                    for j in 0..digits.len() { fresh.push(digits.byte(j).to_i32()) }
+                    fresh.append_move(std.mem.take(mut keys))
+                    keys = move fresh
+                    e.vi.dot = keys.clone()
+                }
+                let first = keys.try_remove(0) ?? 27
+                keys.append_move(std.mem.take(mut e.vi.queue))
+                e.vi.queue = move keys
+                e.vi.replaying = true
+                did = vi_command(mut sh, mut e, first)
+                // A replayed insertion is finished by the main loop, which reads the queue to its Escape.
+                if e.vi.cmd { e.vi.replaying = false }
+                return did
+            }
+        },
+        'k' | '-' | 'j' | '+' | 16 | 14 => {
+            let up = k == 'k' || k == '-' || k == 16
+            for _ in 0..count { browse(sh, mut e, up) }
+            e.cur = 0
+        },
+        'G' => {
+            let n = sh.hist.len()
+            let to = if given { count - 1 } else { 0 }
+            if to < n {
+                if e.hi == n { e.draft = e.buf.clone() }
+                e.hi = to
+                e.vi.undo.clear()
+                e.buf = sh.hist[to].clone()
+                e.cur = 0
+            } else { ok = false }
+        },
+        '/' | '?' => {
+            if vi_ask(mut e, std.text.from_scalar(k.to_u32())) {
+                e.vi.back = k == '/'
+                ok = vi_seek(sh, mut e, e.vi.back)
+            }
+        },
+        'n' | 'N' => { ok = vi_seek(sh, mut e, e.vi.back == (k == 'n')) },
+        18 => {
+            search(sh, mut e)
+            if e.back == 13 {
+                e.back = 0
+                did = .Submit
+            } else if e.back != 0 {
+                if e.back != 27 { e.vi.queue.push(e.back) }
+                e.back = 0
+            }
+        },
+        '#' => {
+            e.buf = if e.buf.starts_with("#") { e.buf[1..].clone() } else { "#${e.buf}" }
+            did = .Submit
+        },
+        'v' => { did = .Editor },
+        '_' => {
+            // The last word of the previous command, or its `count`th.
+            if sh.hist.is_empty() { ok = false } else {
+                let ws2 = sh.hist[sh.hist.len() - 1].split_whitespace()
+                let j = if given && count > 0 { count - 1 } else if ws2.is_empty() { 0 } else { ws2.len() - 1 }
+                if j < ws2.len() {
+                    vi_save(mut e)
+                    if e.cur < e.buf.len() { e.cur = e.buf.next_grapheme(e.cur) }
+                    insert(mut e, " ${ws2[j]}")
+                    change = true
+                    vi_insert(mut e)
+                } else { ok = false }
+            }
+        },
+        '=' | '*' | '\\' | 9 => {
+            // Completion works at the end of the word under the cursor.
+            while e.cur < e.buf.len() && vi_kind(e.buf, e.cur, true) != 0 { e.cur = e.buf.next_grapheme(e.cur) }
+            vi_save(mut e)
+            if k == '=' { e.tabs = 1 }
+            complete(mut sh, mut e)
+            if k != '=' { vi_insert(mut e) }
+        },
+        21 | 23 | 25 => {
+            vi_save(mut e)
+            if k == 21 { cut_start(mut e) } else if k == 23 { cut_word(mut e) } else { insert(mut e, e.kill.clone()) }
+        },
+        12 => {
+            puts(1, "\x1b[H\x1b[2J")
+            e.row = 0
+            e.fresh = true
+        },
+        _ => { if vi_motion(mut e, k, count, 0) is .Some(m) { e.cur = m.0 } else { ok = false } },
+    }
+    e.vi.recording = false
+    if e.vi.stop {
+        e.vi.stop = false
+        e.vi.replaying = false
+        return .Cancel
+    }
+    if change && !e.vi.replaying { e.vi.dot = std.mem.take(mut e.vi.rec) }
+    if !ok { puts(1, "\x07") }
+    if e.vi.cmd && did is .Edited { vi_settle(mut e) }
+    did
+}
+
+test "vi motions" {
+    let s = "echo foo-bar  baz.c"
+    assert vi_word(s, 0, false) == 5
+    assert vi_word(s, 5, false) == 8
+    assert vi_word(s, 5, true) == 14
+    assert vi_end(s, 0, false, false) == 3
+    assert vi_end(s, 3, false, false) == 7
+    assert vi_end(s, 3, false, true) == 3
+    assert vi_end(s, 5, true, false) == 11
+    assert vi_back(s, 14, false) == 9
+    assert vi_back(s, 14, true) == 5
+    assert vi_find(s, 0, 'f', "o", 2, false) == .Some(6)
+    assert vi_find(s, 0, 't', "f", 1, false) == .Some(4)
+    assert vi_find(s, 18, 'F', "b", 1, false) == .Some(14)
+    assert vi_find(s, 0, 'f', "q", 9, false) == .None
+    assert vi_find(s, 0, 'f', "o", 99, false) == .Some(7)
+    assert vi_match("a(b[c]d)e", 0) == .Some(7)
+    assert vi_match("a(b[c]d)e", 7) == .Some(1)
+    assert vi_match("a(b", 0) == .None
+}

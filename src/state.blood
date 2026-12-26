@@ -108,6 +108,10 @@ pub struct Sh {
     exe: str
     /// How many command substitutions deep, for `set -x`.
     nest: u64
+    // born-n6u
+    /// What the line editor remembers from one line to the next: vi state and the last text cut.
+    vi: Vi
+    cut: str
     /// Commands come from standard input.
     reads: bool
     hist: Vec<str>
@@ -839,7 +843,10 @@ priv fn opt_set(mut sh: Sh, n: str, v: bool) -> bool {
     match n {
         "allexport" => { sh.o.allexport = v },
         "braceexpand" => { sh.o.braceexpand = v },
-        "emacs" => { sh.o.emacs = v },
+        "emacs" => {
+            sh.o.emacs = v
+            if v { sh.o.vi = false }
+        },
         "errexit" => { sh.o.errexit = v },
         "errtrace" => { sh.o.errtrace = v },
         "functrace" => { sh.o.functrace = v },
@@ -861,7 +868,11 @@ priv fn opt_set(mut sh: Sh, n: str, v: bool) -> bool {
         "posix" => { sh.o.posix = v },
         "privileged" => { sh.o.privileged = v },
         "verbose" => { sh.o.verbose = v },
-        "vi" => { sh.o.vi = v },
+        "vi" => {
+            // born-n6u
+            sh.o.vi = v
+            if v { sh.o.emacs = false }
+        },
         "xtrace" => { sh.o.xtrace = v },
         _ => { return false },
     }
