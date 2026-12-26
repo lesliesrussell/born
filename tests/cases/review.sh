@@ -55,3 +55,10 @@ arr=(a b c); export arr="(literal)"; echo "${arr[@]}"; r=(a b); readonly r="(x)"
 a=(4 5); i=; a[$i]=9; echo $? ${a[0]}; a[ ]=7; echo ${a[0]}; echo $((a[$i])) $((a[ ])); ((a[$i]=3)); echo $? ${a[@]}; echo "${a[$i]}"
 ### tz-not-exported
 unset TZ; TZ=Asia/Tokyo; printf '%(%H)T\n' 0; export TZ; printf '%(%H)T\n' 0; hash -z; echo $?; declare -n c=; echo $?
+### readonly-array-text
+readonly -a r="(1 2)"; echo ${#r[@]}; export -a e="(1 2)"; echo ${#e[@]}; readonly -A m="([a]=1)"; echo "${m[a]}"
+### array-text-extglob
+shopt -s extglob
+touch aa ab; declare -a w='(+(a|b))'; echo ${w[@]}
+### empty-subscript-builtins
+i=; a=(4 5); unset "a[$i]"; echo $? ${a[@]}; declare "a[$i]=5"; echo $? ${a[@]}; printf -v "a[$i]" x; echo $? ${a[@]}; read "a[$i]" <<< q; echo $? ${a[@]}; hash -t; echo $?

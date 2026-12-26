@@ -294,7 +294,7 @@ priv fn b_printf(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } 
         return st
     }
     let s = o.into_str_lossy()
-    if var.ends_with("]") && index_of(var, "[", 0) is .Some(b) {
+    if var.ends_with("]") && !var.ends_with("[]") && index_of(var, "[", 0) is .Some(b) {
         set_elem(mut sh, var[..b].clone(), var[(b + 1)..(var.len() - 1)].clone(), move s, false)?
     } else if !valid_name(var) {
         warn(sh, "printf: `$var': not a valid identifier")
@@ -1150,6 +1150,11 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         if e < a.len() && a.byte(e) == '[' {
             let c = a.find_from("]=", e) ?? (a.find_from("]+=", e) ?? (a.len() - 1))
             key = .Some(a[(e + 1)..c].clone())
+            if c == e + 1 {
+                warn(sh, "$name[]: bad array subscript")
+                st = 1
+                continue
+            }
             e = c + 1
         }
         let app = e < a.len() && a.byte(e) == '+'
@@ -1230,7 +1235,7 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
             put_val(mut sh, name, move next)
             if fresh { set_flags(mut sh, name, F_BLANK, 0) }
         }
-        let r = try declare_value(mut sh, name, key, val, list, app, cmd != "export" && cmd != "readonly")
+        let r = try declare_value(mut sh, name, key, val, list, app, kind != 0 || cmd != "export" && cmd != "readonly")
         if r is .Err(err) {
             fail err
         }
@@ -1247,6 +1252,7 @@ priv fn declare_value(mut sh: Sh, name: str, key: Option<str>, val: Option<str>,
         // `declare -a "a=(1 2)"`: the text is an array literal after all. It is data, so it is parsed
         // as that one literal and refused if anything follows; it must never run as a command.
         let q = new_parser("$name=$v", sh.line)
+        q.ext = sh.so.extglob
         let lit: Option<Assign> = try { .Some(assign(mut q)?) } catch { Syn.More { .. } => .None, Syn.Bad { .. } => .None }
         if q.pos == q.src.len() && lit is .Some(l) && l.val is .Many(items) {
             let e = eval_elems(mut sh, items)?
@@ -1285,7 +1291,7 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             }
             if k == "@" || k == "*" {
                 if is_assoc(sh, n) { unset_elem(mut sh, n, k)? } else { let _ = unset_var(mut sh, n, false)? }
-            } else {
+            } else if !k.is_empty() {
                 unset_elem(mut sh, n, k)?
             }
             continue
@@ -1517,7 +1523,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     }
     let p: u64 = 0
     for k in 0..names.len() {
-        if !valid_name(names[k]) && !names[k].ends_with("]") {
+        if !valid_name(names[k]) && (!names[k].ends_with("]") || names[k].ends_with("[]")) {
             warn(sh, "read: `${names[k]}': not a valid identifier")
             return 1
         }
@@ -1858,6 +1864,10 @@ priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
 }
 
 priv fn b_hash(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    if av.len() == 2 && av[1] == "-t" {
+        warn(sh, "hash: -t: option requires an argument")
+        return 1
+    }
     let st: i32 = 0
     if av.len() == 1 { sh.hashed.for_each { _, p => puts(1, "$p\n") } }
     let i: u64 = 1
