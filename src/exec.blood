@@ -30,7 +30,7 @@ priv fn child_init(mut sh: Sh) needs { World } {
     sh.subshell += 1
     sh.borrowed = true
     sh.hist.clear()
-    if sh.o.interactive { for s in [2i32, 3, 15, 18, 20, 21, 22] { let _ = Sys.signal_raw(s, 0) } }
+    if sh.o.interactive { for s in [2i32, 3, 15, SIGTSTP, 21, 22] { let _ = Sys.signal_raw(s, 0) } }
     sh.o.interactive = false
     sh.o.monitor = false
     let keep: Map<str, str> = Map.new()
@@ -483,7 +483,7 @@ priv fn append(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
     let grown = v.clone()
     if !sh.o.allexport && sh.vars.index_of_str_opt(name) is .Some(i) {
         sh.vars.with_value_mut(i) { x =>
-            if x.flags & (F_RO | F_REF | F_LOWER | F_UPPER) == 0 && x.val is .Str(_) {
+            if x.flags & (F_RO | F_REF | F_LOWER | F_UPPER | F_CAP) == 0 && x.val is .Str(_) {
                 match move std.mem.replace(mut x.val, .Unset) {
                     .Str(s) => {
                         let t = move s
@@ -789,7 +789,7 @@ priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World
     let saves: Vec<FdSave> = []
     if !redirect(mut sh, s.redirs, mut saves)? {
         undo(saves)
-        if sh.o.interactive { return 1 }
+        if sh.o.interactive || argv.len() < 2 { return 1 }
         fail .Exit(1)
     }
     for v in saves { if v.old >= 0 { let _ = Sys.close(v.old) } }
@@ -823,7 +823,7 @@ priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World
     }
     if zero is .Some(z) { av[0] = z.clone() }
     if clean { sh.vars.for_each_mut { _, v => v.flags = v.flags & ~F_EXPORT } }
-    if sh.o.interactive { for k in [2i32, 3, 15, 18, 20, 21, 22] { let _ = Sys.signal_raw(k, 0) } }
+    if sh.o.interactive { for k in [2i32, 3, 15, SIGTSTP, 21, 22] { let _ = Sys.signal_raw(k, 0) } }
     fail .Exit(launch(mut sh, p, av))
 }
 
@@ -1252,9 +1252,19 @@ priv fn read_line(fd: i32, mut line: str) -> bool needs { Sys } {
 
 // ---- text to commands ----
 
+/// The source line around byte `i`.
+priv fn line_at(s: str, i: u64) -> str {
+    let a = std.num.min(i, s.len())
+    while a > 0 && s.byte(a - 1) != '\n' { a -= 1 }
+    let b = a
+    while b < s.len() && s.byte(b) != '\n' { b += 1 }
+    s[a..b].clone()
+}
+
 /// Parses and runs `text` in this shell: `eval`, `source`, traps, `-c` and scripts.
 priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails { Ctl } {
     let p = new_parser(text.clone(), line)
+    p.last = true
     let st: i32 = 0
     let loops = sh.loops
     while true {
@@ -1265,19 +1275,26 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
         let c = try { next_line(mut p)? } catch {
             Syn.Bad(msg) => {
                 sh.line = p.line
-                warn(sh, msg)
+                let c = if sh.o.interactive { "" } else { sh.ctx.clone() }
+                let n = if sh.o.interactive { "" } else { "line ${sh.line}: " }
+                puts(2, "${sh.arg0}: $c$n$msg\n")
+                if !sh.o.interactive && msg.contains("unexpected token") { puts(2, "${sh.arg0}: $c$n`${line_at(p.src, p.pos)}'\n") }
                 sh.last = 2
                 return 2
             },
             Syn.More(what) => {
                 sh.line = p.line
                 let w = if what.is_empty() { "syntax error: unexpected end of file" } else { "unexpected EOF while looking for matching `$what'" }
-                warn(sh, w)
+                puts(2, "${sh.arg0}: ${sh.ctx}line ${sh.line}: $w\n")
                 sh.last = 2
                 return 2
             },
         }
         if sh.o.verbose { puts(2, p.src[at0..std.num.max(at0, p.pos)].clone()) }
+        if !p.note.is_empty() {
+            warn(sh, p.note)
+            p.note = ""
+        }
         let .Some(cmd) = c else { break }
         if sh.o.noexec { continue }
         let r = try exec(mut sh, cmd)
@@ -1353,7 +1370,10 @@ priv fn cond(mut sh: Sh, e: Cond) -> i32 needs { World } fails { Ctl } {
 
 priv fn regex(mut sh: Sh, s: str, pat: str) -> i32 needs { World } fails { Ctl } {
     let re = RegexBuf { w: [0; 16] }
-    if Sys.regcomp(mut re, cs(pat), if sh.so.nocasematch { 3 } else { 1 }) != 0 { return 2 }
+    if Sys.regcomp(mut re, cs(pat), if sh.so.nocasematch { 3 } else { 1 }) != 0 {
+        warn(sh, "[[: invalid regular expression `$pat'")
+        return 2
+    }
     let m: Vec<i64> = Vec.filled(64, -1)
     let rc = Sys.regexec(re, cs(s), 32, mut m, 0)
     Sys.regfree(mut re)

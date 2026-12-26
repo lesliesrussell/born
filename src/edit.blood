@@ -200,7 +200,7 @@ priv fn browse(sh: Sh, mut e: Ed, up: bool) {
 priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     let saved = Term { w: [0; 9] }
     if Sys.tcgetattr(0, mut saved) != 0 { return .Eof }
-    let t = saved
+    let t = Term { w: saved.w }
     Sys.cfmakeraw(mut t)
     let _ = Sys.tcsetattr(0, 1, t)
     let e = Ed { buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: "", tabs: 0, hi: sh.hist.len(), draft: "" }
@@ -485,8 +485,13 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         let _ = Sys.close(fd)
     }
     let text = ""
+    // The history entry being built, and how much of `text` it already has.
+    let entry = ""
+    let seen: u64 = 0
     while true {
         if text.is_empty() {
+            entry = ""
+            seen = 0
             tell_jobs(mut sh)
             if get(sh, "PROMPT_COMMAND") is .Some(pc) { let _ = guard(mut sh, pc) }
         }
@@ -524,10 +529,16 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
             text = ""
             continue
         }
-        if needs_more(sh, text) { continue }
+        if needs_more(sh, text) is .Some(j) {
+            entry.push(text[seen..])
+            entry.push(j)
+            seen = text.len() + 1
+            continue
+        }
+        entry.push(text[seen..])
         let whole_text = std.mem.take(mut text)
-        if !whole_text.starts_with(" ") && (sh.hist.is_empty() || sh.hist[sh.hist.len() - 1] != whole_text) {
-            let one_line = whole_text.replace("\n", "; ")
+        if !whole_text.starts_with(" ") && (sh.hist.is_empty() || sh.hist[sh.hist.len() - 1] != entry) {
+            let one_line = entry.clone()
             let h = Sys.open(cs(file), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1
             if h >= 0 {
                 puts(h, "$one_line\n")
@@ -557,15 +568,26 @@ priv fn guard(mut sh: Sh, text: str) -> Option<i32> needs { World } {
     }
 }
 
-/// Does `text` stop in the middle of a construct?
-priv fn needs_more(sh: Sh, text: str) -> bool {
-    if text.ends_with("\\") && !text.ends_with("\\\\") { return true }
+/// What history puts between a line that ended early and the next: a newline inside quotes and
+/// here-documents, otherwise whatever keeps it one valid command.
+priv fn joiner(text: str, what: str) -> str {
+    if what == "\"" || what == "'" || what == "`" || text.contains("<<") { return "\n" }
+    let t = text.trim()
+    let ws2 = t.split_whitespace()
+    let w = if ws2.is_empty() { "" } else { ws2[ws2.len() - 1].clone() }
+    match w { "do" | "then" | "else" | "elif" | "in" | "if" | "while" | "until" | "{" | "(" | "!" => { return " " }, _ => {} }
+    if t.ends_with("|") || t.ends_with("&") || t.ends_with("{") || t.ends_with("(") || t.ends_with(";") { " " } else { "; " }
+}
+
+/// Does `text` stop in the middle of a construct? If so, how history should join the next line on.
+priv fn needs_more(sh: Sh, text: str) -> Option<str> {
+    if text.ends_with("\\") && !text.ends_with("\\\\") { return .Some("\n") }
     let p = new_parser(text.clone(), 1)
     p.ext = sh.so.extglob
     p.aliases = sh.aliases.clone()
     while true {
-        let r = try { next_line(mut p)?.is_none() } catch { Syn.More { .. } => return true, Syn.Bad { .. } => return false }
-        if r { return false }
+        let r = try { next_line(mut p)?.is_none() } catch { Syn.More(what) => return .Some(joiner(text, what)), Syn.Bad { .. } => return .None }
+        if r { return .None }
     }
-    false
+    .None
 }

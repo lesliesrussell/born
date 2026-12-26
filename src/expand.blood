@@ -171,7 +171,7 @@ priv fn ex_parts(mut sh: Sh, ps: Vec<Part>, mut a: Acc, q: bool, sl: bool) needs
             .Quo(s) => add_quoted(mut a, s),
             .Dq(inner) => {
                 // `"$@"` with no arguments is no field at all.
-                let only_at = inner.len() == 1 && inner[0] is .Param(p) && (p.name == "@" || p.idx is .At) && p.op != 'L'
+                let only_at = inner.len() == 1 && inner[0] is .Param(p) && (p.name == "@" || p.idx is .At || p.op == 'N' && p.dbl) && p.op != 'L'
                 if !only_at { add_quoted(mut a, "") }
                 ex_parts(mut sh, inner, mut a, true, false)?
             },
@@ -360,7 +360,7 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
     let g = fetch_param(mut sh, p)?
     match p.op {
         'L' => {
-            if !g.set && !g.multi && sh.o.nounset { unbound(sh, p.name)? }
+            if !g.set && !g.multi && sh.o.nounset { unbound(sh, param_text(p))? }
             let n = if g.multi { g.vals.len() } else { g.vals[0].char_count() }
             add_value(mut a, "$n", q)
             return
@@ -394,7 +394,7 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         },
         _ => {},
     }
-    if !g.set && !g.multi && sh.o.nounset { unbound(sh, p.name)? }
+    if !g.set && !g.multi && sh.o.nounset { unbound(sh, param_text(p))? }
     if p.op == 0 {
         emit(mut a, g, g.vals, q)
         return
@@ -421,6 +421,8 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
     }
     emit(mut a, g, out, q)
 }
+
+priv fn param_text(p: Param) -> str { if p.idx is .Sub(ps) { "${p.name}[${raw_words([Word { ps: ps.clone() }])}]" } else { p.name.clone() } }
 
 priv fn unbound(sh: Sh, name: str) needs { Sys } fails { Ctl } {
     warn(sh, "${if is_digit(name.byte(0)) { "$$$name" } else { name.clone() }}: unbound variable")
@@ -604,6 +606,10 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
     }
     let s = g.vals[0].clone()
     let n = s.char_count().to_i64()
+    if n == 0 {
+        if q { add_quoted(mut a, "") }
+        return
+    }
     let from = if off < 0 { off + n } else { off }
     if from < 0 || from > n {
         if q { add_quoted(mut a, "") }
@@ -627,6 +633,7 @@ priv fn attrs(sh: Sh, name: str) -> str {
     if v.flags & F_RO != 0 { s.push("r") }
     if v.flags & F_TRACE != 0 { s.push("t") }
     if v.flags & F_EXPORT != 0 { s.push("x") }
+    if v.flags & F_CAP != 0 { s.push("c") }
     if v.flags & F_LOWER != 0 { s.push("l") }
     if v.flags & F_UPPER != 0 { s.push("u") }
     s

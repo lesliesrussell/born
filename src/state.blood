@@ -15,6 +15,7 @@ const F_REF: u32 = 32
 const F_TRACE: u32 = 64
 /// An array declared but never assigned.
 const F_BLANK: u32 = 128
+const F_CAP: u32 = 256
 
 /// An indexed array: ascending subscripts beside their values.
 pub struct Arr { ks: Vec<i64>, vs: Vec<str> }
@@ -97,6 +98,8 @@ pub struct Sh {
     stack: RLimit
     /// Below this address the stack is nearly used up.
     floor: u64
+    /// `-c: ` or `eval: ` in front of syntax errors.
+    ctx: str
     args_set: bool
     /// Text of the running command, kept while a trap might want `$BASH_COMMAND`.
     cmd: str
@@ -105,7 +108,7 @@ pub struct Sh {
 priv fn flag_on(v: Var, f: u32) -> bool { v.flags & f != 0 }
 
 /// The exit status of an expansion error that ends the shell.
-priv fn fatal(sh: Sh) -> i32 { if sh.from_c { 127 } else { 1 } }
+priv fn fatal(sh: Sh) -> i32 { if sh.from_c && !sh.o.errexit { 127 } else { 1 } }
 
 priv fn warn(sh: Sh, msg: str) needs { Sys } {
     let n = if sh.o.interactive { "" } else { "line ${sh.line}: " }
@@ -320,9 +323,14 @@ priv fn check_ro(sh: Sh, name: str) needs { Sys } fails { Ctl } {
 /// Applies the integer and case attributes.
 priv fn cooked(mut sh: Sh, name: str, move v: str) -> str needs { World } fails { Ctl } {
     let f: u32 = if sh.vars.get_view_str(name) is .Some(x) { x.flags } else { 0 }
-    if f & (F_INT | F_LOWER | F_UPPER) == 0 { return v }
+    if f & (F_INT | F_LOWER | F_UPPER | F_CAP) == 0 { return v }
     if f & F_INT != 0 { return "${arith(mut sh, v)?}" }
     if f & F_LOWER != 0 { return v.lower() }
+    if f & F_CAP != 0 {
+        if v.is_empty() { return v }
+        let e = step(v, 0)
+        return "${v[..e].clone().upper()}${v[e..].clone().lower()}"
+    }
     v.upper()
 }
 

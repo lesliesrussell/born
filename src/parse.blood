@@ -17,6 +17,9 @@ pub struct Parser {
     ext: bool
     aliases: Map<str, str>
     active: Vec<AliasUse>
+    /// No more input will come: an unfinished here-document ends here, with `note` as a warning.
+    last: bool
+    note: str
     /// Set by an alias ending in a blank: how much text follows it. The next word may be an alias too.
     blank: Option<u64>
     keep: bool
@@ -35,7 +38,7 @@ const M_EXT: u8 = 8
 const M_COLON: u8 = 9
 
 priv fn new_parser(move src: str, line: u64) -> Parser {
-    Parser { src: move src, pos: 0, line, hd_from: 0, hd_to: 0, ext: false, aliases: Map.new(), active: [], blank: .None, keep: false }
+    Parser { src: move src, pos: 0, line, hd_from: 0, hd_to: 0, ext: false, aliases: Map.new(), active: [], last: false, note: "", blank: .None, keep: false }
 }
 
 @inline
@@ -866,7 +869,11 @@ priv fn heredoc(mut p: Parser, fd: i32, move var: str, strip: bool, mut out: Vec
         }
         body.push(p.src[s..i])
     }
-    if !done { fail .More("<<$delim") }
+    if !done {
+        if !p.last { fail .More("<<$delim") }
+        p.note = "warning: here-document at line ${p.line} delimited by end-of-file (wanted `$delim')"
+        if !body.is_empty() && !body.ends_with("\n") { body.push("\n") }
+    }
     p.hd_to = i
     let w = if quoted {
         Word { ps: [.Quo(move body)] }
@@ -933,6 +940,7 @@ priv fn cond_not(mut p: Parser) -> Cond fails { Syn } {
             let w = word(mut p)?
             return .Un { op: c1, w: move w }
         }
+        if kw(p, "]]") { fail .Bad("unexpected argument `]]' to conditional unary operator") }
         p.pos = save
     }
     let l = word(mut p)?
@@ -949,7 +957,7 @@ priv fn cond_not(mut p: Parser) -> Cond fails { Syn } {
         "==" | "=" | "!=" | "=~" | "<" | ">" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" | "-nt" | "-ot" | "-ef" => {},
         _ => {
             p.pos = s
-            fail .Bad("conditional binary operator expected")
+            fail .Bad("unexpected token `${token(p)}', conditional binary operator expected")
         },
     }
     ws(mut p)
@@ -1631,4 +1639,35 @@ priv fn whole(s: str) -> Option<i64> {
     let t = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
     if t.is_empty() { return .None }
     try { .Some(std.num.parse_i64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow {} => .None }
+}
+
+test "escape decoding" {
+    let stop = false
+    assert unescape("a\\tb\\x41", .Ansi, mut stop) == "a\tbA"
+    assert !stop
+    assert unescape("x\\cy", .Echo, mut stop) == "x"
+    assert stop
+}
+
+test "brace sequences" {
+    assert brace_seq("1..3") == ["1", "2", "3"]
+    assert brace_seq("03..01") == ["03", "02", "01"]
+    assert brace_seq("a..e..2") == ["a", "c", "e"]
+    assert brace_seq("a..3").is_empty()
+}
+
+test "unfinished input is not an error" {
+    for s in ["if true", "echo 'a", "cat <<E\nx", "f() {", "case x in", "echo $(ls"] {
+        let p = new_parser(s.clone(), 1)
+        let more = try { next_line(mut p)?.is_none() } catch { Syn.More { .. } => true, Syn.Bad { .. } => false }
+        assert more
+    }
+}
+
+test "syntax errors are" {
+    for s in ["fi", "echo )", "a | | b", "if then"] {
+        let p = new_parser(s.clone(), 1)
+        let bad = try { next_line(mut p)?.is_none() } catch { Syn.More { .. } => false, Syn.Bad { .. } => true }
+        assert bad
+    }
 }

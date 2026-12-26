@@ -355,3 +355,16 @@ priv fn glob_into(sh: Sh, base: str, segs: Vec<str>, i: u64, mut out: Vec<str>) 
         }
     }
 }
+
+test "globs" {
+    assert matches("a*c", "abbc", false)
+    assert !matches("a*c", "abbd", false)
+    assert matches("[!a-c]?", "dx", false)
+    assert matches("\\*", "*", false)
+    assert !matches("\\*", "x", false)
+    assert matches("ABC", "abc", true)
+    assert matches("@(foo|ba[rz])", "baz", false)
+    assert matches("+([0-9])", "123", false)
+    assert !matches("!(a*)", "abc", false)
+    assert matches("", "", false)
+}

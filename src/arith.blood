@@ -32,7 +32,7 @@ priv fn arith_deep(mut sh: Sh, s: str, depth: u64) -> i64 needs { World } fails 
     a_ws(mut a)
     if a.i < a.s.len() {
         let c = a.s.byte(a.i)
-        let why = if is_name(c) || c == '"' || c == '\'' || c == '$' { "syntax error in expression" } else { "syntax error: invalid arithmetic operator" }
+        let why = if is_name(c) || c == '"' || c == '\'' || c == '$' { "arithmetic syntax error in expression" } else { "arithmetic syntax error: invalid arithmetic operator" }
         fail a_err(sh, a, why)
     }
     v
@@ -53,7 +53,7 @@ priv fn arith_as(mut sh: Sh, who: str, s: str) -> Option<i64> needs { World } fa
 }
 
 priv fn a_err(sh: Sh, a: Ar, why: str) -> Ctl needs { Sys } {
-    warn(sh, "${sh.who}${a.s.trim_start()}: $why (error token is \"${a.s[a.i..]}\")")
+    warn(sh, "${sh.who}${a.s.trim_start()}: $why (error token is \"${a.s[(if a.i < a.s.len() { a.i } else { a.tok })..]}\")")
     .Discard(1)
 }
 
@@ -148,6 +148,7 @@ priv fn a_assign(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
             len = 3
         }
         if len > 0 {
+            a.tok = a.i
             a.i += len
             let r = a_assign(mut sh, mut a)?
             let v = if op == '=' { r } else {
@@ -248,6 +249,7 @@ priv fn a_bin(mut sh: Sh, mut a: Ar, min: u64) -> i64 needs { World } fails { Ct
         a_ws(mut a)
         let o = a_peek(a)
         if o.1 == 0 || o.1 < min { return l }
+        a.tok = a.i
         a.i += o.2
         if o.0 == 'A' || o.0 == 'O' {
             let short = if o.0 == 'A' { l == 0 } else { l != 0 }
@@ -268,7 +270,7 @@ priv fn a_bin(mut sh: Sh, mut a: Ar, min: u64) -> i64 needs { World } fails { Ct
 @overflow(wrap)
 priv fn a_unary(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
     a_ws(mut a)
-    a.tok = a.i
+    if a.i < a.s.len() { a.tok = a.i }
     let c = a_at(a, 0)
     let d = a_at(a, 1)
     if (c == '+' || c == '-') && d == c {
@@ -320,7 +322,7 @@ priv fn a_unary(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
         }
         return v
     }
-    fail a_err(sh, a, "syntax error: operand expected")
+    fail a_err(sh, a, "arithmetic syntax error: operand expected")
 }
 
 @overflow(wrap)

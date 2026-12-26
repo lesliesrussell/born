@@ -9,7 +9,7 @@ pub struct FdPair { r: i32, w: i32 }
 pub struct WaitStatus { v: i32 }
 
 /// `struct termios`, never looked into.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct Term { w: [u64; 9] }
 
 @repr(C) @derive(Copy)
@@ -22,11 +22,11 @@ pub struct PollFd { fd: i32, events: i16, revents: i16 }
 pub struct RLimit { cur: u64, max: u64 }
 
 /// `struct rusage`: two `timeval`s, then fourteen `long`s.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RUsage { w: [i64; 18] }
 
 /// `regex_t`, oversized.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct RegexBuf { w: [u64; 16] }
 
 pub extern service SigSys {
@@ -90,6 +90,8 @@ pub extern service Sys {
 
 pub bundle World = { Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live }
 
+/// 18 on Darwin; 20 there is SIGCHLD, which must never be ignored.
+pub const SIGTSTP: i32 = 18
 pub const SIG_W: i32 = 250
 pub const SIG_R: i32 = 251
 pub const O_CREAT: i32 = 0x200
