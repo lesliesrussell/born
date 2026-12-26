@@ -222,11 +222,10 @@ priv fn word_right(e: Ed) -> u64 {
 priv fn browse(sh: Sh, mut e: Ed, up: bool) {
     let n = sh.hist.len()
     if up { if e.hi == 0 { return } } else if e.hi >= n { return }
-    if e.hi == n { e.draft = e.buf.clone() }
+    // born-qnl
+    vi_park(sh, mut e)
     e.hi = if up { e.hi - 1 } else { e.hi + 1 }
-    // born-n6u
-    // `u` works on one line, not across the history.
-    e.vi.undo.clear()
+    if e.hi == n { e.vi.undo = std.mem.take(mut e.vi.parked) }
     e.buf = if e.hi == n { e.draft.clone() } else { sh.hist[e.hi].clone() }
     e.cur = e.buf.len()
 }
@@ -457,6 +456,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     e.vi.replaying = false
     e.vi.queue.clear()
     e.vi.undo.clear()
+    e.vi.parked.clear()
     sh.vi = std.mem.replace(mut e.vi, vi_new())
     out
 }
@@ -495,6 +495,9 @@ priv fn search(sh: Sh, mut e: Ed) needs { Sys } {
             }
         } else {
             if k == 7 || k == 3 { e.buf = "" }
+            // born-qnl
+            // In vi command mode Ctrl-C gives up the whole line.
+            if k == 3 { e.vi.stop = true }
             // An arrow or editing key ends the search and then does its own work.
             if k == 27 || k > 0 && k < 27 && k != 7 && k != 3 && k != 10 && k != 13 { e.back = k }
             if k == 10 || k == 13 { e.back = 13 }

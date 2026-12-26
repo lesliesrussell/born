@@ -17,6 +17,9 @@ struct Vi {
     recording: bool
     replaying: bool
     undo: Vec<(str, u64)>
+    // born-qnl
+    /// The undo list of the unfinished line, while history is on show.
+    parked: Vec<(str, u64)>
     /// The last `f`, `F`, `t` or `T`, and its target.
     find: u8
     target: str
@@ -29,7 +32,7 @@ struct Vi {
 
 priv fn vi_new() -> Vi {
     Vi {
-        cmd: false, queue: [], dot: [], rec: [], recording: false, replaying: false, undo: [], find: 0, target: "", pat: "", back: true, stop: false
+        cmd: false, queue: [], dot: [], rec: [], recording: false, replaying: false, undo: [], parked: [], find: 0, target: "", pat: "", back: true, stop: false
     }
 }
 
@@ -54,6 +57,16 @@ priv fn vi_char(mut e: Ed, k: i32) -> str needs { Sys } {
         b.push(m.to_u8())
     }
     std.text.from_utf8_lossy(b)
+}
+
+// born-qnl
+/// Leaves the present line for one from history. The unfinished line can be come back to.
+priv fn vi_park(sh: Sh, mut e: Ed) {
+    if e.hi == sh.hist.len() {
+        e.draft = e.buf.clone()
+        e.vi.parked = std.mem.take(mut e.vi.undo)
+    }
+    e.vi.undo.clear()
 }
 
 priv fn vi_save(mut e: Ed) {
@@ -248,9 +261,8 @@ priv fn vi_seek(sh: Sh, mut e: Ed, older: bool) -> bool {
         i = if older { i - 1 } else { i + 1 }
         if if e.vi.pat.starts_with("^") { sh.hist[i].starts_with(e.vi.pat[1..].clone()) } else { sh.hist[i].contains(e.vi.pat) } { break }
     }
-    if e.hi == n { e.draft = e.buf.clone() }
+    vi_park(sh, mut e)
     e.hi = i
-    e.vi.undo.clear()
     e.buf = sh.hist[i].clone()
     e.cur = 0
     true
@@ -392,6 +404,8 @@ priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
             vi_save(mut e)
             // Overwrites until Escape. `over` holds what Backspace puts back: place, old text, new length.
             let over: Vec<(u64, str, u64)> = []
+            // born-qnl
+            // A cut (new length 0) is a step too. Backspace never goes past where `R` began.
             while true {
                 let c = vi_key(mut e)
                 if c == 27 || c == 3 || c < 0 { break }
@@ -403,11 +417,12 @@ priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
                     if over.try_pop() is .Some(o) {
                         erase(mut e, o.0, o.0 + o.2)
                         insert(mut e, o.1)
-                        e.cur = o.0
-                    } else if e.cur > 0 { e.cur = e.buf.prev_grapheme(e.cur) }
+                        e.cur = if o.2 == 0 { o.0 + o.1.len() } else { o.0 }
+                    }
                 } else if c == 21 || c == 23 {
-                    over.clear()
+                    let was = e.buf[..e.cur].clone()
                     if c == 21 { cut_start(mut e) } else { cut_word(mut e) }
+                    if e.cur < was.len() { over.push((e.cur, was[e.cur..].clone(), 0)) }
                 } else if c >= 32 {
                     let t = vi_char(mut e, c)
                     let a = e.cur
@@ -458,6 +473,11 @@ priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
                 if given {
                     // The new count takes the place of the old one.
                     while keys.len() > 1 && keys[0] >= '0' && keys[0] <= '9' { let _ = keys.try_remove(0) }
+                    // born-qnl
+                    // So does one typed after the operator, as in `d3w`.
+                    if (keys[0] == 'd' || keys[0] == 'c') && keys.len() > 1 && keys[1] != '0' {
+                        while keys.len() > 2 && keys[1] >= '0' && keys[1] <= '9' { let _ = keys.try_remove(1) }
+                    }
                     let fresh: Vec<i32> = []
                     let digits = "$count"
                     for j in 0..digits.len() { fresh.push(digits.byte(j).to_i32()) }
@@ -484,9 +504,8 @@ priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
             let n = sh.hist.len()
             let to = if given { count - 1 } else { 0 }
             if to < n {
-                if e.hi == n { e.draft = e.buf.clone() }
+                vi_park(sh, mut e)
                 e.hi = to
-                e.vi.undo.clear()
                 e.buf = sh.hist[to].clone()
                 e.cur = 0
             } else { ok = false }

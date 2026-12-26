@@ -73,7 +73,12 @@ GROUPS = {
         'one two' + E + '0wiZ ' + E + 'w.', 'one two' + E + 'IX' + E + 'x', 'one two' + E + '0w2sX', 'one-x two' + E + '0wdE',
         'hé日本' + E + 'hrz', 'one two' + E + '7|x', 'ab' + E + '3iZ' + E, 'a b' + E + 'ctZ', 'one' + E + '[Dx', 'one\x17two',
         'one two' + E + 'raux', 'x.' + E + '*', 'x.' + E + '=ip y' + E, 'hello' + E + '0wRab\x7f\x7f' + E, 'a b c d e' + E + '0wdw2.',
-        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\0\x03\0p next', 'abc' + E + '0wr\0\x03\0p next', 'abc' + E + 'RX\0\x03\0p next', 'zz' + E + '/o\0\x03\0p next', 'one two' + E + '0wCq' + E + 'x']]),
+        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\0\x03\0p next', 'abc' + E + '0wr\0\x03\0p next', 'abc' + E + 'RX\0\x03\0p next', 'zz' + E + '/o\0\x03\0p next', 'one two' + E + '0wCq' + E + 'x',
+        # born-qnl
+        'a b c d e f g h i j' + E + '0wd3w2.', 'a b c d e f g h i j k l m n' + E + '0w2d2w3.', 'a b c d e f g' + E + '0wc2wX' + E + 'w3.', 'a b c d e f g h i j k l m n o' + E + '0wd10w2.',
+        'abc' + E + 'xkju', 'abc' + E + 'xxkkjjuu', 'abc' + E + 'xku', 'abc' + E + 'xkxjuu',
+        'zz' + E + '\x12one\0\x03\0p n', 'zz\x12one\0\x03\0p n',
+        'one two three' + E + '0wRab cd\x17\x7f' + E, 'one two three' + E + '0wRab cd\x17\x7f\x7fQ' + E, 'one two three' + E + '0wwR\x7f\x7fQ' + E, 'one two three' + E + '$Rab' + '\x7f' * 4 + 'Q' + E, 'one two three' + E + '0wRab\x15\x7f\x7f' + E]]),
     # born-ule
     'fc': ('HISTCONTROL=\nF=$HOME/list\n', '\r', [THREE + k if isinstance(k, str) else (THREE + k[0], k[1]) for k in [
         'fc -l >$F; p "$(<$F)"', 'fc -ln -2 -1 >$F; p "$(<$F)"', 'fc -lr 1 2 >$F; p "$(<$F)"', 'fc -l 2 1 >$F; p "$(<$F)"',
