@@ -10,7 +10,7 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
     let pid = Sys.getpid()
     let sh = Sh {
         vars: Map.new(), funcs: Map.new(), aliases: Map.new(), builtins: move bs, disabled: Set.new(), hashed: Map.new()
-        args: [], src: arg0.clone(), arg0: move arg0, last: 0, subst: 0, pipest: [], bgpid: 0, pid, me: pid, frames: []
+        args: args_of([]), src: arg0.clone(), arg0: move arg0, last: 0, subst: 0, pipest: [], bgpid: 0, pid, me: pid, frames: []
         o: Opts {
             errexit: false, nounset: false, xtrace: false, verbose: false, noexec: false, noglob: false, noclobber: false, allexport: false
             monitor: false, pipefail: false, notify: false, hashall: true, braceexpand: true, posix: false, errtrace: false, functrace: false
@@ -173,7 +173,7 @@ priv fn start() -> u8 needs { World } {
         let text = av[i].clone()
         if i + 1 < av.len() {
             sh.arg0 = av[i + 1].clone()
-            sh.args = av.slice(i + 2, av.len())
+            sh.args = args_of(av.slice(i + 2, av.len()))
         }
         if login && !norc { profile(mut sh) }
         env_file(mut sh)
@@ -182,7 +182,7 @@ priv fn start() -> u8 needs { World } {
     if i < av.len() && !stdin {
         let path = av[i].clone()
         if !path.contains("/") && file_info(path, true).is_none() { path = find_in(mut sh, path, get_or(sh, "PATH", ""), false) ?? path }
-        sh.args = av.slice(i + 1, av.len())
+        sh.args = args_of(av.slice(i + 1, av.len()))
         let e: i32 = 0
         let fd = try { Sys.open(cs(path), O_CLOEXEC, 0)? } catch { std.os.Errno { code } => {
             e = code
@@ -203,7 +203,7 @@ priv fn start() -> u8 needs { World } {
         env_file(mut sh)
         return run_top(mut sh, b.into_str_lossy()).to_u8()
     }
-    if i < av.len() { sh.args = av.slice(i, av.len()) }
+    if i < av.len() { sh.args = args_of(av.slice(i, av.len())) }
     if force_i || Sys.isatty(0) == 1 && Sys.isatty(2) == 1 { return interactive(mut sh, login, if norc { "" } else { rc }).to_u8() }
     env_file(mut sh)
     from_stdin(mut sh).to_u8()

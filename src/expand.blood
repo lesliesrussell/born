@@ -237,15 +237,15 @@ priv fn lookup(mut sh: Sh, name: str) -> Option<str> needs { World } {
     if is_digit(c) {
         let n = (whole(name) ?? 0).to_u64()
         if n == 0 { return .Some(sh.arg0.clone()) }
-        return sh.args.get_cloned(n - 1)
+        return sh.args.v.get_cloned(sh.args.at + n - 1)
     }
     match c {
         '?' => .Some("${sh.last}"),
-        '#' => .Some("${sh.args.len()}"),
+        '#' => .Some("${args_len(sh.args)}"),
         '$' => .Some("${sh.pid}"),
         '!' => if sh.bgpid == 0 { .None } else { .Some("${sh.bgpid}") },
         '-' => .Some(opt_flags(sh)),
-        '@' | '*' => if sh.args.is_empty() { .None } else { .Some(std.text.join(sh.args, " ")) },
+        '@' | '*' => if args_len(sh.args) == 0 { .None } else { .Some(std.text.join(args_all(sh.args), " ")) },
         _ => .None,
     }
 }
@@ -272,7 +272,7 @@ priv fn sub_key(mut sh: Sh, name: str, ps: Vec<Part>) -> str needs { World } fai
 struct Got { multi: bool, star: bool, set: bool, vals: Vec<str>, name: str, key: Option<str> }
 
 priv fn fetch(mut sh: Sh, name: str, idx: Idx) -> Got needs { World } fails { Ctl } {
-    if name == "@" || name == "*" { return Got { multi: true, star: name == "*", set: !sh.args.is_empty(), vals: sh.args.clone(), name: name.clone(), key: .None } }
+    if name == "@" || name == "*" { return Got { multi: true, star: name == "*", set: args_len(sh.args) > 0, vals: args_all(sh.args), name: name.clone(), key: .None } }
     match idx {
         .At | .Star => {
             let v = values(sh, name)
@@ -368,8 +368,13 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         return
     }
     if p.op == 'L' && !p.ind && (p.name == "@" || p.name == "*" || p.idx is .At | .Star) {
-        let n = if p.name == "@" || p.name == "*" { sh.args.len() } else { count(sh, p.name) }
+        let n = if p.name == "@" || p.name == "*" { args_len(sh.args) } else { count(sh, p.name) }
         add_value(mut a, "$n", q)
+        return
+    }
+    // born-od3
+    if p.op == 's' && !p.ind && p.idx is .At | .Star && sh.vars.get_view_str(deref(sh, p.name)) is .Some(v) && v.val is .Arr(x) && !x.cs.is_empty() {
+        substring(mut sh, p, Got { multi: true, star: p.idx is .Star, set: true, vals: [], name: p.name.clone(), key: .None }, mut a, q)?
         return
     }
     let g = fetch_param(mut sh, p)?
@@ -445,7 +450,7 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
 priv fn count(sh: Sh, name: str) -> u64 needs { World } {
     if sh.vars.get_view_str(deref(sh, name)) is .Some(v) {
         match v.val {
-            .Arr(x) => { return x.vs.len() },
+            .Arr(x) => { return arr_len(x) },
             .Map(m) => { return m.len() },
             _ => {},
         }
@@ -608,18 +613,22 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         len = arith(mut sh, e2)?
     }
     if g.multi {
+        // born-od3
+        // An indexed array counts from the subscript, not the position, and is not copied whole.
+        if g.name != "@" && g.name != "*" && sh.vars.get_view_str(deref(sh, g.name)) is .Some(var) && var.val is .Arr(arr) {
+            let lo = if off < 0 { off.wrapping_add(arr_next(arr)) } else { off }
+            if lo < 0 { return }
+            if len >= 0 {
+                emit(mut a, g, arr_slice(arr, lo, len.to_u64()), q)
+                return
+            }
+        }
         let v: Vec<str> = []
         let at0 = g.name == "@" || g.name == "*"
         if at0 { v.push(sh.arg0.clone()) }
         for x in g.vals { v.push(x.clone()) }
         let n = v.len().to_i64()
         let from = if off < 0 { off + n } else { off }
-        if !at0 && !is_assoc(sh, g.name) && sh.vars.get_view_str(deref(sh, g.name)) is .Some(var) && var.val is .Arr(arr) {
-            // Sparse arrays count from the subscript, not the position.
-            let lo = if off < 0 { off.wrapping_add(arr_next(arr)) } else { off }
-            from = arr_find(arr, lo).0.to_i64()
-            if lo < 0 { return }
-        }
         if len < 0 {
             warn(sh, "${std.text.show(len).trim()}: substring expression < 0")
             fail .Discard(1)

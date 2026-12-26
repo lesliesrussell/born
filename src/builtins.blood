@@ -108,8 +108,8 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             if av.len() > 1 {
                 if whole(av[1]) is .Some(k) { n = k } else { return usage(sh, "shift", "${av[1]}: numeric argument required") }
             }
-            if n < 0 || n.to_u64() > sh.args.len() { return 1 }
-            if n == 1 { let _ = sh.args.try_remove(0) } else { sh.args = sh.args.slice(n.to_u64(), sh.args.len()) }
+            if n < 0 || n.to_u64() > args_len(sh.args) { return 1 }
+            args_shift(mut sh.args, n.to_u64())
             0
         },
         "set" => b_set(mut sh, av),
@@ -878,7 +878,7 @@ priv fn b_set(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         let a = av[i].clone()
         if a == "--" {
             sh.args_set = true
-            sh.args = av.slice(i + 1, av.len())
+            sh.args = args_of(av.slice(i + 1, av.len()))
             return 0
         }
         if a == "-" {
@@ -886,7 +886,7 @@ priv fn b_set(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             sh.o.verbose = false
             if i + 1 < av.len() {
                 sh.args_set = true
-                sh.args = av.slice(i + 1, av.len())
+                sh.args = args_of(av.slice(i + 1, av.len()))
             }
             return 0
         }
@@ -920,7 +920,7 @@ priv fn b_set(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     }
     if i < av.len() {
         sh.args_set = true
-        sh.args = av.slice(i, av.len())
+        sh.args = args_of(av.slice(i, av.len()))
     }
     0
 }
@@ -988,9 +988,11 @@ priv fn array_text(v: Var) -> str {
     let o = "("
     match v.val {
         .Arr(a) => {
-            for i in 0..a.ks.len() {
-                if i > 0 { o.push(" ") }
-                o.push("[${a.ks[i]}]=${quote_double(a.vs[i])}")
+            for c in a.cs {
+                for i in 0..c.ks.len() {
+                    if o.len() > 1 { o.push(" ") }
+                    o.push("[${c.ks[i]}]=${quote_double(c.vs[i])}")
+                }
             }
         },
         .Map(m) => m.for_each { k, x => o.push("[${if special(k) { quote_double(k) } else { k.clone() }}]=${quote_double(x)} ") },
@@ -1222,8 +1224,8 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
             let cur_val = take_val(mut sh, name)
             let fresh = cur_val is .Unset
             let next: Val = match move cur_val {
-                .Unset => if kind == 'A' { .Map(std.OrderedMap.new()) } else if val.is_some() || list.is_some() { .Arr(Arr { ks: [], vs: [] }) } else { .Arr(Arr { ks: [], vs: [] }) },
-                .Str(s) => if kind == 'A' { .Map(std.OrderedMap.new()) } else { .Arr(Arr { ks: [0], vs: [s.clone()] }) },
+                .Unset => if kind == 'A' { .Map(std.OrderedMap.new()) } else { arr_of([]) },
+                .Str(s) => if kind == 'A' { .Map(std.OrderedMap.new()) } else { arr_of([s.clone()]) },
                 other => move other,
             }
             put_val(mut sh, name, move next)
@@ -1325,7 +1327,7 @@ priv fn b_source(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } 
     let text = std.text.from_utf8_lossy(slurp(fd))
     let _ = Sys.close(fd)
     let given = av.len() > 2
-    let old = if given { std.mem.replace(mut sh.args, av.slice(2, av.len())) } else { [] }
+    let old = if given { std.mem.replace(mut sh.args, args_of(av.slice(2, av.len()))) } else { args_of([]) }
     let src = std.mem.replace(mut sh.src, path)
     let ctx = std.mem.replace(mut sh.ctx, "")
     let line = sh.line
@@ -1876,7 +1878,7 @@ priv fn b_getopts(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     if av.len() < 3 { return usage(sh, "getopts", "usage: getopts optstring name [arg ...]") }
     let spec = av[1].clone()
     let silent = spec.starts_with(":")
-    let args = if av.len() > 3 { av.slice(3, av.len()) } else { sh.args.clone() }
+    let args = if av.len() > 3 { av.slice(3, av.len()) } else { args_all(sh.args) }
     let keep = sh.getopt_at
     let ind = (whole(get_or(sh, "OPTIND", "1")) ?? 1).to_u64()
     if ind == 0 { ind = 1 }

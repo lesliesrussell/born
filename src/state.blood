@@ -17,8 +17,17 @@ const F_TRACE: u32 = 64
 const F_BLANK: u32 = 128
 const F_CAP: u32 = 256
 
-/// An indexed array: ascending subscripts beside their values.
-pub struct Arr { ks: Vec<i64>, vs: Vec<str> }
+// born-od3
+/// A run of an indexed array: ascending subscripts beside their values.
+pub struct Chunk { ks: Vec<i64>, vs: Vec<str> }
+
+/// An indexed array: chunks in order, none of them empty. An array that only ever grows at its end
+/// stays one chunk. Changing a long chunk anywhere else first cuts it up, so an insertion or removal
+/// moves at most `BIG` elements wherever it falls.
+pub struct Arr { cs: Vec<Chunk> }
+
+/// The positional parameters: `v` from `at` on. `shift` only moves `at`.
+pub struct Args { v: Vec<str>, at: u64 }
 pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<str, str> } }
 pub struct Var { val: Val, flags: u32 }
 
@@ -50,7 +59,7 @@ pub struct Sh {
     builtins: Set<str>
     disabled: Set<str>
     hashed: Map<str, str>
-    args: Vec<str>
+    args: Args
     arg0: str
     src: str
     last: i32
@@ -147,38 +156,166 @@ priv fn warn(sh: Sh, msg: str) needs { Sys } {
 
 // ---- arrays ----
 
-priv fn arr_find(a: Arr, k: i64) -> (u64, bool) {
-    let n = a.ks.len()
-    if n == 0 || a.ks[n - 1] < k { return (n, false) }
-    // Dense arrays, the usual case, hit on the first probe.
-    if k >= 0 && k.to_u64() < n && a.ks[k.to_u64()] == k { return (k.to_u64(), true) }
+// born-od3
+priv const CUT: u64 = 512
+priv const BIG: u64 = 1024
+
+/// Where `k` is, or would go: chunk, place in it, and whether it is there.
+priv fn arr_find(a: Arr, k: i64) -> (u64, u64, bool) {
+    if a.cs.is_empty() { return (0, 0, false) }
+    // The last chunk that starts at or before `k`.
     let lo: u64 = 0
-    let hi = n
+    let hi = a.cs.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if a.cs[mid].ks[0] <= k { lo = mid } else { hi = mid }
+    }
+    let c = lo
+    let n = a.cs[c].ks.len()
+    if a.cs[c].ks[n - 1] < k { return (c, n, false) }
+    // Without gaps, the usual case, the first guess is right.
+    let first = a.cs[c].ks[0]
+    if k >= first {
+        let g = k.wrapping_sub(first).to_u64()
+        if g < n && a.cs[c].ks[g] == k { return (c, g, true) }
+    }
+    lo = 0
+    hi = n
     while lo < hi {
         let mid = (lo + hi) / 2
-        if a.ks[mid] < k { lo = mid + 1 } else { hi = mid }
+        if a.cs[c].ks[mid] < k { lo = mid + 1 } else { hi = mid }
     }
-    (lo, lo < n && a.ks[lo] == k)
+    (c, lo, lo < n && a.cs[c].ks[lo] == k)
+}
+
+/// Cuts chunk `c` into pieces of `CUT`.
+priv fn arr_cut(mut a: Arr, c: u64) {
+    let old = std.mem.take(mut a.cs)
+    let i: u64 = 0
+    for x in move old {
+        if i == c {
+            let ks: Vec<i64> = []
+            let vs: Vec<str> = []
+            let n: u64 = 0
+            for v in move x.vs {
+                ks.push(x.ks[n])
+                vs.push(move v)
+                n += 1
+                if ks.len() == CUT { a.cs.push(Chunk { ks: std.mem.take(mut ks), vs: std.mem.take(mut vs) }) }
+            }
+            if !ks.is_empty() { a.cs.push(Chunk { ks: move ks, vs: move vs }) }
+        } else {
+            a.cs.push(move x)
+        }
+        i += 1
+    }
 }
 
 priv fn arr_set(mut a: Arr, k: i64, move v: str) {
+    if a.cs.is_empty() {
+        a.cs.push(Chunk { ks: [k], vs: [move v] })
+        return
+    }
     let r = arr_find(a, k)
-    if r.1 {
-        a.vs[r.0] = move v
-    } else if r.0 == a.ks.len() {
-        a.ks.push(k)
-        a.vs.push(move v)
+    if r.2 {
+        a.cs[r.0].vs[r.1] = move v
+        return
+    }
+    let n = a.cs[r.0].ks.len()
+    if r.1 == n {
+        a.cs[r.0].ks.push(k)
+        a.cs[r.0].vs.push(move v)
+    } else if r.1 == 0 && n >= CUT {
+        // Only before the very first element. Filling downwards starts a chunk each time one is full.
+        let _ = try a.cs.insert(0, Chunk { ks: [k], vs: [move v] })
+    } else if n > BIG {
+        arr_cut(mut a, r.0)
+        arr_set(mut a, k, move v)
     } else {
-        let _ = try a.ks.insert(r.0, k)
-        let _ = try a.vs.insert(r.0, move v)
+        let _ = try a.cs[r.0].ks.insert(r.1, k)
+        let _ = try a.cs[r.0].vs.insert(r.1, move v)
     }
 }
 
-priv fn arr_next(a: Arr) -> i64 { if a.ks.is_empty() { 0 } else { a.ks[a.ks.len() - 1].wrapping_add(1) } }
+priv fn arr_del(mut a: Arr, k: i64) {
+    let r = arr_find(a, k)
+    if !r.2 { return }
+    let n = a.cs[r.0].ks.len()
+    if n > BIG && r.1 + 1 < n {
+        arr_cut(mut a, r.0)
+        arr_del(mut a, k)
+        return
+    }
+    let _ = a.cs[r.0].ks.try_remove(r.1)
+    let _ = a.cs[r.0].vs.try_remove(r.1)
+    if n == 1 { let _ = a.cs.try_remove(r.0) }
+}
 
-priv fn arr_of(move vs: Vec<str>) -> Val {
+priv fn arr_get(a: Arr, k: i64) -> Option<str> {
+    let r = arr_find(a, k)
+    if r.2 { .Some(a.cs[r.0].vs[r.1].clone()) } else { .None }
+}
+
+priv fn arr_len(a: Arr) -> u64 {
+    let n: u64 = 0
+    for c in a.cs { n += c.ks.len() }
+    n
+}
+
+/// The values, or up to `len` of them starting at subscript `from`.
+priv fn arr_slice(a: Arr, from: i64, len: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = arr_find(a, from)
+    let i = r.1
+    for c in r.0..a.cs.len() {
+        while i < a.cs[c].vs.len() {
+            if out.len() >= len { return out }
+            out.push(a.cs[c].vs[i].clone())
+            i += 1
+        }
+        i = 0
+    }
+    out
+}
+
+priv fn arr_vals(a: Arr) -> Vec<str> { if a.cs.len() == 1 { a.cs[0].vs.clone() } else { arr_slice(a, std.i64.MIN, std.u64.MAX) } }
+
+priv fn arr_keys(a: Arr) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for c in a.cs { for k in c.ks { out.push(k) } }
+    out
+}
+
+/// One past the last subscript.
+priv fn arr_next(a: Arr) -> i64 {
+    if a.cs.is_empty() { return 0 }
+    let n = a.cs.len() - 1
+    a.cs[n].ks[a.cs[n].ks.len() - 1].wrapping_add(1)
+}
+
+priv fn arr_new(move vs: Vec<str>) -> Arr {
+    if vs.is_empty() { return Arr { cs: [] } }
     let ks: Vec<i64> = [i.to_i64() for i in 0..vs.len()]
-    .Arr(Arr { ks: move ks, vs: move vs })
+    Arr { cs: [Chunk { ks: move ks, vs: move vs }] }
+}
+
+priv fn arr_of(move vs: Vec<str>) -> Val { .Arr(arr_new(move vs)) }
+
+// ---- positional parameters ----
+
+priv fn args_of(move v: Vec<str>) -> Args { Args { v: move v, at: 0 } }
+
+priv fn args_len(a: Args) -> u64 { a.v.len() - a.at }
+
+priv fn args_all(a: Args) -> Vec<str> { if a.at == 0 { a.v.clone() } else { a.v.slice(a.at, a.v.len()) } }
+
+priv fn args_shift(mut a: Args, n: u64) {
+    a.at += n
+    // Let go of what has been shifted out once it is most of the list.
+    if a.at > 64 && a.at * 2 > a.v.len() {
+        a.v = a.v.slice(a.at, a.v.len())
+        a.at = 0
+    }
 }
 
 // ---- reading ----
@@ -212,8 +349,7 @@ priv fn get(sh: Sh, name: str) -> Option<str> needs { World } {
             .Unset => .None,
             .Str(s) => .Some(s.clone()),
             .Arr(a) => {
-                let r = arr_find(a, 0)
-                if r.1 { .Some(a.vs[r.0].clone()) } else { .None }
+                arr_get(a, 0)
             },
             .Map(m) => m.get_cloned("0"),
         }
@@ -231,8 +367,7 @@ priv fn get_elem_raw(sh: Sh, name: str, key: str) -> Option<str> {
         .Str(s) => if key == "0" { .Some(s.clone()) } else { .None },
         .Arr(a) => {
             let k = whole(key) ?? 0
-            let r = arr_find(a, if k < 0 { k.wrapping_add(arr_next(a)) } else { k })
-            if r.1 { .Some(a.vs[r.0].clone()) } else { .None }
+            arr_get(a, if k < 0 { k.wrapping_add(arr_next(a)) } else { k })
         },
         .Map(m) => m.get_cloned(key),
     }
@@ -316,7 +451,7 @@ priv fn values(sh: Sh, name: str) -> Vec<str> needs { World } {
         return match v.val {
             .Unset => [],
             .Str(s) => [s.clone()],
-            .Arr(a) => a.vs.clone(),
+            .Arr(a) => arr_vals(a),
             .Map(m) => m.values(),
         }
     }
@@ -330,7 +465,7 @@ priv fn keys(sh: Sh, name: str) -> Vec<str> needs { World } {
         return match v.val {
             .Unset => [],
             .Str(_) => ["0"],
-            .Arr(a) => ["$k" for k in a.ks],
+            .Arr(a) => ["$k" for k in arr_keys(a)],
             .Map(m) => m.keys(),
         }
     }
@@ -490,7 +625,7 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
             }
         },
         .Str(s) => {
-            let b = Arr { ks: [0], vs: [s.clone()] }
+            let b = arr_new([s.clone()])
             arr_set(mut b, if k < 0 { k + 1 } else { k }, move x)
             put_val(mut sh, name, .Arr(move b))
         },
@@ -499,7 +634,7 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
                 warn(sh, "$name[$key]: bad array subscript")
                 fail .Discard(1)
             }
-            put_val(mut sh, name, .Arr(Arr { ks: [k], vs: [move x] }))
+            put_val(mut sh, name, .Arr(Arr { cs: [Chunk { ks: [k], vs: [move x] }] }))
         },
     }
 }
@@ -530,11 +665,11 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
         }
         return
     }
-    let a = Arr { ks: [], vs: [] }
+    let a = arr_new([])
     if append {
         match move take_val(mut sh, name) {
             .Arr(old) => { a = move old },
-            .Str(s) => { a = Arr { ks: [0], vs: [s.clone()] } },
+            .Str(s) => { a = arr_new([s.clone()]) },
             _ => {},
         }
     }
@@ -550,8 +685,7 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
         }
         let v = it.val.clone()
         if it.append {
-            let r = arr_find(a, next)
-            if r.1 { v = "${a.vs[r.0]}$v" }
+            if arr_get(a, next) is .Some(old) { v = "$old$v" }
         }
         arr_set(mut a, next, cooked(mut sh, name, move v)?)
         next = next.wrapping_add(1)
@@ -609,11 +743,8 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) needs { World } fails { Ctl
         },
         .Arr(a) => {
             let b = move a
-            let r = arr_find(b, if k < 0 { k.wrapping_add(arr_next(b)) } else { k })
-            if r.1 {
-                let _ = try b.ks.remove(r.0)
-                let _ = try b.vs.remove(r.0)
-            }
+            let at0 = if k < 0 { k.wrapping_add(arr_next(b)) } else { k }
+            arr_del(mut b, at0)
             put_val(mut sh, name, .Arr(move b))
         },
         other => put_val(mut sh, name, move other),
@@ -772,4 +903,35 @@ priv fn shopt_set(mut sh: Sh, n: str, v: bool) {
         "inherit_errexit" => { sh.so.inherit_errexit = v },
         _ => {},
     }
+}
+
+// born-od3
+/// Every edit in a scrambled order must leave the array as a plain map would have it.
+test "arrays under random edits" {
+    let a = arr_new([])
+    let m: Map<i64, str> = Map.new()
+    let x: u64 = 12345
+    for i in 0..20000u64 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let k = (x >> 33) % 6000
+        let key = k.to_i64()
+        if i < 3000 { key = 3000 - i.to_i64() }
+        if i > 6000 && (x >> 20) % 3 == 0 {
+            arr_del(mut a, key)
+            let _ = m.remove(key)
+        } else {
+            arr_set(mut a, key, "$i")
+            m.insert(key, "$i")
+        }
+    }
+    assert arr_len(a) == m.len()
+    let last: i64 = -1
+    for k in arr_keys(a) {
+        assert k > last
+        last = k
+        assert arr_get(a, k) == m.get_cloned(k)
+    }
+    assert arr_vals(a).len() == m.len()
+    assert arr_next(a) == last + 1
+    for c in a.cs { assert !c.ks.is_empty() && c.ks.len() == c.vs.len() }
 }

@@ -339,7 +339,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         .For { name, words, has_in, body, line } => {
             sh.line = line
             let list: Vec<str> = []
-            if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = sh.args.clone() }
+            if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = args_all(sh.args) }
             let v: i32 = 0
             sh.loops += 1
             for x in move list {
@@ -740,7 +740,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
         }
     }
     let own = std.mem.replace(mut body, .None) ?? .Nop
-    let args = std.mem.replace(mut sh.args, argv.slice(1, argv.len()))
+    let args = std.mem.replace(mut sh.args, args_of(argv.slice(1, argv.len())))
     let loops = sh.loops
     sh.loops = 0
     let line = sh.line
@@ -1436,7 +1436,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
 
 priv fn exec_select(mut sh: Sh, name: str, words: Vec<Word>, has_in: bool, body: Cmd) -> i32 needs { World } fails { Ctl } {
     let list: Vec<str> = []
-    if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = sh.args.clone() }
+    if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = args_all(sh.args) }
     if list.is_empty() { return 0 }
     let v: i32 = 0
     let show = true
