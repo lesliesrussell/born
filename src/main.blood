@@ -181,6 +181,7 @@ priv fn start() -> u8 needs { World } {
     }
     if i < av.len() && !stdin {
         let path = av[i].clone()
+        let given = path.clone()
         if !path.contains("/") && file_info(path, true).is_none() { path = find_in(mut sh, path, get_or(sh, "PATH", ""), false) ?? path }
         sh.args = args_of(av.slice(i + 1, av.len()))
         let e: i32 = 0
@@ -198,7 +199,7 @@ priv fn start() -> u8 needs { World } {
             puts(2, "${sh.arg0}: $path: cannot execute binary file\n")
             return 126
         }
-        sh.arg0 = path.clone()
+        sh.arg0 = move given
         sh.src = move path
         env_file(mut sh)
         return run_top(mut sh, b.into_str_lossy()).to_u8()
