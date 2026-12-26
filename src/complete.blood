@@ -325,19 +325,23 @@ priv fn comp_words(mut sh: Sh, text: str) -> Vec<str> needs { World } fails { Ct
             continue
         }
         let piece = text[st..i].clone()
+        // A quote left open runs to the end.
+        if q != 0 { piece.push(std.text.from_scalar(q.to_u32())) }
         if !piece.is_empty() {
             if piece.contains("$$") || piece.contains("'") || piece.contains("\"") || piece.contains("\\") || piece.contains("`") {
                 // Blanks inside a piece are text when `IFS` does not have them.
                 let bare: Vec<str> = []
                 let p = new_parser(move piece, sh.line)
-                let r = try {
+                let ok = try {
                     while !eof(p) {
                         ws(mut p)
                         if eof(p) || is_meta(cur(p)) { break }
                         expand_fields(mut sh, word(mut p)?, mut bare)?
                     }
-                } catch { Syn.More { .. } => {}, Syn.Bad { .. } => {}, _ => ? }
-                let _ = r
+                    true
+                } catch { Syn.More { .. } => false, Syn.Bad { .. } => false, _ => ? }
+                // What does not parse stays as it is.
+                if !ok { bare = [text[st..i].clone()] }
                 if ifs.contains(" ") { out.append_move(move bare) } else { out.push(std.text.join(bare, " ")) }
             } else { out.push(move piece) }
         }

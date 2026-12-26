@@ -10,6 +10,8 @@ complete -A bogus x; echo $?; complete -o bogus x; echo $?; complete -Z x; echo 
 complete -d t; compopt -o nospace; echo $?; compopt -o nospace t; complete -p t; compopt +o nospace t; complete -p t; compopt t; compopt nosuch; echo $?
 ### words
 HOME=/h; compgen -W 'apple apricot "ban ana" $HOME $(echo sub)' a; compgen -W 'apple "ban ana" $HOME $(echo sub two)'; compgen -W x y; echo $?; compgen -W 'a:b a:c' a:; IFS=:; compgen -W 'x y:z'
+### words-open-quote
+compgen -W "it's a b"; compgen -W 'a "b c'; echo $?
 ### filter
 compgen -X 'a*' -W 'abc bcd'; compgen -X '!a*' -W 'abc bcd'; compgen -X '&*' -W 'abc bcd' b; compgen -P '<' -S '>' -W 'abc bcd' a
 ### function
