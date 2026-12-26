@@ -64,3 +64,11 @@ x=1; a=(1 2 3); unset 'a[$x]'; echo "$? ${a[@]}"; set -- a b c; echo "[${@: -5:-
 k=@; declare -A m=([@]=1 [b]=2); unset 'm[$k]'; echo "$? ${!m[@]}"; x=5; declare -A q=(['$x']=1 ['\5']=2); unset 'q[\$x]'; echo "$? ${!q[@]}"; declare 'q[\$x]=1'; echo "${q['$x']}"; unset 'm[$nope]'; echo $?
 (a=(1 2 3); unset 'a[$k]'; echo "${#a[@]}"); echo $?
 (set -u; a=(1 2); unset 'a[$nope]'; echo no); echo $?
+### mapfile-options
+printf 'a:b:c:' >f; mapfile -td : a <f; echo "$? ${#a[@]} ${a[*]}"; mapfile -tn2 -s 1 -d: a <f; echo "${a[*]}"; mapfile -t -- b <f; echo "${b[*]}"
+printf 'x\0y\0' | { mapfile -d '' z; echo "${#z[@]} ${#z[0]}"; }
+a=(1 2); mapfile -u 77 a 2>/dev/null; echo "$? ${a[*]}"
+for o in '-n x' '-n -1' '-s -1' '-c 0' '-O -1' '-u x' '-q' '-n'; do mapfile $o <f 2>/dev/null; echo "$o $?"; done
+### read-timeout-and-trap
+trap 'echo usr' USR1; (sleep 0.4; kill -USR1 $$; sleep 0.4; echo hi) | { read -t 3 x; echo "$? $x"; }
+p=$$; read -t 3 x < <(sleep 0.4; kill -USR1 $p; sleep 0.4; echo hi); echo "$? $x"

@@ -1463,6 +1463,14 @@ priv fn hoist(mut sh: Sh, s: Saved) {
     sh.frames[n - 1].saved.push(s.clone())
 }
 
+// born-2li
+/// A signal woke `read`. Ctrl-C leaves from here, so the terminal is put right first.
+priv fn woken(mut sh: Sh, fd: i32, saved: Term, changed: bool) needs { World } fails { Ctl } {
+    let r = try poll_signals(mut sh)
+    if r is .Err(_) && changed { let _ = Sys.tcsetattr(fd, 1, saved) }
+    r?
+}
+
 priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let raw = false
     let silent = false
@@ -1543,7 +1551,14 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             if wait >= 0 {
                 let left = (end_ns - std.time.wall_ns()) / 1000000
                 let pf = PollFd { fd, events: 1, revents: 0 }
-                if Sys.poll(mut pf, 1, if left > 0 { left.to_i32() } else { 0 }) <= 0 {
+                let ready = Sys.poll(mut pf, 1, if left > 0 { left.to_i32() } else { 0 })
+                // born-xne
+                // A signal came, not the end of the time.
+                if ready < 0 {
+                    woken(mut sh, fd, saved, tty && (silent || max != std.u64.MAX))?
+                    continue
+                }
+                if ready == 0 {
                     st = 142
                     break
                 }
@@ -1556,11 +1571,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 0
             } }
             if eintr {
-                // born-2li
-                // Ctrl-C leaves from here, so the terminal is put right first.
-                let r = try poll_signals(mut sh)
-                if r is .Err(_) && tty && (silent || max != std.u64.MAX) { let _ = Sys.tcsetattr(fd, 1, saved) }
-                r?
+                woken(mut sh, fd, saved, tty && (silent || max != std.u64.MAX))?
                 continue
             }
             if n <= 0 {
@@ -1688,27 +1699,57 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     let call = ""
     let every: u64 = 5000
     let i: u64 = 1
+    // born-xne
     while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
-        let c = av[i].byte(1)
-        if c == 't' && av[i].len() == 2 {
-            trim = true
+        if av[i] == "--" {
             i += 1
-            continue
+            break
         }
-        let v = av[i][2..].clone()
-        if v.is_empty() {
-            i += 1
-            v = av.get(i) ?? ""
-        }
-        match c {
-            'd' => { delim = if v.is_empty() { 0 } else { v.byte(0) } },
-            'n' => { max = (whole(v) ?? 0).to_u64() },
-            's' => { skip = (whole(v) ?? 0).to_u64() },
-            'O' => { origin = whole(v) },
-            'u' => { fd = (whole(v) ?? 0).to_i32() },
-            'C' => { call = move v },
-            'c' => { every = (whole(v) ?? 5000).to_u64() },
-            _ => return usage(sh, "mapfile", "-${std.text.from_scalar(c.to_u32())}: invalid option"),
+        let j: u64 = 1
+        while j < av[i].len() {
+            let c = av[i].byte(j)
+            j += 1
+            if c == 't' {
+                trim = true
+                continue
+            }
+            let o = std.text.from_scalar(c.to_u32())
+            if !"dnsOuCc".contains(o) { return usage(sh, "mapfile", "-$o: invalid option") }
+            // The rest of this word is its argument, or else the next word.
+            let v = av[i][j..].clone()
+            if v.is_empty() {
+                i += 1
+                if i >= av.len() { return usage(sh, "mapfile", "-$o: option requires an argument") }
+                v = av[i].clone()
+            }
+            j = av[i].len()
+            if c == 'd' {
+                delim = if v.is_empty() { 0 } else { v.byte(0) }
+                continue
+            }
+            if c == 'C' {
+                call = move v
+                continue
+            }
+            let n = whole(v) ?? -1
+            if n < 0 || c == 'c' && n == 0 {
+                let what = match c { 'O' => "array origin", 'u' => "file descriptor specification", 'c' => "callback quantum", _ => "line count" }
+                warn(sh, "mapfile: $v: invalid $what")
+                return 1
+            }
+            match c {
+                'n' => { max = n.to_u64() },
+                's' => { skip = n.to_u64() },
+                'O' => { origin = .Some(n) },
+                'c' => { every = n.to_u64() },
+                _ => {
+                    fd = std.num.min(n, 2147483647).to_i32()
+                    if (Sys.fcntl(fd, 1, 0) ?? -1) < 0 {
+                        warn(sh, "mapfile: $v: invalid file descriptor: Bad file descriptor")
+                        return 1
+                    }
+                },
+            }
         }
         i += 1
     }
@@ -1724,6 +1765,9 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
             let got = read_on(mut sh, fd, mut b)?
             if got <= 0 { break }
             all.push_bytes(b.view_of()[0..got.to_u64()])
+            // born-xne
+            // Input that never pauses never interrupts a read either.
+            poll_signals(mut sh)?
         }
     } else {
         let b = Vec.zeroed_u8(1)
@@ -1732,6 +1776,7 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
             if read_on(mut sh, fd, mut b)? <= 0 { break }
             all.push_byte(b[0])
             if b[0] == delim { seen += 1 }
+            if all.len() % 4096 == 0 { poll_signals(mut sh)? }
         }
     }
     let k = origin ?? 0
@@ -1740,7 +1785,8 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     let n: u64 = 0
     while p < all.len() {
         let e = std.bytes.find_byte(all, p, all.len(), delim)
-        let stop = if e < all.len() && !trim { e + 1 } else { e }
+        // A NUL has no place in a variable.
+        let stop = if e < all.len() && !trim && delim != 0 { e + 1 } else { e }
         if n >= skip {
             let line = std.text.from_utf8_lossy(all.view_range(p, stop))
             if !call.is_empty() && (n - skip + 1) % every == 0 { let _ = eval_text(mut sh, "$call $k ${quote_back(line)}", 1)? }

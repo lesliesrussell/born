@@ -92,7 +92,10 @@ GROUPS = {
         ("trap 'p int' INT; g() { sleep 3; }; while g; do p in; done; p after\r\0\x03\0p next", '<one>\n<two><a>\n<three>\n<int>\n<next>\nEND\n'),
         "trap '' INT; sleep 2; p after $?\r\0\x03\0\0\0p next", 'read x; p no $?\r\0\x03\0p next',
         *[c + '\r\0\x03\0p $(stty -a </dev/tty | grep -oE "[-]?(echo|icanon)\\\\b")' for c in ('read -s x', 'read -n 3 x', 'read -sn 3 x')],
-        'mapfile a; p no\r\0\x03\0p next', 'set -e; read x\r\0\x03\0p next', "set -e; eval 'sleep 3'\r\0\x03\0p next",
+        'mapfile a; p no\r\0\x03\0p next',
+        # born-xne
+        'mapfile a </dev/zero; p no\r\0\x03\0p next', 'mapfile -n 3 a </dev/zero; p no\r\0\x03\0p next', 'set -e; read -t 5 x\r\0\x03\0p next',
+        'read -st 5 x\r\0\x03\0p $(stty -a </dev/tty | grep -oE "[-]?(echo|icanon)\\b")', ("trap 'p int' INT; read -t 9 x; p after $? $x\r\0\x03\0zz", '<one>\n<two><a>\n<three>\n<int>\n<after><0><zz>\nEND\n'), 'set -e; read x\r\0\x03\0p next', "set -e; eval 'sleep 3'\r\0\x03\0p next",
         "PROMPT_COMMAND='fc -ln -1 >>$F'\rp 4\rp \"$(<$F)\"", "trap 'fc -ln -1 >$F; p \"$(<$F)\"' DEBUG\rp 5\rtrap - DEBUG"]]),
     'emacs': ('', '\r', ['p ' + k for k in [
         'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',
