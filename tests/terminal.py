@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# born-q7l
+"""Line editor tests: types the same keys at bash and at born on a pseudo-terminal, then compares
+the commands that ran.   tests/terminal.py [filter]    REF_BASH=path  BORN=path"""
+import os, pty, select, shutil, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASH = os.environ.get('REF_BASH') or shutil.which('bash')
+BORN = os.environ.get('BORN') or ROOT + '/build/born'
+E = '\x1b'
+
+# `p` records its arguments, one line for each call.
+RC = r'''PS1='P> '
+exec 9>>"$HOME/out"
+p() { printf '<%s>' "$@" >&9; echo >&9; }
+'''
+
+COMPLETE = r'''for n in w wn ff fn dd cc dyn def none px xx lp nq; do eval "$n() { p $n \"\$@\"; }"; done
+complete -W 'alpha beta "two words" --long=' w
+complete -W 'alp= beta' -o nospace wn
+_ff() { COMPREPLY=($(compgen -f -- "$2")); }; complete -F _ff ff
+_fn() { local IFS=$'\n'; COMPREPLY=($(compgen -f -- "$2")); }; complete -F _fn -o filenames fn
+complete -d dd
+complete -C 'echo gotit; :' cc
+_load() { complete -W 'loaded later' "$1"; return 124; }; complete -D -F _load
+_none() { COMPREPLY=(); }; complete -F _none -o default def; complete -F _none none
+complete -P 'x-' -S '/y' -W 'one' px
+complete -f -X '!*.txt' xx
+_lp() { COMPREPLY=(--color=red); [[ $2 == r* || ${COMP_WORDS[COMP_CWORD-1]} == = ]] && COMPREPLY=(red); compopt -o nospace; }
+complete -F _lp lp
+_nq() { COMPREPLY=("it's a"); }; complete -F _nq nq
+complete -W none p
+complete -r p
+export MYVAR=v
+'''
+WORDS = r'''f() { { printf '%q pt=%s cw=%s 1=%q 2=%q 3=%q' "$COMP_LINE" "$COMP_POINT" "$COMP_CWORD" "$1" "$2" "$3"; printf ' <%s>' "${COMP_WORDS[@]}"; echo; } >&9; COMPREPLY=(); }
+complete -F f foo
+'''
+FILES = ['one file.txt', 'sub dir/in side', 'dir1/f1.txt', 'dir1/f2.log', 'x.txt', 'x.log', "q'uote", 'dol$lar',
+         'a(b)c', 'é1', '.hid', 'un=eq', 'co:lon']
+
+GROUPS = {
+    'tab': (COMPLETE, '\t\r', [
+        'w al', 'w tw', 'w --l', 'wn al', 'wn be', 'ff x.t', 'ff sub', 'fn sub', 'fn dir1/f1', 'fn one\\ ', 'dd dir',
+        'dd sub', 'cc ', 'dyn lo', 'def x.t', 'none x', 'px o', 'xx x', 'lp ', 'lp --color=', 'lp --color=r', 'nq ',
+        'p one\\ ', 'p "one ', "p 'one ", 'p su', 'p sub\\ dir/', 'p "sub dir/', 'p q', 'p "q', 'p dol', 'p "dol', "p 'dol",
+        'p a\\(', 'p é', 'p .h', 'p un=', 'p co:', 'p $MYVA', 'p ${MYVA', 'p "$MYVA', 'p ~/x.t', 'p $HOME/x.t',
+        'p dir1/f1 x.t', 'p --file=x.t', 'p nosuch', 'p "x.t"\x02', 'p x.tzz\x02\x02']),
+    'words': (WORDS, '\t', [
+        'foo ', 'foo a b', 'foo --x=', 'foo --x=y', 'foo --x= ', 'foo a:b', 'foo "a b', 'foo "a b" c', "foo 'x", 'ls; foo q',
+        'ls | foo q', 'x=1 foo q', '/bin/foo q', 'foo a\\ b', 'foo a  bb  cc\x1bb\x1bb', 'foo abc\x02\x02', 'foo "a:b',
+        'foo $HO', 'foo x::y', 'foo a"b c', 'foo é日 x']),
+    'vi': ('set -o vi\n', '\r', ['p ' + k for k in [
+        'one two' + E + '0wdw', 'one two' + E + 'bcwX', 'a b c d' + E + '0wdw.u', 'a b c d' + E + '0wdw..uuu', 'abc def' + E + '0w3~',
+        'abcdef' + E + '03lRXY' + E, 'one two' + E + '0wyw$p', 'q(ab)' + E + 'Fqf(c%Z', 'axbxcxd' + E + '0wfx;,x', 'axbxcxd' + E + 'Txx',
+        'one two' + E + '0wiZ ' + E + 'w.', 'one two' + E + 'IX' + E + 'x', 'one two' + E + '0w2sX', 'one-x two' + E + '0wdE',
+        'hé日本' + E + 'hrz', 'one two' + E + '7|x', 'ab' + E + '3iZ' + E, 'a b' + E + 'ctZ', 'one' + E + '[Dx', 'one\x17two',
+        'one two' + E + 'raux', 'one two' + E + '0wCq' + E + 'x']]),
+    'emacs': ('', '\r', ['p ' + k for k in [
+        'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',
+        'a b' + E + 'bX']]),
+}
+
+
+def session(shell, rc, keys):
+    home = tempfile.mkdtemp(prefix='born-tty.')
+    try:
+        for f in FILES:
+            os.makedirs(os.path.dirname(home + '/' + f), exist_ok=True)
+            open(home + '/' + f, 'w').close()
+        for n in '.bashrc', '.bornrc':
+            with open(home + '/' + n, 'w') as f:
+                f.write(RC + rc)
+        with open(home + '/.inputrc', 'w') as f:
+            f.write('set keyseq-timeout 50\nset enable-bracketed-paste off\n')
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(home)
+            os.execve(shell, [shell], {'HOME': home, 'PATH': '/usr/bin:/bin', 'TERM': 'xterm', 'LANG': 'en_US.UTF-8'})
+        seen = b''
+
+        def until(test, limit):
+            nonlocal seen
+            end = time.time() + limit
+            while time.time() < end and not test():
+                if select.select([fd], [], [], .05)[0]:
+                    try:
+                        seen += os.read(fd, 65536)
+                    except OSError:
+                        return
+
+        until(lambda: b'P> ' in seen, 10)
+        os.write(fd, keys.encode())
+        until(lambda: False, .6)
+        # Whatever is left on the line goes, then a marker shows that the shell still works.
+        os.write(fd, b'\x03')
+        until(lambda: False, .1)
+        os.write(fd, b'echo END >&9\r')
+
+        def ended():
+            with open(home + '/out') as f:
+                return 'END' in f.read()
+        until(ended, 5)
+        with open(home + '/out') as f:
+            out = f.read().replace(home, 'HOME')
+        os.close(fd)
+        os.waitpid(pid, 0)
+        return out
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def main():
+    want = sys.argv[1] if len(sys.argv) > 1 else ''
+    jobs = [(g, k, rc, k + end) for g, (rc, end, ks) in GROUPS.items() for k in ks if want in g]
+    failed = 0
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', 8))) as ex:
+        ref = [ex.submit(session, BASH, rc, keys) for _, _, rc, keys in jobs]
+        got = [ex.submit(session, BORN, rc, keys) for _, _, rc, keys in jobs]
+        for (g, k, _, _), a, b in zip(jobs, ref, got):
+            a, b = a.result(), b.result()
+            if a != b or 'END' not in b:
+                failed += 1
+                print(f'--- {g} {k!r}\n  bash {a!r}\n  born {b!r}')
+    print(f'{len(jobs) - failed} passed, {failed} failed (terminal)')
+    return 1 if failed or not jobs else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

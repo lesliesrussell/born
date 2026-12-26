@@ -638,7 +638,7 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
                 let l = l0.clone()
                 let r = try bang(sh, l)
                 if r is .Err(Missing { what }) {
-                    puts(2, "${sh.arg0}: $what: event not found\n")
+                    puts(2, "${me(sh)}$what: event not found\n")
                     text = ""
                     continue
                 }

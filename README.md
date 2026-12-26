@@ -10,11 +10,12 @@ just build                 # -> build/born
 ./build/born script.sh a b
 ./build/born -c 'echo $((6 * 7))'
 just test                  # unit tests, then a comparison with GNU bash
+just test-terminal         # the same for line editing and completion
 ```
 
 Needs the Blood toolchain (0.0.23) and `just`. The comparison tests also need
 bash 5 or later on `PATH` (or `REF_BASH=/path/to/bash`); they run every snippet under both shells and
-require the same output and exit status.
+require the same output and exit status. `just test-terminal` needs `python3` as well.
 
 ## What works
 
@@ -28,7 +29,8 @@ require the same output and exit status.
   `BASH_REMATCH`, `FUNCNAME`, exported functions.
 - **Interactive**: line editing with emacs keys or, after `set -o vi`, vi's (counts, operators and motions,
   `.`, `u`, `f`/`t`/`;`, `/` search, `v` to use `$EDITOR`), history (`~/.born_history`, Ctrl-R, `!!`), completion of
-  commands, files and variables, job control, prompt escapes. Startup file: `~/.bornrc`.
+  commands, files and variables, programmable completion (`complete`, `compgen`, `compopt`; the completion
+  scripts of git, docker, cargo and others work), job control, prompt escapes. Startup file: `~/.bornrc`.
 
 ## What differs from bash
 
@@ -37,8 +39,9 @@ require the same output and exit status.
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
-- `bind`, `complete` and `compopt` are accepted but do nothing; `fc` and `suspend` report an error. `read -e`
-  is plain `read`.
+- `bind` is accepted but does nothing; `fc` and `suspend` report an error. `read -e` is plain `read`.
+- Completion differs in small ways: `@` does not split words, a redirection's target completes as a file,
+  candidates are listed without a pager, and `complete` prints specifications in the order they were made.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
   transpose in the line editor, and history modifiers such as `!!:s/a/b/` (`!!`, `!$`, `!*`, `!n`, `!text`,
   `!?text?`, `!!:2` and `^a^b^` work).
@@ -64,10 +67,12 @@ require the same output and exit status.
 | `src/expand.blood` | Word expansion |
 | `src/exec.blood` | Running commands: redirections, pipelines, jobs, traps, `[[ ]]` |
 | `src/builtins.blood` | Builtin commands |
-| `src/edit.blood` | Prompt, line editor, history, completion |
+| `src/edit.blood` | Prompt, line editor, history |
+| `src/complete.blood` | Completion |
 | `src/vi.blood` | Vi keys |
 | `src/main.blood` | Startup |
 | `tests/run.sh` | The comparison with bash |
+| `tests/terminal.py` | The comparison for line editing and completion |
 | `tests/cases/*.sh` | Snippets compared with bash; add one as `### name` followed by script |
 
 `break`, `continue`, `return`, `exit` and fatal expansion errors travel as Blood failures (`fails { Ctl }`).

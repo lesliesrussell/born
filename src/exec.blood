@@ -1522,7 +1522,7 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 sh.line = p.line
                 let c = if sh.o.interactive { "" } else { sh.ctx.clone() }
                 let n = if sh.o.interactive { "" } else { "line ${sh.line}: " }
-                puts(2, "${sh.arg0}: $c$n$msg\n")
+                puts(2, "${me(sh)}$c$n$msg\n")
                 if !sh.o.interactive && msg.contains("unexpected token") { puts(2, "${sh.arg0}: $c$n`${line_at(p.src, p.pos)}'\n") }
                 sh.last = 2
                 sh.broke = true
@@ -1531,7 +1531,7 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
             Syn.More(what) => {
                 sh.line = p.line
                 let w = if what.is_empty() { "syntax error: unexpected end of file" } else { "unexpected EOF while looking for matching `$what'" }
-                puts(2, "${sh.arg0}: ${sh.ctx}line ${sh.line}: $w\n")
+                puts(2, "${me(sh)}${sh.ctx}line ${sh.line}: $w\n")
                 sh.last = 2
                 sh.broke = true
                 return 2
