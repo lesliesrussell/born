@@ -1463,6 +1463,25 @@ priv fn hoist(mut sh: Sh, s: Saved) {
     sh.frames[n - 1].saved.push(s.clone())
 }
 
+// born-5rb
+/// A time in seconds such as `2` or `.25`, as milliseconds. Only a true zero gives 0.
+priv fn seconds(s: str) -> Option<i64> {
+    let digits: u64 = 0
+    let dots: u64 = 0
+    for i in 0..s.len() { if is_digit(s.byte(i)) { digits += 1 } else if s.byte(i) == '.' { dots += 1 } else { return .None } }
+    if digits == 0 || dots > 1 { return .None }
+    let v = std.num.parse_f64(if dots > 0 { "0${s}0" } else { s.clone() }) ?? 0.0
+    if v <= 0.0 { return .Some(0) }
+    .Some(std.num.max((std.num.min(v, 1000000000.0) * 1000.0).to_i64(), 1))
+}
+
+test "timeout values" {
+    assert seconds("5") == .Some(5000)
+    assert seconds("1.") == .Some(1000) && seconds(".25") == .Some(250) && seconds("10.5") == .Some(10500)
+    assert seconds("0") == .Some(0) && seconds("0.00001") == .Some(1)
+    assert seconds("").is_none() && seconds("-1").is_none() && seconds("1x").is_none() && seconds("1.2.3").is_none()
+}
+
 // born-2li
 /// A signal woke `read`. Ctrl-C leaves from here, so the terminal is put right first.
 priv fn woken(mut sh: Sh, fd: i32, saved: Term, changed: bool) needs { World } fails { Ctl } {
@@ -1513,16 +1532,41 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 'a' => { arr = move v },
                 'd' => { delim = if v.is_empty() { 0 } else { v.byte(0) } },
                 'n' | 'N' => {
-                    max = (whole(v) ?? 0).to_u64()
+                    // born-5rb
+                    let n = whole(v.trim()) ?? -1
+                    if n < 0 {
+                        warn(sh, "read: $v: invalid number")
+                        return 1
+                    }
+                    max = n.to_u64()
                     exact = c == 'N'
                 },
                 'p' => { ask = move v },
-                't' => { wait = (std.num.min(std.num.parse_f64(v) ?? 0.0, 1000000000.0) * 1000.0).to_i64() },
-                'u' => { fd = (whole(v) ?? 0).to_i32() },
+                't' => {
+                    let .Some(ms) = seconds(v) else {
+                        warn(sh, "read: $v: invalid timeout specification")
+                        return 1
+                    }
+                    wait = ms
+                },
+                'u' => {
+                    let n = whole(v.trim()) ?? -1
+                    if n < 0 || n > 2147483647 {
+                        warn(sh, "read: $v: invalid file descriptor specification")
+                        return 1
+                    }
+                    fd = n.to_i32()
+                },
                 _ => {},
             }
         }
         i += 1
+    }
+    // born-5rb
+    if wait == 0 {
+        // Only asks whether there is something to read.
+        let pf = PollFd { fd, events: 1, revents: 0 }
+        return if Sys.poll(mut pf, 1, 0) > 0 { 0 } else { 1 }
     }
     let tty = Sys.isatty(fd) == 1
     if tty && !ask.is_empty() { puts(2, ask) }
@@ -1551,7 +1595,9 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             if wait >= 0 {
                 let left = (end_ns - std.time.wall_ns()) / 1000000
                 let pf = PollFd { fd, events: 1, revents: 0 }
-                let ready = Sys.poll(mut pf, 1, if left > 0 { left.to_i32() } else { 0 })
+                // `poll` takes no more than some days at once.
+                let ready = Sys.poll(mut pf, 1, std.num.min(std.num.max(left, 0), 1000000000).to_i32())
+                if ready == 0 && left > 1000000000 { continue }
                 // born-xne
                 // A signal came, not the end of the time.
                 if ready < 0 {
@@ -1562,7 +1608,6 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                     st = 142
                     break
                 }
-                if wait == 0 { return 0 }
             }
             let eintr = false
             let n = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => {
@@ -1731,8 +1776,10 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
                 call = move v
                 continue
             }
-            let n = whole(v) ?? -1
-            if n < 0 || c == 'c' && n == 0 {
+            // born-5rb
+            // `wc -l` pads its numbers with blanks.
+            let n = whole(v.trim()) ?? -1
+            if n < 0 || n > 4294967295 || c == 'c' && n == 0 {
                 let what = match c { 'O' => "array origin", 'u' => "file descriptor specification", 'c' => "callback quantum", _ => "line count" }
                 warn(sh, "mapfile: $v: invalid $what")
                 return 1
@@ -1756,6 +1803,11 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     let name = av.get(i) ?? "MAPFILE"
     if !valid_name(name) {
         warn(sh, "mapfile: `$name': not a valid identifier")
+        return 1
+    }
+    // born-5rb
+    if is_assoc(sh, name) {
+        warn(sh, "mapfile: $name: not an indexed array")
         return 1
     }
     let all = std.bytes.Bytes.new()

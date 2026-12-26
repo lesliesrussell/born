@@ -72,3 +72,11 @@ for o in '-n x' '-n -1' '-s -1' '-c 0' '-O -1' '-u x' '-q' '-n'; do mapfile $o <
 ### read-timeout-and-trap
 trap 'echo usr' USR1; (sleep 0.4; kill -USR1 $$; sleep 0.4; echo hi) | { read -t 3 x; echo "$? $x"; }
 p=$$; read -t 3 x < <(sleep 0.4; kill -USR1 $p; sleep 0.4; echo hi); echo "$? $x"
+### mapfile-numbers
+printf '1\n2\n3\n' >f; for o in "-n ' 1'" "-n '2 '" '-O 9223372036854775807' '-O 4294967296' '-n 9223372036854775807' '-s 4294967296' '-O 7'; do unset a; eval "mapfile -t $o a <f" 2>/dev/null; echo "$o $? ${!a[*]}"; done
+declare -A h=([k]=v); mapfile h <f 2>/dev/null; echo "$? ${h[k]}"
+### read-numbers
+for o in '-t abc' '-t -1' '-t 1x' '-n -1' '-n x' '-u x' '-u -1' '-t 1.' '-t .5' '-n 0'; do x=z; echo hello | { read $o x 2>/dev/null; echo "$o $? $x"; }; done
+sleep 0.3 | { read -t 0 x; echo $?; }; echo hi >g; read -t 0 x <g; echo "$? [$x]"; (sleep 0.3; echo hi) | { read -t 4294967.5 x; echo "$? $x"; }; (sleep 0.3; echo hi) | { read -t 0.0001 x; echo "$? $x"; }
+### read-timeout-seconds
+{ sleep 3 & } | { SECONDS=0; read -t 1 x; echo "$?"; ((SECONDS <= 2)) && echo soon; }

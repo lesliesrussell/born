@@ -40,7 +40,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
 - An `INT` trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line being typed.
-  `set -e` does not end the shell there.
+  With `set -e`, Ctrl-C at a plain command such as `sleep 5` leaves the shell running; bash exits.
 - When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind` is accepted but does nothing; `suspend` reports an error. `read -e` is plain `read`.
 - `fc` is born's own. It takes bash's options (`-l`, `-n`, `-r`, `-e`, `-s old=new`), with these differences: the
