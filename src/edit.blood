@@ -190,6 +190,20 @@ priv fn erase(mut e: Ed, a: u64, b: u64) {
     e.cur = a
 }
 
+// born-n6u
+priv fn cut_start(mut e: Ed) {
+    e.kill = e.buf[..e.cur].clone()
+    erase(mut e, 0, e.cur)
+}
+
+priv fn cut_word(mut e: Ed) {
+    let a = e.cur
+    while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
+    while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
+    e.kill = e.buf[a..e.cur].clone()
+    erase(mut e, a, e.cur)
+}
+
 priv fn word_left(e: Ed) -> u64 {
     let i = e.cur
     while i > 0 && !is_name(e.buf.byte(i - 1)) && e.buf.byte(i - 1) < 128 { i -= 1 }
@@ -210,6 +224,9 @@ priv fn browse(sh: Sh, mut e: Ed, up: bool) {
     if up { if e.hi == 0 { return } } else if e.hi >= n { return }
     if e.hi == n { e.draft = e.buf.clone() }
     e.hi = if up { e.hi - 1 } else { e.hi + 1 }
+    // born-n6u
+    // `u` works on one line, not across the history.
+    e.vi.undo.clear()
     e.buf = if e.hi == n { e.draft.clone() } else { sh.hist[e.hi].clone() }
     e.cur = e.buf.len()
 }
@@ -251,8 +268,8 @@ priv fn vi_alone(mut e: Ed) -> bool needs { Sys } {
 }
 
 /// Opens `with`, or else `$VISUAL`, `$EDITOR` or vi, on `text`. Gives the new text, or nothing if the editor failed.
-priv fn edit_text(mut sh: Sh, text: str, with: str) -> Option<str> needs { World } {
-    let t = cs("${std.sys.Env.var("TMPDIR") ?? "/tmp"}/born-edit.XXXXXX")
+priv fn edit_text(mut sh: Sh, text: str, with: str) -> Option<str> needs { World } fails { Ctl } {
+    let t = cs("${get_or(sh, "TMPDIR", "/tmp")}/born-edit.XXXXXX")
     let fd = Sys.mkstemp(mut t) ?? -1
     if fd < 0 {
         warn(sh, "cannot create a temporary file")
@@ -266,18 +283,23 @@ priv fn edit_text(mut sh: Sh, text: str, with: str) -> Option<str> needs { World
     if ed.is_empty() { ed = get_or(sh, "EDITOR", "") }
     if ed.is_empty() { ed = "vi" }
     let last = sh.last
-    let _ = guard(mut sh, "$ed ${quote_single(path)}")
-    let ok = sh.last == 0
-    sh.last = last
+    let r = try eval_text(mut sh, "$ed ${quote_single(path)}", 1)
+    let ok = r is .Ok(_) && sh.last == 0
+    if r is .Ok(_) { sh.last = last }
     let out: Option<str> = .None
     if ok {
         let f = Sys.open(cs(path), O_CLOEXEC, 0) ?? -1
         if f >= 0 {
-            out = .Some(std.text.from_utf8_lossy(slurp(f)).trim_end())
+            let got = std.text.from_utf8_lossy(slurp(f))
+            // Only the final newlines go: a blank before them may matter.
+            while got.ends_with("\n") { got = got[..(got.len() - 1)].clone() }
+            out = .Some(move got)
             let _ = Sys.close(f)
         }
     }
     let _ = Sys.unlink(cs(path))
+    // Ctrl-C in the editor stops whatever asked for it.
+    let _ = r?
     out
 }
 
@@ -308,8 +330,12 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
                 // An arrow or other special key, not a bare Escape. Such a key ends what `.` repeats.
                 e.vi.recording = false
                 let ins = !e.vi.cmd
+                let was = (e.buf.clone(), e.cur, e.hi)
                 special_key(sh, mut e)
-                if !ins { vi_settle(mut e) }
+                if !ins {
+                    if e.hi != was.2 { e.cur = 0 } else if e.buf != was.0 { e.vi.undo.push((was.0.clone(), was.1)) }
+                    vi_settle(mut e)
+                }
                 draw(mut e)
                 continue
             }
@@ -322,7 +348,8 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             if did is .Editor {
                 let _ = Sys.tcsetattr(0, 1, saved)
                 puts(1, "\r\n")
-                if edit_text(mut sh, e.buf, "") is .Some(t) {
+                let edited = try edit_text(mut sh, e.buf, "")
+                if edited is .Ok(.Some(t)) {
                     e.buf = t.clone()
                     puts(1, "$t\r\n")
                     out = .Line(move t)
@@ -341,6 +368,9 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             }
             k = if did is .Submit { 13 } else if did is .Cancel { 3 } else { 4 }
             if did is .Eof { e.buf = "" }
+        } else if sh.o.vi && k == 4 && !e.buf.is_empty() {
+            // In vi mode Ctrl-D accepts the line.
+            k = 13
         }
         if k == -1 { break }
         if k != 9 { e.tabs = 0 }
@@ -373,17 +403,8 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
                 e.kill = e.buf[e.cur..].clone()
                 erase(mut e, e.cur, e.buf.len())
             },
-            21 => {
-                e.kill = e.buf[..e.cur].clone()
-                erase(mut e, 0, e.cur)
-            },
-            23 => {
-                let a = e.cur
-                while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
-                while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
-                e.kill = e.buf[a..e.cur].clone()
-                erase(mut e, a, e.cur)
-            },
+            21 => cut_start(mut e),
+            23 => cut_word(mut e),
             25 => insert(mut e, e.kill.clone()),
             12 => {
                 puts(1, "\x1b[H\x1b[2J")
@@ -393,7 +414,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             16 => browse(sh, mut e, true),
             14 => browse(sh, mut e, false),
             18 => search(sh, mut e),
-            9 => complete(mut sh, mut e),
+            9 => complete(mut sh, mut e, 0),
             27 => {
                 let a = key()
                 if a == '[' || a == 'O' {
@@ -427,7 +448,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
         }
         // During a paste, draw once at the end rather than after every character.
         let p = PollFd { fd: 0, events: 1, revents: 0 }
-        if e.back != 0 || Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
+        if e.back != 0 || e.vi.queue.is_empty() && Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
     }
     let _ = Sys.tcsetattr(0, 1, saved)
     sh.cut = e.kill.clone()
@@ -591,7 +612,9 @@ priv fn tell_jobs(mut sh: Sh) needs { World } {
 
 /// Read, run, repeat. Gives the exit status.
 priv fn repl(mut sh: Sh) -> i32 needs { World } {
-    let file = hist_file(sh)
+    // born-ule
+    if get(sh, "HISTFILE").is_none() { put_raw(mut sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history") }
+    let file = get_or(sh, "HISTFILE", "")
     let fd = Sys.open(cs(file), O_CLOEXEC, 0) ?? -1
     if fd >= 0 {
         for l in std.text.from_utf8_lossy(slurp(fd)).lines() { sh.hist.push(l.clone()) }
@@ -610,7 +633,10 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
             fetch_signals(mut sh)
             sh.pending.retain { s => s != 2 || sh.traps.contains_str("INT") }
             let last = sh.last
+            // For `fc` in PROMPT_COMMAND the last entry is a finished command, not the one running.
+            let own = std.mem.replace(mut sh.hist_own, false)
             if get(sh, "PROMPT_COMMAND").is_some() { for pc in values(sh, "PROMPT_COMMAND") { let _ = guard(mut sh, pc) } }
+            sh.hist_own = own
             sh.last = last
         }
         let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, if text.is_empty() { "\\s-\\v\\$$ " } else { "> " })
@@ -663,31 +689,32 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         entry.push(text[seen..])
         let whole_text = std.mem.take(mut text)
         if sh.nag > 0 { sh.nag -= 1 }
-        let how = get_or(sh, "HISTCONTROL", "ignoreboth")
-        let skip = whole_text.starts_with(" ") && (how.contains("ignorespace") || how.contains("ignoreboth"))
-        if !sh.hist.is_empty() && sh.hist[sh.hist.len() - 1] == entry && (how.contains("ignoredups") || how.contains("ignoreboth")) { skip = true }
-        if !skip && sh.o.history {
-            if how.contains("erasedups") { sh.hist.retain { h => h != entry } }
-            remember(mut sh, entry)
-        }
         // born-ule
-        sh.hist_own = !skip && sh.o.history
+        sh.hist_own = remember(mut sh, entry)
         if guard(mut sh, whole_text) is .Some(code) { return leave(mut sh, code) }
     }
     0
 }
 
-priv fn hist_file(sh: Sh) -> str needs { World } { get_or(sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history") }
-
-/// Adds a command to the history and its file.
-priv fn remember(mut sh: Sh, text: str) needs { World } {
+// born-ule
+/// Adds a command to the history and its file, as `HISTCONTROL` allows.
+/// True when the last entry is now this command.
+priv fn remember(mut sh: Sh, text: str) -> bool needs { World } {
+    if !sh.o.history { return false }
+    let how = get_or(sh, "HISTCONTROL", "ignoreboth")
+    if text.starts_with(" ") && (how.contains("ignorespace") || how.contains("ignoreboth")) { return false }
+    if !sh.hist.is_empty() && sh.hist[sh.hist.len() - 1] == text && (how.contains("ignoredups") || how.contains("ignoreboth")) { return true }
+    if how.contains("erasedups") { sh.hist.retain { h => h != text } }
     if whole(get_or(sh, "HISTSIZE", "")) is .Some(max) { while max > 0 && sh.hist.len() >= max.to_u64() { let _ = sh.hist.try_remove(0) } }
-    let h = Sys.open(cs(hist_file(sh)), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1
+    // Unsetting HISTFILE stops the recording.
+    let file = get_or(sh, "HISTFILE", "")
+    let h = if file.is_empty() { -1 } else { Sys.open(cs(file), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1 }
     if h >= 0 {
         puts(h, "$text\n")
         let _ = Sys.close(h)
     }
     sh.hist.push(text.clone())
+    true
 }
 
 /// Runs text at the prompt. `.Some` means the shell should exit.

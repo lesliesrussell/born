@@ -26,28 +26,36 @@ priv fn fc_lost(sh: Sh, spec: str) -> i32 needs { World } {
     1
 }
 
+/// Takes the `fc` command itself out of the history.
+priv fn fc_drop(mut sh: Sh) {
+    if sh.hist_own { let _ = sh.hist.try_pop() }
+    sh.hist_own = false
+}
+
 /// Runs `text` in place of the `fc` command, in the history too.
 priv fn fc_run(mut sh: Sh, text: str) -> i32 needs { World } fails { Ctl } {
-    if sh.fc_deep >= 16 {
-        warn(sh, "fc: runs itself")
-        return 1
-    }
+    fc_drop(mut sh)
+    if text.trim().is_empty() { return 0 }
     puts(2, "$text\n")
-    if sh.hist_own { let _ = sh.hist.try_pop() }
     // The command now stands where `fc` stood, so an `fc` inside it does not see it either.
-    let was = sh.hist_own
-    sh.hist_own = was || sh.o.interactive && sh.o.history
-    let how = get_or(sh, "HISTCONTROL", "ignoreboth")
-    let twice = !sh.hist.is_empty() && sh.hist[sh.hist.len() - 1] == text && (how.contains("ignoredups") || how.contains("ignoreboth"))
-    if sh.hist_own && !twice { remember(mut sh, text) }
-    sh.fc_deep += 1
+    if sh.o.interactive { sh.hist_own = remember(mut sh, text) }
     let r = try eval_text(mut sh, text, 1)
-    sh.fc_deep -= 1
     sh.hist_own = false
     r?
 }
 
 priv fn b_fc(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    if sh.fc_deep >= 16 {
+        warn(sh, "fc: runs itself")
+        return 1
+    }
+    sh.fc_deep += 1
+    let r = try fc(mut sh, av)
+    sh.fc_deep -= 1
+    r?
+}
+
+priv fn fc(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let list = false
     let bare = false
     let back = false
@@ -80,7 +88,7 @@ priv fn b_fc(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                     k = a.len()
                 },
                 _ => {
-                    let _ = usage(sh, "fc", "-${std.text.from_scalar(c.to_u32())}: invalid option")
+                    let _ = usage(sh, "fc", "-${a[(k - 1)..step(a, k - 1)]}: invalid option")
                     puts(2, FC_USAGE)
                     return 2
                 },
@@ -130,8 +138,9 @@ priv fn b_fc(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     }
     if ed.is_empty() { ed = get_or(sh, "FCEDIT", "") }
     let text = std.text.join([h[j].clone() for j in picked], "\n")
-    let .Some(t) = edit_text(mut sh, text, ed) else { return 1 }
-    if t.trim().is_empty() { return 0 }
+    // An `fc` that comes to nothing must not be what the next one finds.
+    fc_drop(mut sh)
+    let .Some(t) = edit_text(mut sh, text, ed)? else { return 1 }
     fc_run(mut sh, t)?
 }
 

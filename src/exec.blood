@@ -129,6 +129,8 @@ priv fn leave(mut sh: Sh, code: i32) -> i32 needs { World } {
     if sh.traps.lookup_str("EXIT") is .Some(t) {
         let _ = sh.traps.remove("EXIT")
         if !t.is_empty() {
+            // born-ule
+            sh.hist_own = false
             return try {
                 let _ = eval_text(mut sh, t, 1)?
                 code
@@ -218,7 +220,11 @@ priv fn run_trap(mut sh: Sh, text: str) needs { World } fails { Ctl } {
     let last = sh.last
     let ps = sh.pipest.clone()
     let line = sh.line
+    // born-ule
+    // To a trap the command under way is history already.
+    let own = std.mem.replace(mut sh.hist_own, false)
     let r = try eval_text(mut sh, text, line)
+    sh.hist_own = own
     sh.last = last
     sh.pipest = move ps
     sh.line = line
@@ -1370,7 +1376,10 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     if sig != 0 && sig != 13 {
         if sig == 2 { if sh.o.interactive {
             puts(2, "\n")
-            fail .Discard(130)
+            // born-ule
+            // The signal went to the command's own group; a trap here still wants to know.
+            if !sh.traps.contains_str("INT") { fail .Discard(130) }
+            if !sh.pending.contains(2) { sh.pending.push(2) }
         } } else if sh.o.interactive { puts(2, "${sig_text(sig)}\n") } else { warn(sh, "${pids[pids.len() - 1]} ${sig_text(sig)}") }
     }
     exit_of(raw)
@@ -1558,6 +1567,9 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                     sh.noerr = false
                     sh.loops = loops
                     sh.pend.clear()
+                    // born-ule
+                    // Ctrl-C stops the whole line, not only the text of an `eval`, `fc` or `source`.
+                    if n == 130 { fail .Discard(n) }
                 },
                 _ => { fail e },
             },

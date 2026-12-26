@@ -56,13 +56,18 @@ GROUPS = {
         'abcdef' + E + '03lRXY' + E, 'one two' + E + '0wyw$p', 'q(ab)' + E + 'Fqf(c%Z', 'axbxcxd' + E + '0wfx;,x', 'axbxcxd' + E + 'Txx',
         'one two' + E + '0wiZ ' + E + 'w.', 'one two' + E + 'IX' + E + 'x', 'one two' + E + '0w2sX', 'one-x two' + E + '0wdE',
         'hé日本' + E + 'hrz', 'one two' + E + '7|x', 'ab' + E + '3iZ' + E, 'a b' + E + 'ctZ', 'one' + E + '[Dx', 'one\x17two',
-        'one two' + E + 'raux', 'one two' + E + '0wCq' + E + 'x']]),
+        'one two' + E + 'raux', 'x.' + E + '*', 'x.' + E + '=ip y' + E, 'hello' + E + '0wRab\x7f\x7f' + E, 'a b c d e' + E + '0wdw2.',
+        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\x03\0p next', 'abc' + E + '0wr\x03\0p next', 'abc' + E + 'RX\x03\0p next', 'zz' + E + '/o\x03\0p next', 'one two' + E + '0wCq' + E + 'x']]),
     # born-ule
     'fc': ('HISTCONTROL=\nF=$HOME/list\n', '\r', ['p one\rp two a\rp three\r' + k for k in [
         'fc -l >$F; p "$(<$F)"', 'fc -ln -2 -1 >$F; p "$(<$F)"', 'fc -lr 1 2 >$F; p "$(<$F)"', 'fc -l 2 1 >$F; p "$(<$F)"',
         'fc -l "p t" >$F; p "$(<$F)"', 'fc -s', 'fc -s two=2 a=b "p tw"', 'fc -s o=0 1\rfc -s', 'fc -s nosuch; p $?', 'fc -e - 1',
         "fc -e 'sed -i \"\" s/one/EDIT/' 1", 'fc -e true 1 2', 'fc -e false 1; p $?', 'fc -z; p $?', 'fc -e; p $?',
-        "fc -s\rhistory >$F; p \"$(<$F)\"", 'r() { fc -s "$@"; }\rr three=3 "p th"', 'FCEDIT=true\rfc\rfc 1']]),
+        "fc -s\rhistory >$F; p \"$(<$F)\"", 'r() { fc -s "$@"; }\rr three=3 "p th"', 'FCEDIT=true\rfc\rfc 1',
+        "n=0; e() { ((n++)); }\rfc -e e\rfc -e e", 'fc -s "p o"; history >$F; p "$(<$F)"', "p a\\ \rfc -e true",
+        "for i in 1 2 3; do fc -e 'sleep 3 #' $i; done\r\0\x03", "fc -e 'sleep 3 #' 1 || p RAN\r\0\x03",
+        "eval 'sleep 3'; p RAN\r\0\x03", "echo 'sleep 3' >s; . ./s; p RAN\r\0\x03", "trap 'p int' INT; sleep 3\r\0\x03",
+        "PROMPT_COMMAND='fc -ln -1 >>$F'\rp 4\rp \"$(<$F)\"", "trap 'fc -ln -1 >$F; p \"$(<$F)\"' DEBUG\rp 5\rtrap - DEBUG"]]),
     'emacs': ('', '\r', ['p ' + k for k in [
         'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',
         'a b' + E + 'bX']]),
@@ -104,7 +109,11 @@ def session(shell, rc, keys):
                     f.write('SHELL EXITED\n')
 
         until(lambda: b'P> ' in seen, 10)
-        send(keys.encode())
+        # A NUL among the keys stands for a pause.
+        for i, part in enumerate(keys.split('\0')):
+            if i:
+                until(lambda: False, .8)
+            send(part.encode())
         until(lambda: False, .6)
         # Whatever is left on the line goes, then a marker shows that the shell still works.
         send(b'\x03')

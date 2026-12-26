@@ -588,8 +588,8 @@ priv fn comp_quote(h: str, quote: u8) -> str {
     if h.starts_with("~") { "~${if h.len() > 1 { quote_back(h[1..].clone()) } else { "" }}" } else { quote_back(h) }
 }
 
-/// Tab.
-priv fn complete(mut sh: Sh, mut e: Ed) needs { World } {
+/// Tab, or with `how` one of the vi commands `=` (only list) and `*` (insert everything).
+priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     let line = e.buf.clone()
     let s = comp_spot(line, e.cur, get_or(sh, "COMP_WORDBREAKS", BREAKS))
     let from = s.w
@@ -671,6 +671,16 @@ priv fn complete(mut sh: Sh, mut e: Ed) needs { World } {
     hits.retain { h => seen.insert(h.clone()) }
     if hits.is_empty() {
         puts(1, "\x07")
+        return
+    }
+    if how == '=' {
+        comp_show(sh, mut e, hits, files)
+        return
+    }
+    if how == '*' {
+        let all = [if verbatim { h.clone() } else { comp_quote(h, s.quote) } for h in hits]
+        erase(mut e, from, e.cur)
+        insert(mut e, "${std.text.join(all, " ")} ")
         return
     }
     let common = hits[0].clone()

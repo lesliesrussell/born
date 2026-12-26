@@ -39,10 +39,12 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
+- When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind` is accepted but does nothing; `suspend` reports an error. `read -e` is plain `read`.
 - `fc` is born's own. It takes bash's options (`-l`, `-n`, `-r`, `-e`, `-s old=new`), with these differences: the
   editor is `$FCEDIT`, `$VISUAL`, `$EDITOR` or `vi`; a number beyond the end of the history is an error; what you edited
-  becomes one history entry; and nothing runs if the editor fails or the file is left empty.
+  becomes one history entry; and nothing runs if the editor fails or the file is left empty. The
+  history file keeps the `fc` line as well as the command it ran.
 - Completion differs in small ways: `@` does not split words, a redirection's target completes as a file,
   candidates are listed without a pager, and `complete` prints specifications in the order they were made.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
