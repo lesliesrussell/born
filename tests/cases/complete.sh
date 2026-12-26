@@ -26,3 +26,5 @@ compgen -V out -W 'p q'; echo "${out[@]}" ${#out[@]}
 touch f1 f2; x='*'; compgen -W '$x'; compgen -W '*'; compgen -V 1x -W a; echo $?; compgen; echo $?; complete -W a t; compopt -onospace t; complete -p t; shopt -s nocasematch; compgen -X 'A*' -W 'ab cd'
 ### words-with-globs-in-commands
 touch a1.txt a2.txt; f() { echo a*; }; compgen -W '$(echo a*.txt)'; compgen -W '$(ls *.txt) "q r" a*'; compgen -W '$(f)'; x='a*'; compgen -W '$x'; set -f; compgen -W '$(echo a*)'
+### words-ifs-newline
+IFS=$'\n'; x=$'a b\nc d'; compgen -W '$x'; compgen -W '$(printf "a b\nc d")'; compgen -W '"$x"'; compgen -W $'q "r s" t\nu  v'; IFS=:; compgen -W 'a b:$x:c'; unset IFS; compgen -W '"$(echo "a  b")" c'; compgen -W '$x "p  q"'

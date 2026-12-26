@@ -120,6 +120,8 @@ pub struct Sh {
     comps: Map<str, Comp>
     /// A completion function is running, with these options for `compopt` to change.
     comping: bool
+    /// The lines typed so far of a command that isn't complete.
+    begun: str
     compopts: Vec<str>
     // born-n6u
     /// What the line editor remembers from one line to the next: vi state and the last text cut.
