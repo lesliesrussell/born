@@ -60,3 +60,7 @@ if [[ -z $BORN_VERSION ]]; then echo safe; exit; fi
 declare -A m; t='m[${z:=\$"("touch HIT")"}${z@P}]=1'; (declare "$t"); u='m[$(touch HIT)]'; (unset "$u"); (declare "$u=1"); f() { local "$t"; }; (f); PAY='$(touch HIT)'; (declare 'm[${PAY@P}]=1'); (declare 'n[$PAY]=1'); (unset 'n[$PAY]'); [[ -e HIT ]] && echo ran || echo safe
 ### unset-expands-subscript
 x=1; a=(1 2 3); unset 'a[$x]'; echo "$? ${a[@]}"; set -- a b c; echo "[${@: -5:-1}]"; declare -A m=([a]=1 [b]=2); echo "[${m[@]: -9:-1}]"; k=b; unset 'm[${k}]'; echo ${!m[@]}
+### unset-subscript-value
+k=@; declare -A m=([@]=1 [b]=2); unset 'm[$k]'; echo "$? ${!m[@]}"; x=5; declare -A q=(['$x']=1 ['\5']=2); unset 'q[\$x]'; echo "$? ${!q[@]}"; declare 'q[\$x]=1'; echo "${q['$x']}"; unset 'm[$nope]'; echo $?
+(a=(1 2 3); unset 'a[$k]'; echo "${#a[@]}"); echo $?
+(set -u; a=(1 2); unset 'a[$nope]'; echo no); echo $?

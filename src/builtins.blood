@@ -1157,7 +1157,7 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
                 st = 1
                 continue
             }
-            key = .Some(open_key(sh, a[(e + 1)..c].clone()))
+            key = .Some(open_key(sh, a[(e + 1)..c].clone())?)
             if c == e + 1 {
                 warn(sh, "$name[]: bad array subscript")
                 st = 1
@@ -1264,11 +1264,16 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
 // born-1iy
 /// Puts in the values of `$name` and `${name}` in a subscript that reached a builtin as text.
 /// Nothing else is expanded: such text may come from anywhere, and must not run or assign anything.
-priv fn open_key(sh: Sh, k: str) -> str needs { World } {
+priv fn open_key(sh: Sh, k: str) -> str needs { World } fails { Ctl } {
     let out = ""
     let i: u64 = 0
     while i < k.len() {
         let next = step(k, i)
+        if k.byte(i) == '\\' && next < k.len() && k.byte(next) == '$' {
+            out.push("$$")
+            i = next + 1
+            continue
+        }
         if k.byte(i) == '$' && next < k.len() {
             let brace = k.byte(next) == '{'
             let a = if brace { next + 1 } else { next }
@@ -1276,7 +1281,12 @@ priv fn open_key(sh: Sh, k: str) -> str needs { World } {
             while b < k.len() && is_name(k.byte(b)) { b += 1 }
             let name = k[a..b].clone()
             if valid_name(name) && (!brace || b < k.len() && k.byte(b) == '}') {
-                out.push(get_or(sh, name, ""))
+                let v = get(sh, name)
+                if v.is_none() && sh.o.nounset {
+                    warn(sh, "$name: unbound variable")
+                    fail fatal_ctl(sh)
+                }
+                out.push(v ?? "")
                 i = if brace { b + 1 } else { b }
                 continue
             }
@@ -1353,8 +1363,14 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         if a.ends_with("]") && index_of(a, "[", 0) is .Some(b) {
             let n = a[..b].clone()
             let k = a[(b + 1)..(a.len() - 1)].clone()
-            k = open_key(sh, k)
-            if k == "@" || k == "*" {
+            // Only as written do `@` and `*` mean the whole array.
+            let all = k == "@" || k == "*"
+            let raw = k.clone()
+            k = open_key(sh, k)?
+            if k.is_empty() && !raw.is_empty() && is_assoc(sh, n) {
+                warn(sh, "unset: [$raw]: bad array subscript")
+                st = 1
+            } else if all {
                 if is_assoc(sh, n) { let _ = unset_elem(mut sh, n, k)? } else { let _ = unset_var(mut sh, n, false)? }
             } else if !k.is_empty() && !unset_elem(mut sh, n, k)? {
                 st = 1
