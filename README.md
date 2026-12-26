@@ -39,6 +39,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
+- When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind` is accepted but does nothing; `fc` and `suspend` report an error. `read -e` is plain `read`.
 - Completion differs in small ways: `@` does not split words, a redirection's target completes as a file,
   candidates are listed without a pager, and `complete` prints specifications in the order they were made.
