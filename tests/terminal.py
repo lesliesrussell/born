@@ -57,7 +57,7 @@ GROUPS = {
         'one two' + E + '0wiZ ' + E + 'w.', 'one two' + E + 'IX' + E + 'x', 'one two' + E + '0w2sX', 'one-x two' + E + '0wdE',
         'hé日本' + E + 'hrz', 'one two' + E + '7|x', 'ab' + E + '3iZ' + E, 'a b' + E + 'ctZ', 'one' + E + '[Dx', 'one\x17two',
         'one two' + E + 'raux', 'x.' + E + '*', 'x.' + E + '=ip y' + E, 'hello' + E + '0wRab\x7f\x7f' + E, 'a b c d e' + E + '0wdw2.',
-        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\x03p next', 'abc' + E + '0wr\x03p next', 'abc' + E + 'RX\x03p next', 'zz' + E + '/o\x03p next', 'one two' + E + '0wCq' + E + 'x']]),
+        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\0\x03\0p next', 'abc' + E + '0wr\0\x03\0p next', 'abc' + E + 'RX\0\x03\0p next', 'zz' + E + '/o\0\x03\0p next', 'one two' + E + '0wCq' + E + 'x']]),
     'emacs': ('', '\r', ['p ' + k for k in [
         'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',
         'a b' + E + 'bX']]),
@@ -92,7 +92,11 @@ def session(shell, rc, keys):
                         return
 
         until(lambda: b'P> ' in seen, 10)
-        os.write(fd, keys.encode())
+        # A NUL among the keys stands for a pause.
+        for i, part in enumerate(keys.split('\0')):
+            if i:
+                until(lambda: False, .8)
+            os.write(fd, part.encode())
         until(lambda: False, .6)
         # Whatever is left on the line goes, then a marker shows that the shell still works.
         os.write(fd, b'\x03')
