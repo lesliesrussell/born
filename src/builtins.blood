@@ -1157,7 +1157,9 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
                 st = 1
                 continue
             }
-            key = .Some(a[(e + 1)..c].clone())
+            let raw = a[(e + 1)..c].clone()
+            // Text that names a command is left as it is; it must not run from here.
+            key = .Some(if raw.contains("$$(") || raw.contains("`") { move raw } else { open_key(mut sh, raw)? })
             if c == e + 1 {
                 warn(sh, "$name[]: bad array subscript")
                 st = 1
@@ -1262,6 +1264,15 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
 }
 
 // born-1iy
+/// Expands `$` in a subscript that reached a builtin as text.
+priv fn open_key(mut sh: Sh, k: str) -> str needs { World } fails { Ctl } {
+    if !k.contains("$$") { return k.clone() }
+    let q = new_parser(k.clone(), sh.line)
+    let ps = try { parts(mut q, M_HERE, true)? } catch { Syn.More { .. } => [], Syn.Bad { .. } => [] }
+    if ps.is_empty() { return k.clone() }
+    expand_as(mut sh, ps, P_TEXT, false)?
+}
+
 /// Where the subscript that opens at `open` closes, given that `=`, `+=` or nothing follows; otherwise 0.
 priv fn sub_end(a: str, open: u64) -> u64 {
     let i = open + 1
@@ -1269,7 +1280,15 @@ priv fn sub_end(a: str, open: u64) -> u64 {
     let q: u8 = 0
     while i < a.len() {
         let c = a.byte(i)
-        if c == '\\' && q != '\'' { i += 1 } else if q != 0 { if c == q { q = 0 } } else if c == '\'' || c == '"' { q = c } else if c == '[' { depth += 1 } else if c == ']' {
+        if c == '\\' && q != '\'' {
+            i += 1
+        } else if q != 0 {
+            if c == q { q = 0 }
+        } else if c == '\'' || c == '"' || c == '`' {
+            q = c
+        } else if c == '[' {
+            depth += 1
+        } else if c == ']' {
             depth -= 1
             if depth == 0 {
                 let r = a[(i + 1)..].clone()
@@ -1320,11 +1339,7 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         if a.ends_with("]") && index_of(a, "[", 0) is .Some(b) {
             let n = a[..b].clone()
             let k = a[(b + 1)..(a.len() - 1)].clone()
-            if is_assoc(sh, n) && k.contains("$$") {
-                let q = new_parser(k.clone(), sh.line)
-                let ps = try { parts(mut q, M_HERE, true)? } catch { Syn.More { .. } => [], Syn.Bad { .. } => [] }
-                if !ps.is_empty() { k = expand_as(mut sh, ps, P_TEXT, false)? }
-            }
+            if is_assoc(sh, n) { k = open_key(mut sh, k)? }
             if k == "@" || k == "*" {
                 if is_assoc(sh, n) { let _ = unset_elem(mut sh, n, k)? } else { let _ = unset_var(mut sh, n, false)? }
             } else if !k.is_empty() && !unset_elem(mut sh, n, k)? {

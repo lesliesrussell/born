@@ -37,3 +37,20 @@ f() { local 'q['; echo "20 $?"; local q[2]; declare -p q; }; f
 export 'e[1]=2'; echo "21 $?"; declare -i 'k[1]=2+3'; echo ${k[1]}; declare 'k[1]+=4'; echo ${k[1]}
 s=(1 2 3); echo S3 "${s[@]:5:-1}"; echo end
 readonly 'w[1]=2'; echo "30 $? ${w[1]}"; readonly -a 'v[1]=2'; echo "31 $? ${v[1]}"; export 'e[1]'; echo "32 $?"
+### last-subscript
+a=(1 2); a[9223372036854775807]=x; echo "${a[@]:0:2}|${a[@]:1}"; b=(1 2 3); echo "[${b[@]:9:-1}]"; set --; echo "[${@:5:-1}]"; unset 'b[-5]'; echo $?
+### declare-expands-subscript
+x=1; declare 'a[$x]=v'; echo "$? ${!a[@]}"; declare -A m; declare 'm[$x]=v'; echo "${!m[@]}"; declare 'm[`]=v'; echo $?; k=3; declare 'a[x+k]+=w'; declare -p a
+### negative-slice-length
+(a=(1 2 3); echo "A[${a[@]:3:-1}]")
+(a=(1 2 3); echo "B[${a[@]:4:-1}]")
+(set -- a b c; echo "C[${@:3:-1}]")
+(set -- a b c; echo "D[${@:4:-1}]")
+(set -- a b c; echo "E[${@:5:-1}]")
+(declare -A m=([a]=1 [b]=2); echo "F[${m[@]:2:-1}]")
+(declare -A m=([a]=1 [b]=2); echo "G[${m[@]:3:-1}]")
+(declare -A m=([a]=1 [b]=2); echo "H[${m[@]:1:-1}]")
+(a=(1 [7]=2); echo "I[${a[@]:7:-1}]")
+(a=(1 [7]=2); echo "J[${a[@]:8:-1}]")
+(a=(1 [7]=2); echo "K[${a[@]:9:-1}]")
+(a=(1 [7]=2); echo "L[${a[@]:2:-1}]")

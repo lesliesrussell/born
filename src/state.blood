@@ -750,8 +750,12 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
         .Arr(a) => {
             let b = move a
             let at0 = if k < 0 { k.wrapping_add(arr_next(b)) } else { k }
-            arr_del(mut b, at0)
+            if at0 >= 0 { arr_del(mut b, at0) }
             put_val(mut sh, name, .Arr(move b))
+            if at0 < 0 {
+                warn(sh, "unset: [$key]: bad array subscript")
+                return false
+            }
         },
         // A plain variable has only element 0.
         .Str(s) => {

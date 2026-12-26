@@ -608,7 +608,7 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
     // born-1iy
     // Nothing to cut: the arithmetic does not run either.
     if g.multi && g.name != "@" && g.name != "*" && g.vals.is_empty() {
-        let any = sh.vars.get_view_str(deref(sh, g.name)) is .Some(x) && x.val is .Arr(arr) && arr_len(arr) > 0
+        let any = sh.vars.get_view_str(deref(sh, g.name)) is .Some(x) && x.val is .Arr(arr) && !arr.cs.is_empty()
         if !any { return }
     }
     let e1 = expand_as(mut sh, p.arg, P_TEXT, true)?
@@ -623,11 +623,13 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         // An indexed array counts from the subscript, not the position, and is not copied whole.
         if g.name != "@" && g.name != "*" && sh.vars.get_view_str(deref(sh, g.name)) is .Some(var) && var.val is .Arr(arr) {
             let lo = if off < 0 { off.wrapping_add(arr_next(arr)) } else { off }
-            if lo < 0 || lo >= arr_next(arr) { return }
-            if len >= 0 {
-                emit(mut a, g, arr_slice(arr, lo, len.to_u64()), q)
-                return
+            if lo < 0 || lo > arr_next(arr).wrapping_sub(1) { return }
+            if len < 0 {
+                warn(sh, "$len: substring expression < 0")
+                fail .Discard(1)
             }
+            emit(mut a, g, arr_slice(arr, lo, len.to_u64()), q)
+            return
         }
         let v: Vec<str> = []
         let at0 = g.name == "@" || g.name == "*"
@@ -635,6 +637,7 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         for x in g.vals { v.push(x.clone()) }
         let n = v.len().to_i64()
         let from = if off < 0 { off + n } else { off }
+        if from > n { return }
         if len < 0 {
             warn(sh, "${std.text.show(len).trim()}: substring expression < 0")
             fail .Discard(1)
