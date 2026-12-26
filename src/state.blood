@@ -76,6 +76,9 @@ pub struct Sh {
     noerr: bool
     tail: bool
     loops: u64
+    // born-ule
+    /// The loops around the calls of the functions now running.
+    held: u64
     sourced: u64
     jobs: Vec<Job>
     traps: Map<str, str>
@@ -108,6 +111,18 @@ pub struct Sh {
     exe: str
     /// How many command substitutions deep, for `set -x`.
     nest: u64
+    // born-ule
+    /// The last history entry is the command being run, and how many `fc`s deep that is.
+    hist_own: bool
+    fc_deep: u32
+    // born-q7l
+    /// Completion specifications by command name; `-D`, `-E` and `-I` are the special ones.
+    comps: Map<str, Comp>
+    /// A completion function is running, with these options for `compopt` to change.
+    comping: bool
+    /// The lines typed so far of a command that isn't complete.
+    begun: str
+    compopts: Vec<str>
     // born-n6u
     /// What the line editor remembers from one line to the next: vi state and the last text cut.
     vi: Vi
@@ -154,8 +169,16 @@ priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive { .Discard(1) } else { .E
 priv fn fatal(sh: Sh) -> i32 { if sh.from_c && !sh.o.errexit { 127 } else { 1 } }
 
 priv fn warn(sh: Sh, msg: str) needs { Sys } {
-    let n = if sh.o.interactive { "" } else { "line ${sh.line}: " }
-    puts(2, "${sh.arg0}: $n$msg\n")
+    puts(2, "${me(sh)}${if at_tty(sh) { "" } else { "line ${sh.line}: " }}$msg\n")
+}
+
+// born-q7l
+/// Is this an interactive shell, or a child of one?
+priv fn at_tty(sh: Sh) -> bool { sh.o.interactive || sh.modes is .Some(_) }
+
+/// How error messages begin.
+priv fn me(sh: Sh) -> str {
+    if at_tty(sh) && sh.arg0.contains("/") { "${sh.arg0[((sh.arg0.rfind("/") ?? 0) + 1)..]}: " } else { "${sh.arg0}: " }
 }
 
 // ---- arrays ----

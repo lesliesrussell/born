@@ -23,13 +23,18 @@ test *args: build
     blood test
     tests/run.sh {{ args }}
 
+# born-q7l
+# Compare line editing and completion with GNU bash on a terminal (e.g. `just test-terminal vi`)
+test-terminal *args: build
+    python3 tests/terminal.py {{ args }}
+
 # Typecheck and lint
 lint:
     blood check
     blood lint
 
 # Everything that must pass before a merge
-check: lint test
+check: lint test test-terminal
 
 # Remove the build output
 clean:

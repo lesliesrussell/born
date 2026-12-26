@@ -36,7 +36,9 @@ priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
     match r {
         .Ok(n) => n,
         .Err(e) => match e {
-            .Discard(n) => n,
+            // born-ule
+            // 130 is Ctrl-C, which stops the line.
+            .Discard(n) if n != 130 => n,
             _ => { fail e },
         },
     }
@@ -44,11 +46,12 @@ priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
 
 priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     match name {
-        ":" | "true" | "bind" | "complete" | "compopt" => 0,
-        "fc" => {
-            warn(sh, "fc: not supported; see `history'")
-            1
-        },
+        ":" | "true" | "bind" => 0,
+        // born-q7l
+        "complete" => b_complete(mut sh, av),
+        "compopt" => b_compopt(mut sh, av),
+        // born-ule
+        "fc" => b_fc(mut sh, av)?,
         "suspend" => {
             warn(sh, "suspend: cannot suspend: no job control")
             1
@@ -202,9 +205,14 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "history" => {
             if av.len() > 1 && av[1] == "-c" {
                 sh.hist.clear()
+                sh.hist_own = false
                 return 0
             }
             if av.len() > 2 && av[1] == "-s" {
+                // born-ule
+                // The entry takes the place of the `history` command itself.
+                if sh.hist_own { let _ = sh.hist.try_pop() }
+                sh.hist_own = false
                 sh.hist.push(std.text.join(av.slice(2, av.len()), " "))
                 return 0
             }
@@ -215,6 +223,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                     warn(sh, "history: ${av[av.len() - 1]}: history position out of range")
                     return 1
                 }
+                if k.to_u64() == sh.hist.len() { sh.hist_own = false }
                 let _ = sh.hist.try_remove(k.to_u64() - 1)
                 return 0
             }
@@ -227,7 +236,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             for b in BUILTINS { puts(1, "  $b\n") }
             0
         },
-        "compgen" => b_compgen(mut sh, av),
+        "compgen" => b_compgen(mut sh, av)?,
         _ => {
             warn(sh, "$name: not a shell builtin")
             1
@@ -1454,6 +1463,33 @@ priv fn hoist(mut sh: Sh, s: Saved) {
     sh.frames[n - 1].saved.push(s.clone())
 }
 
+// born-5rb
+/// A time in seconds such as `2` or `.25`, as milliseconds. Only a true zero gives 0.
+priv fn seconds(s: str) -> Option<i64> {
+    let digits: u64 = 0
+    let dots: u64 = 0
+    for i in 0..s.len() { if is_digit(s.byte(i)) { digits += 1 } else if s.byte(i) == '.' { dots += 1 } else { return .None } }
+    if digits == 0 || dots > 1 { return .None }
+    let v = std.num.parse_f64(if dots > 0 { "0${s}0" } else { s.clone() }) ?? 0.0
+    if v <= 0.0 { return .Some(0) }
+    .Some(std.num.max((std.num.min(v, 1000000000.0) * 1000.0).to_i64(), 1))
+}
+
+test "timeout values" {
+    assert seconds("5") == .Some(5000)
+    assert seconds("1.") == .Some(1000) && seconds(".25") == .Some(250) && seconds("10.5") == .Some(10500)
+    assert seconds("0") == .Some(0) && seconds("0.00001") == .Some(1)
+    assert seconds("").is_none() && seconds("-1").is_none() && seconds("1x").is_none() && seconds("1.2.3").is_none()
+}
+
+// born-2li
+/// A signal woke `read`. Ctrl-C leaves from here, so the terminal is put right first.
+priv fn woken(mut sh: Sh, fd: i32, saved: Term, changed: bool) needs { World } fails { Ctl } {
+    let r = try poll_signals(mut sh)
+    if r is .Err(_) && changed { let _ = Sys.tcsetattr(fd, 1, saved) }
+    r?
+}
+
 priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let raw = false
     let silent = false
@@ -1496,16 +1532,41 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 'a' => { arr = move v },
                 'd' => { delim = if v.is_empty() { 0 } else { v.byte(0) } },
                 'n' | 'N' => {
-                    max = (whole(v) ?? 0).to_u64()
+                    // born-5rb
+                    let n = whole(v.trim()) ?? -1
+                    if n < 0 {
+                        warn(sh, "read: $v: invalid number")
+                        return 1
+                    }
+                    max = n.to_u64()
                     exact = c == 'N'
                 },
                 'p' => { ask = move v },
-                't' => { wait = (std.num.min(std.num.parse_f64(v) ?? 0.0, 1000000000.0) * 1000.0).to_i64() },
-                'u' => { fd = (whole(v) ?? 0).to_i32() },
+                't' => {
+                    let .Some(ms) = seconds(v) else {
+                        warn(sh, "read: $v: invalid timeout specification")
+                        return 1
+                    }
+                    wait = ms
+                },
+                'u' => {
+                    let n = whole(v.trim()) ?? -1
+                    if n < 0 || n > 2147483647 {
+                        warn(sh, "read: $v: invalid file descriptor specification")
+                        return 1
+                    }
+                    fd = n.to_i32()
+                },
                 _ => {},
             }
         }
         i += 1
+    }
+    // born-5rb
+    if wait == 0 {
+        // Only asks whether there is something to read.
+        let pf = PollFd { fd, events: 1, revents: 0 }
+        return if Sys.poll(mut pf, 1, 0) > 0 { 0 } else { 1 }
     }
     let tty = Sys.isatty(fd) == 1
     if tty && !ask.is_empty() { puts(2, ask) }
@@ -1534,11 +1595,19 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             if wait >= 0 {
                 let left = (end_ns - std.time.wall_ns()) / 1000000
                 let pf = PollFd { fd, events: 1, revents: 0 }
-                if Sys.poll(mut pf, 1, if left > 0 { left.to_i32() } else { 0 }) <= 0 {
+                // `poll` takes no more than some days at once.
+                let ready = Sys.poll(mut pf, 1, std.num.min(std.num.max(left, 0), 1000000000).to_i32())
+                if ready == 0 && left > 1000000000 { continue }
+                // born-xne
+                // A signal came, not the end of the time.
+                if ready < 0 {
+                    woken(mut sh, fd, saved, tty && (silent || max != std.u64.MAX))?
+                    continue
+                }
+                if ready == 0 {
                     st = 142
                     break
                 }
-                if wait == 0 { return 0 }
             }
             let eintr = false
             let n = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => {
@@ -1547,7 +1616,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 0
             } }
             if eintr {
-                poll_signals(mut sh)?
+                woken(mut sh, fd, saved, tty && (silent || max != std.u64.MAX))?
                 continue
             }
             if n <= 0 {
@@ -1654,6 +1723,17 @@ priv fn rest_field(o: std.bytes.Bytes, prot: Vec<bool>, ifs: str, p0: u64) -> st
     std.text.from_utf8_lossy(o.view_range(p, n))
 }
 
+// born-2li
+/// Reads what is there, seeing to signals that come first. An error counts as the end.
+priv fn read_on(mut sh: Sh, fd: i32, mut b: Vec<u8>) -> i64 needs { World } fails { Ctl } {
+    while true {
+        let n: i64 = try { Sys.read(fd, mut b)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { 0 } }
+        if n != -4 { return n }
+        poll_signals(mut sh)?
+    }
+    0
+}
+
 priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let trim = false
     let delim: u8 = '\n'
@@ -1664,27 +1744,59 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     let call = ""
     let every: u64 = 5000
     let i: u64 = 1
+    // born-xne
     while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
-        let c = av[i].byte(1)
-        if c == 't' && av[i].len() == 2 {
-            trim = true
+        if av[i] == "--" {
             i += 1
-            continue
+            break
         }
-        let v = av[i][2..].clone()
-        if v.is_empty() {
-            i += 1
-            v = av.get(i) ?? ""
-        }
-        match c {
-            'd' => { delim = if v.is_empty() { 0 } else { v.byte(0) } },
-            'n' => { max = (whole(v) ?? 0).to_u64() },
-            's' => { skip = (whole(v) ?? 0).to_u64() },
-            'O' => { origin = whole(v) },
-            'u' => { fd = (whole(v) ?? 0).to_i32() },
-            'C' => { call = move v },
-            'c' => { every = (whole(v) ?? 5000).to_u64() },
-            _ => return usage(sh, "mapfile", "-${std.text.from_scalar(c.to_u32())}: invalid option"),
+        let j: u64 = 1
+        while j < av[i].len() {
+            let c = av[i].byte(j)
+            j += 1
+            if c == 't' {
+                trim = true
+                continue
+            }
+            let o = std.text.from_scalar(c.to_u32())
+            if !"dnsOuCc".contains(o) { return usage(sh, "mapfile", "-$o: invalid option") }
+            // The rest of this word is its argument, or else the next word.
+            let v = av[i][j..].clone()
+            if v.is_empty() {
+                i += 1
+                if i >= av.len() { return usage(sh, "mapfile", "-$o: option requires an argument") }
+                v = av[i].clone()
+            }
+            j = av[i].len()
+            if c == 'd' {
+                delim = if v.is_empty() { 0 } else { v.byte(0) }
+                continue
+            }
+            if c == 'C' {
+                call = move v
+                continue
+            }
+            // born-5rb
+            // `wc -l` pads its numbers with blanks.
+            let n = whole(v.trim()) ?? -1
+            if n < 0 || n > 4294967295 || c == 'c' && n == 0 {
+                let what = match c { 'O' => "array origin", 'u' => "file descriptor specification", 'c' => "callback quantum", _ => "line count" }
+                warn(sh, "mapfile: $v: invalid $what")
+                return 1
+            }
+            match c {
+                'n' => { max = n.to_u64() },
+                's' => { skip = n.to_u64() },
+                'O' => { origin = .Some(n) },
+                'c' => { every = n.to_u64() },
+                _ => {
+                    fd = std.num.min(n, 2147483647).to_i32()
+                    if (Sys.fcntl(fd, 1, 0) ?? -1) < 0 {
+                        warn(sh, "mapfile: $v: invalid file descriptor: Bad file descriptor")
+                        return 1
+                    }
+                },
+            }
         }
         i += 1
     }
@@ -1693,14 +1805,30 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
         warn(sh, "mapfile: `$name': not a valid identifier")
         return 1
     }
+    // born-5rb
+    if is_assoc(sh, name) {
+        warn(sh, "mapfile: $name: not an indexed array")
+        return 1
+    }
     let all = std.bytes.Bytes.new()
-    if max == 0 { all = slurp(fd) } else {
+    if max == 0 {
+        let b = Vec.zeroed_u8(16384)
+        while true {
+            let got = read_on(mut sh, fd, mut b)?
+            if got <= 0 { break }
+            all.push_bytes(b.view_of()[0..got.to_u64()])
+            // born-xne
+            // Input that never pauses never interrupts a read either.
+            poll_signals(mut sh)?
+        }
+    } else {
         let b = Vec.zeroed_u8(1)
         let seen: u64 = 0
         while seen < max + skip {
-            if (Sys.read(fd, mut b) ?? 0) <= 0 { break }
+            if read_on(mut sh, fd, mut b)? <= 0 { break }
             all.push_byte(b[0])
             if b[0] == delim { seen += 1 }
+            if all.len() % 4096 == 0 { poll_signals(mut sh)? }
         }
     }
     let k = origin ?? 0
@@ -1709,7 +1837,8 @@ priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     let n: u64 = 0
     while p < all.len() {
         let e = std.bytes.find_byte(all, p, all.len(), delim)
-        let stop = if e < all.len() && !trim { e + 1 } else { e }
+        // A NUL has no place in a variable.
+        let stop = if e < all.len() && !trim && delim != 0 { e + 1 } else { e }
         if n >= skip {
             let line = std.text.from_utf8_lossy(all.view_range(p, stop))
             if !call.is_empty() && (n - skip + 1) % every == 0 { let _ = eval_text(mut sh, "$call $k ${quote_back(line)}", 1)? }
@@ -2468,50 +2597,6 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if wake { let _ = Sys.kill(pid, 19) ?? 0 }
     }
     st
-}
-
-priv fn b_compgen(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
-    let out: Vec<str> = []
-    let pre = ""
-    let i: u64 = 1
-    while i < av.len() {
-        match av[i] {
-            "-W" => {
-                i += 1
-                let ws2: Vec<str> = []
-                let p = new_acc(sh, true, P_TEXT)
-                add_split(mut p, av.get(i) ?? "")
-                if p.some { finish(mut p) }
-                for f in p.out { ws2.push(f.text.clone()) }
-                out.append_move(move ws2)
-            },
-            "-v" => out.append_move(sh.vars.keys()),
-            "-b" => { for b in BUILTINS { out.push(b.clone()) } },
-            "-k" => { for b in KEYWORDS { out.push(b.clone()) } },
-            "-a" => out.append_move(sh.aliases.keys()),
-            "-A" => {
-                i += 1
-                let k = av.get(i) ?? ""
-                if k == "function" { out.append_move(sh.funcs.keys()) } else if k == "variable" { out.append_move(sh.vars.keys()) } else if k == "builtin" { for b in BUILTINS { out.push(b.clone()) } }
-            },
-            "-f" | "-d" => {
-                let base = av.get(i + 1) ?? ""
-                for x in glob(sh, "${pat_quote(base)}*") { if av[i] == "-f" || is_dir(x) { out.push(x.clone()) } }
-            },
-            "-c" => { for x in commands(sh) { out.push(x.clone()) } },
-            "--" => {},
-            _ => { if !av[i].starts_with("-") { pre = av[i].clone() } },
-        }
-        i += 1
-    }
-    let any = false
-    for x in out {
-        if x.starts_with(pre) {
-            puts(1, "$x\n")
-            any = true
-        }
-    }
-    if any { 0 } else { 1 }
 }
 
 /// Every command name a shell user could type.
