@@ -190,6 +190,20 @@ priv fn erase(mut e: Ed, a: u64, b: u64) {
     e.cur = a
 }
 
+// born-n6u
+priv fn cut_start(mut e: Ed) {
+    e.kill = e.buf[..e.cur].clone()
+    erase(mut e, 0, e.cur)
+}
+
+priv fn cut_word(mut e: Ed) {
+    let a = e.cur
+    while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
+    while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
+    e.kill = e.buf[a..e.cur].clone()
+    erase(mut e, a, e.cur)
+}
+
 priv fn word_left(e: Ed) -> u64 {
     let i = e.cur
     while i > 0 && !is_name(e.buf.byte(i - 1)) && e.buf.byte(i - 1) < 128 { i -= 1 }
@@ -210,6 +224,9 @@ priv fn browse(sh: Sh, mut e: Ed, up: bool) {
     if up { if e.hi == 0 { return } } else if e.hi >= n { return }
     if e.hi == n { e.draft = e.buf.clone() }
     e.hi = if up { e.hi - 1 } else { e.hi + 1 }
+    // born-n6u
+    // `u` works on one line, not across the history.
+    e.vi.undo.clear()
     e.buf = if e.hi == n { e.draft.clone() } else { sh.hist[e.hi].clone() }
     e.cur = e.buf.len()
 }
@@ -272,7 +289,10 @@ priv fn edit_text(mut sh: Sh, text: str) -> Option<str> needs { World } {
     if ok {
         let f = Sys.open(cs(path), O_CLOEXEC, 0) ?? -1
         if f >= 0 {
-            out = .Some(std.text.from_utf8_lossy(slurp(f)).trim_end())
+            let got = std.text.from_utf8_lossy(slurp(f))
+            // Only the final newlines go: a blank before them may matter.
+            while got.ends_with("\n") { got = got[..(got.len() - 1)].clone() }
+            out = .Some(move got)
             let _ = Sys.close(f)
         }
     }
@@ -307,8 +327,12 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
                 // An arrow or other special key, not a bare Escape. Such a key ends what `.` repeats.
                 e.vi.recording = false
                 let ins = !e.vi.cmd
+                let was = (e.buf.clone(), e.cur, e.hi)
                 special_key(sh, mut e)
-                if !ins { vi_settle(mut e) }
+                if !ins {
+                    if e.hi != was.2 { e.cur = 0 } else if e.buf != was.0 { e.vi.undo.push((was.0.clone(), was.1)) }
+                    vi_settle(mut e)
+                }
                 draw(mut e)
                 continue
             }
@@ -340,6 +364,9 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             }
             k = if did is .Submit { 13 } else if did is .Cancel { 3 } else { 4 }
             if did is .Eof { e.buf = "" }
+        } else if sh.o.vi && k == 4 && !e.buf.is_empty() {
+            // In vi mode Ctrl-D accepts the line.
+            k = 13
         }
         if k == -1 { break }
         if k != 9 { e.tabs = 0 }
@@ -372,17 +399,8 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
                 e.kill = e.buf[e.cur..].clone()
                 erase(mut e, e.cur, e.buf.len())
             },
-            21 => {
-                e.kill = e.buf[..e.cur].clone()
-                erase(mut e, 0, e.cur)
-            },
-            23 => {
-                let a = e.cur
-                while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
-                while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
-                e.kill = e.buf[a..e.cur].clone()
-                erase(mut e, a, e.cur)
-            },
+            21 => cut_start(mut e),
+            23 => cut_word(mut e),
             25 => insert(mut e, e.kill.clone()),
             12 => {
                 puts(1, "\x1b[H\x1b[2J")
@@ -426,7 +444,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
         }
         // During a paste, draw once at the end rather than after every character.
         let p = PollFd { fd: 0, events: 1, revents: 0 }
-        if e.back != 0 || Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
+        if e.back != 0 || e.vi.queue.is_empty() && Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
     }
     let _ = Sys.tcsetattr(0, 1, saved)
     sh.cut = e.kill.clone()

@@ -37,6 +37,7 @@ require the same output and exit status.
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
+- When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind`, `complete` and `compopt` are accepted but do nothing; `fc` and `suspend` report an error. `read -e`
   is plain `read`.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
