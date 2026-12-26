@@ -632,6 +632,8 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         }
         let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, if text.is_empty() { "\\s-\\v\\$$ " } else { "> " })
         let shown = try { prompt_text(mut sh, ps, true)? } catch { Ctl.Exit(_) => "$$ ", Ctl.Return(_) => "$$ ", Ctl.Discard(_) => "$$ ", Ctl.Break(_) => "$$ ", Ctl.Continue(_) => "$$ " }
+        // born-q7l
+        sh.begun = if text.is_empty() { "" } else { "$text\n" }
         match edit_line(mut sh, shown) {
             .Eof => {
                 if text.is_empty() {

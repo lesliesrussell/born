@@ -304,15 +304,117 @@ priv fn comp_action(mut sh: Sh, act: str, w: str) -> Vec<str> needs { World } {
     out
 }
 
-/// Expands one piece of a word list. False when it is not made of words.
+/// Follows quotes and nested commands through shell text, one step at a time.
+struct Lex {
+    /// What is open, outermost first, and where it began: a quote, `a` for `$'`, `(`, `{` or a backquote.
+    open: Vec<(u8, u64)>
+    /// Are comments comments? Not so in a list of words.
+    code: bool
+    /// Something here can be read in more than one way.
+    bad: bool
+    /// The text ends in the middle of an escape.
+    cut: bool
+}
+
+priv fn lex_new(code: bool) -> Lex { Lex { open: [], code, bad: false, cut: false } }
+
+priv fn lex_top(l: Lex) -> u8 { if l.open.is_empty() { 0 } else { l.open[l.open.len() - 1].0 } }
+
+priv fn lex_in(l: Lex, c: u8) -> bool {
+    for x in l.open { if x.0 == c { return true } }
+    false
+}
+
+/// Takes what is at `i`. Returns where the next step starts.
+priv fn lex_step(mut l: Lex, s: str, i: u64) -> u64 {
+    let c = s.byte(i)
+    let next = step(s, i)
+    let top = lex_top(l)
+    if top == '\'' {
+        if c == '\'' { let _ = l.open.try_pop() }
+        return next
+    }
+    if c == '\\' {
+        if next >= s.len() {
+            l.cut = true
+            return next
+        }
+        return step(s, next)
+    }
+    if top == 'a' {
+        if c == '\'' { let _ = l.open.try_pop() }
+        return next
+    }
+    if c == '$' && next < s.len() {
+        let d = s.byte(next)
+        if d == '$' { return next + 1 }
+        if d == '(' || d == '{' {
+            l.open.push((d, next))
+            return next + 1
+        }
+        if d == '\'' && top != '"' {
+            if lex_in(l, '"') { l.bad = true }
+            l.open.push(('a', next))
+            return next + 1
+        }
+        return next
+    }
+    if c == '`' {
+        if top == '`' { let _ = l.open.try_pop() } else {
+            if lex_in(l, '`') { l.bad = true }
+            l.open.push((c, i))
+        }
+        return next
+    }
+    if top == '"' {
+        if c == '"' { let _ = l.open.try_pop() }
+        return next
+    }
+    let start = i == 0 || s.byte(i - 1) == ' ' || s.byte(i - 1) == '\t' || s.byte(i - 1) == '\n' || s.byte(i - 1) == ';' || s.byte(i - 1) == '|' || s.byte(i - 1) == '&' || s.byte(i - 1) == '(' || s.byte(i - 1) == ')' || s.byte(i - 1) == '`'
+    match c {
+        '"' => l.open.push((c, i)),
+        '\'' => {
+            // In `"${x:-'a'}"` it is text, in `"${x#'a'}"` a quote.
+            if top == '{' && lex_in(l, '"') { l.bad = true }
+            l.open.push((c, i))
+        },
+        '(' => { if l.code || top == '(' { l.open.push((c, i)) } },
+        ')' => {
+            if top == '(' {
+                // The `)` of a `case` pattern closes nothing.
+                if s[l.open[l.open.len() - 1].1..i].contains("case") { l.bad = true }
+                let _ = l.open.try_pop()
+            }
+        },
+        '}' => { if top == '{' { let _ = l.open.try_pop() } },
+        '#' => {
+            if l.code && top != '{' && start {
+                while next < s.len() && s.byte(next) != '\n' { next = step(s, next) }
+            }
+        },
+        _ => {},
+    }
+    next
+}
+
+/// Expands one piece of a word list. Blanks in it are text, or it would have been split there.
+/// False when it is not made of words.
 priv fn comp_piece(mut sh: Sh, mut p: Parser, mut out: Vec<str>) -> bool needs { World } fails { Ctl } {
     try {
+        let ps: Vec<Part> = []
         while true {
-            ws(mut p)
-            if eof(p) { return true }
+            let gap = ""
+            while !eof(p) && (cur(p) == ' ' || cur(p) == '\t' || cur(p) == '\n') {
+                gap.push(std.text.from_scalar(cur(p).to_u32()))
+                p.pos += 1
+            }
+            if !gap.is_empty() { ps.push(.Quo(move gap)) }
+            if eof(p) { break }
             if is_meta(cur(p)) { return false }
-            expand_split(mut sh, word(mut p)?, mut out)?
+            let w = word(mut p)?
+            for x in w.ps { ps.push(x.clone()) }
         }
+        expand_split(mut sh, Word { ps: move ps }, mut out)?
         true
     } catch { Syn.More { .. } => false, Syn.Bad { .. } => false, _ => ? }
 }
@@ -323,35 +425,27 @@ priv fn comp_words(mut sh: Sh, text: str) -> Vec<str> needs { World } fails { Ct
     let out: Vec<str> = []
     let st: u64 = 0
     let i: u64 = 0
-    let q: u8 = 0
-    let depth: u64 = 0
+    let l = lex_new(false)
     while i <= text.len() {
-        let c = if i < text.len() { text.byte(i) } else { 0 }
-        let stop = i == text.len() || q == 0 && depth == 0 && ifs.contains(text[i..step(text, i)].clone())
-        if !stop {
-            if c == '\\' && q != '\'' && i + 1 < text.len() {
-                i = step(text, i + 1)
-                continue
-            }
-            if q != 0 { if c == q { q = 0 } } else if c == '\'' || c == '"' || c == '`' { q = c } else if c == '(' && (depth > 0 || i > 0 && text.byte(i - 1) == '$') { depth += 1 } else if c == ')' && depth > 0 { depth -= 1 }
-            i = step(text, i)
+        if i < text.len() && !(l.open.is_empty() && ifs.contains(text[i..step(text, i)].clone())) {
+            i = lex_step(mut l, text, i)
             continue
         }
         let piece = text[st..i].clone()
         // A quote left open runs to the end.
-        if q != 0 { piece.push(std.text.from_scalar(q.to_u32())) }
+        let q = lex_top(l)
+        if q == '"' || q == '\'' || q == '`' { piece.push(std.text.from_scalar(q.to_u32())) } else if q == 'a' { piece.push("'") }
         if !piece.is_empty() {
             if piece.contains("$$") || piece.contains("'") || piece.contains("\"") || piece.contains("\\") || piece.contains("`") {
-                // Blanks inside a piece are text when `IFS` does not have them.
                 let bare: Vec<str> = []
                 let p = new_parser(move piece, sh.line)
                 let ok = comp_piece(mut sh, mut p, mut bare)?
                 // What does not parse stays as it is.
                 if !ok { bare = [text[st..i].clone()] }
-                if ifs.contains(" ") { out.append_move(move bare) } else { out.push(std.text.join(bare, " ")) }
+                out.append_move(move bare)
             } else { out.push(move piece) }
         }
-        if i == text.len() { break }
+        if i >= text.len() { break }
         i = step(text, i)
         st = i
     }
@@ -430,6 +524,36 @@ priv fn b_compgen(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
 struct Spot { at0: u64, w: u64, quote: u8, words: Vec<str>, cword: u64, first: bool, redir: bool }
 
 priv fn is_break(c: u8, breaks: str) -> bool { c < 128 && breaks.contains(std.text.from_scalar(c.to_u32())) }
+
+/// What may be put on the line at the cursor.
+enum Trust {
+    Any
+    /// Only names without special characters: a backquote takes away a layer of backslashes.
+    Plain
+    Nothing
+}
+
+/// `comp_spot` looks at one command and takes nested quotes at face value. Unless a closer reading, from the
+/// first line of an unfinished command on, agrees with it about the quote the cursor is in, nothing is inserted.
+priv fn comp_trust(before: str, line: str, cur: u64, s: Spot) -> Trust {
+    // A here-document's text has quotes that mean nothing.
+    if before.replace("<<<", "").contains("<<") { return .Nothing }
+    let l = lex_new(true)
+    let text = "$before${line[..cur]}"
+    let i: u64 = 0
+    while i < text.len() { i = lex_step(mut l, text, i) }
+    if l.bad || l.cut && cur < line.len() { return .Nothing }
+    let top = lex_top(l)
+    let n = l.open.len()
+    for k in 0..n { if k + 1 < n && l.open[k].0 == '"' { return .Nothing } }
+    let quoted = top == '"' || top == '\'' || top == 'a'
+    if quoted != (s.quote != 0) { return .Nothing }
+    if quoted {
+        if l.open[n - 1].1 + 1 != before.len() + s.w || s.quote != (if top == '"' { '"' } else { '\'' }) { return .Nothing }
+        if (top == 'a') != (s.quote == '\'' && comp_dollar(line, s.w - 1)) { return .Nothing }
+    }
+    if lex_in(l, '`') { .Plain } else { .Any }
+}
 
 /// Does the quote at `i` belong to a `$'..'` or `$".."`?
 priv fn comp_dollar(s: str, i: u64) -> bool {
@@ -611,17 +735,34 @@ priv fn comp_program(mut sh: Sh, line: str, cur: u64, s: Spot) -> Option<(Vec<st
     .None
 }
 
+/// `quote_back`, but with `$'..'` nothing in it is active even if the quote around it were misjudged.
+priv fn comp_back(h: str) -> str {
+    if !has_ctl(h) { return quote_back(h) }
+    let o = "$$'"
+    for c in h.chars() {
+        match c {
+            '\n' => o.push("\\n"),
+            '\t' => o.push("\\t"),
+            '\\' => o.push("\\\\"),
+            '$' | '`' | '!' | '"' | '\'' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => o.push("\\${octal(c.to_u64(), 3)}"),
+            _ => if c < 32 || c == 127 { o.push("\\${octal(c.to_u64(), 3)}") } else { o.push(std.text.from_scalar(c)) },
+        }
+    }
+    o.push("'")
+    o
+}
+
 /// Does `h` need `$'..'` or backslashes, which don't work inside the quote it would sit in?
 priv fn comp_breaks(h: str, quote: u8) -> bool { quote != 0 && has_ctl(h) || quote == '"' && h.contains("!") }
 
 /// Text put back on the line for candidate `h`, given the quote it sits in.
 /// Where `comp_breaks`, it begins by closing that quote.
 priv fn comp_quote(h: str, quote: u8) -> str {
-    if comp_breaks(h, quote) { return "${std.text.from_scalar(quote.to_u32())}${quote_back(h)}" }
+    if comp_breaks(h, quote) { return "${std.text.from_scalar(quote.to_u32())}${comp_back(h)}" }
     if quote == '\'' { return h.replace("'", "'\\''") }
     if quote == '"' { return h.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "\\$$").replace("`", "\\`") }
     // A leading tilde keeps its meaning.
-    if h.starts_with("~") { "~${if h.len() > 1 { quote_back(h[1..].clone()) } else { "" }}" } else { quote_back(h) }
+    if h.starts_with("~") { "~${if h.len() > 1 { comp_back(h[1..].clone()) } else { "" }}" } else { comp_back(h) }
 }
 
 /// The typed text `t` without its quotes and backslashes. It starts inside `q0`, if that isn't 0.
@@ -718,6 +859,11 @@ priv fn comp_shown(s: str) -> str {
 priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     let line = e.buf.clone()
     let s = comp_spot(line, e.cur, get_or(sh, "COMP_WORDBREAKS", BREAKS))
+    let trust = comp_trust(sh.begun, line, e.cur, s)
+    if trust is .Nothing && how != '=' {
+        puts(1, "\x07")
+        return
+    }
     let from = s.w
     let typed = line[from..e.cur].clone()
     let dollar = s.quote != 0 && comp_dollar(line, from - 1)
@@ -834,6 +980,14 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
         comp_show(sh, mut e, hits, files, base)
         return
     }
+    if trust is .Plain && !verbatim {
+        for h in hits {
+            if comp_quote(h, 0) != h {
+                puts(1, "\x07")
+                return
+            }
+        }
+    }
     if how == '*' {
         let all = ["$lead${if verbatim { h.clone() } else { comp_quote(h, 0) }}" for h in hits]
         if inner {
@@ -924,6 +1078,21 @@ priv fn comp_show(sh: Sh, mut e: Ed, hits: Vec<str>, files: bool, base: str) nee
         o.push("\r\n")
     }
     puts(1, o)
+}
+
+/// For the test: `|` marks the cursor.
+priv fn sure(before: str, t: str) -> str {
+    let at0 = t.find("|") ?? 0
+    let line = t.replace("|", "")
+    match comp_trust(before, line, at0, comp_spot(line, at0, BREAKS)) { .Any => "any", .Plain => "plain", .Nothing => "nothing" }
+}
+
+test "completion trust" {
+    for t in ["r a|", "r \"a|", "r 'a|", "r $$'a|", "r $$\"a|", "r \"$$HOME/a|", "r $$(ls a|", "r \"$$(ls b)\" a|", "r $${x:-a|", "r it\\'s a|", "r $$'\\'' a|", "x=$$((1+2)) r a|", "r a\\|"] { assert sure("", t) == "any" }
+    for t in ["r \"$$(r \"x d|", "r \"$${x:-\"y d|", "r \"$$(ls a|", "r \"$${x:-'a|", "r \"s\\|b\"", "r s\\|;b", "r \"$$(case x in a) r \"b|"] { assert sure("", t) == "nothing" }
+    assert sure("", "r `ls a|") == "plain"
+    for t in ["x k|", "x\" y|", "x\"k|", "x\" \"k|"] { assert sure("r \"\n", t) == "nothing" }
+    assert sure("cat <<E\n", "a|") == "nothing" && sure("cat <<<a |\n", "a|") == "any" && sure("# it's\n", "a|") == "any"
 }
 
 test "completion words" {
