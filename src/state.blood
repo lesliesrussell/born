@@ -543,20 +543,20 @@ priv fn put_raw(mut sh: Sh, name: str, move v: str) {
         let slot: Option<str> = .Some(move v)
         sh.vars.with_value_mut(i) { x =>
             let nv = std.mem.replace(mut slot, .None) ?? ""
-            if x.val is .Arr(_) {
-                if x.val is .Arr(a) {
-                    let b = a.clone()
+            // born-1iy
+            // Taken out and put back, so that nothing is copied.
+            x.val = match move std.mem.replace(mut x.val, .Unset) {
+                .Arr(a) => {
+                    let b = move a
                     arr_set(mut b, 0, move nv)
-                    x.val = .Arr(move b)
-                }
-            } else if x.val is .Map(_) {
-                if x.val is .Map(m) {
-                    let b = m.clone()
+                    .Arr(move b)
+                },
+                .Map(m) => {
+                    let b = move m
                     b.insert("0", move nv)
-                    x.val = .Map(move b)
-                }
-            } else {
-                x.val = .Str(move nv)
+                    .Map(move b)
+                },
+                _ => .Str(move nv),
             }
             x.flags = x.flags & ~F_BLANK
             if all { x.flags = x.flags | F_EXPORT }
@@ -621,6 +621,12 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
             }
         },
         .Str(s) => {
+            // born-1iy
+            if k < -1 {
+                put_val(mut sh, name, .Str(s.clone()))
+                warn(sh, "$name[$key]: bad array subscript")
+                fail .Discard(1)
+            }
             let b = arr_new([s.clone()])
             arr_set(mut b, if k < 0 { k + 1 } else { k }, move x)
             put_val(mut sh, name, .Arr(move b))
@@ -727,9 +733,13 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
     true
 }
 
-priv fn unset_elem(mut sh: Sh, name0: str, key: str) needs { World } fails { Ctl } {
+// born-1iy
+priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fails { Ctl } {
     let name = deref(sh, name0)
-    check_ro(sh, name)?
+    if has_flag(sh, name, F_RO) {
+        warn(sh, "unset: $name: cannot unset: readonly variable")
+        return false
+    }
     let k: i64 = if is_assoc(sh, name) { 0 } else { arith(mut sh, key)? }
     match move take_val(mut sh, name) {
         .Map(m) => {
@@ -743,8 +753,16 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) needs { World } fails { Ctl
             arr_del(mut b, at0)
             put_val(mut sh, name, .Arr(move b))
         },
+        // A plain variable has only element 0.
+        .Str(s) => {
+            if k == 0 { return unset_var(mut sh, name, false)? }
+            put_val(mut sh, name, .Str(s.clone()))
+            warn(sh, "unset: $name: not an array variable")
+            return false
+        },
         other => put_val(mut sh, name, move other),
     }
+    true
 }
 
 // ---- scopes ----

@@ -11,3 +11,29 @@ a=([2]=c [5]=f [9]=j x); echo "${a[@]:0:2}" / "${a[@]:3}" / "${a[@]: -1}" / "${a
 a=({0..2999}); for ((i=1000;i<2000;i++)); do unset "a[i]"; done; echo ${#a[@]} ${a[999]} "${a[1000]-gone}" ${a[2000]}; a[1500]=new; echo ${a[@]:1000:2}; b=("${a[@]}"); echo ${#b[@]} ${b[1000]}; unset 'a[-1]'; echo ${a[-1]}
 ### shift-many
 set -- {1..300}; shift; shift 5; echo $# $1 ${10} "${@: -1}" "${@:2:2}"; f() { shift 2; echo $# $1 "$*"; }; f a b c d; echo $# $1; while (($# > 2)); do shift; done; echo "$@"; shift 3; echo $? $#; set -- z "$@"; echo "$*"
+### odd-subscripts
+# born-1iy
+declare 'a['; echo "1 $?"
+declare 'a[1'; echo "2 $?"
+declare 'a[1]x=3'; echo "3 $?"
+declare b[3]; echo "4 $?"; declare -p b
+declare -A m; declare 'm[a]b]=c'; echo "5 $? ${m[@]}"
+declare 'm[a[1]]=c'; echo "6 $? ${!m[@]}"
+read -a 'z[]' <<< x; echo "8 $?"
+read -a 'z[0]' <<< x; echo "9 $?"
+mapfile 'z[0]' <<< x; echo "9b $?"
+x=5; x[-1]=r; echo "10 ${x[@]}"
+y=5; (y[-2]=q; echo no); echo "11 $?"
+a=q; unset 'a[1]'; echo "12 $? [$a]"
+a=q; unset 'a[0]'; echo "13 $? [$a] ${a+set}"
+unset a; unset 'a[0]'; echo "14 $?"
+unset a; echo "${a[@]:a[3]=2:5}"; declare -p a
+a=(); echo "${a[@]:c=7:5}" "[$c]"
+a=(1 2 3); a=x; echo "15 ${a[@]}"; declare -A n=([k]=v); n=z; echo "${n[0]}"
+readonly -a r=(1 2 3); unset 'r[1]'; echo "16 $? ${r[@]}"
+readonly rs=1; unset rs; echo "17 $?"
+hash -d; echo "18 $?"; hash -r -t; echo "19 $?"
+f() { local 'q['; echo "20 $?"; local q[2]; declare -p q; }; f
+export 'e[1]=2'; echo "21 $?"; declare -i 'k[1]=2+3'; echo ${k[1]}; declare 'k[1]+=4'; echo ${k[1]}
+s=(1 2 3); echo S3 "${s[@]:5:-1}"; echo end
+readonly 'w[1]=2'; echo "30 $? ${w[1]}"; readonly -a 'v[1]=2'; echo "31 $? ${v[1]}"; export 'e[1]'; echo "32 $?"
