@@ -45,6 +45,8 @@ SLOW = r'''_a() { while :; do :; done; }; complete -F _a a; _b() { sleep 20; }; 
 _c() { x=$(sleep 20); }; complete -F _c c
 '''
 
+THREE = 'p one\rp two a\rp three\r'
+
 # A case is the keys to type, or a pair of those and what born must record where bash is no model.
 GROUPS = {
     # File names that hold commands stay file names.
@@ -73,14 +75,17 @@ GROUPS = {
         'one two' + E + 'raux', 'x.' + E + '*', 'x.' + E + '=ip y' + E, 'hello' + E + '0wRab\x7f\x7f' + E, 'a b c d e' + E + '0wdw2.',
         'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\0\x03\0p next', 'abc' + E + '0wr\0\x03\0p next', 'abc' + E + 'RX\0\x03\0p next', 'zz' + E + '/o\0\x03\0p next', 'one two' + E + '0wCq' + E + 'x']]),
     # born-ule
-    'fc': ('HISTCONTROL=\nF=$HOME/list\n', '\r', ['p one\rp two a\rp three\r' + k for k in [
+    'fc': ('HISTCONTROL=\nF=$HOME/list\n', '\r', [THREE + k if isinstance(k, str) else (THREE + k[0], k[1]) for k in [
         'fc -l >$F; p "$(<$F)"', 'fc -ln -2 -1 >$F; p "$(<$F)"', 'fc -lr 1 2 >$F; p "$(<$F)"', 'fc -l 2 1 >$F; p "$(<$F)"',
         'fc -l "p t" >$F; p "$(<$F)"', 'fc -s', 'fc -s two=2 a=b "p tw"', 'fc -s o=0 1\rfc -s', 'fc -s nosuch; p $?', 'fc -e - 1',
         "fc -e 'sed -i \"\" s/one/EDIT/' 1", 'fc -e true 1 2', 'fc -e false 1; p $?', 'fc -z; p $?', 'fc -e; p $?',
         "fc -s\rhistory >$F; p \"$(<$F)\"", 'r() { fc -s "$@"; }\rr three=3 "p th"', 'FCEDIT=true\rfc\rfc 1',
         "n=0; e() { ((n++)); }\rfc -e e\rfc -e e", 'fc -s "p o"; history >$F; p "$(<$F)"', "p a\\ \rfc -e true",
         "for i in 1 2 3; do fc -e 'sleep 3 #' $i; done\r\0\x03", "fc -e 'sleep 3 #' 1 || p RAN\r\0\x03",
-        "eval 'sleep 3'; p RAN\r\0\x03", "echo 'sleep 3' >s; . ./s; p RAN\r\0\x03", "trap 'p int' INT; sleep 3\r\0\x03",
+        "eval 'sleep 3'; p RAN\r\0\x03", "echo 'sleep 3' >s; . ./s; p RAN\r\0\x03", ("trap 'p int' INT; sleep 3; p after $?\r\0\x03\0p next", '<one>\n<two><a>\n<three>\n<int>\n<after><130>\n<next>\nEND\n'),
+        ("trap 'p int' INT; f() { for i in 1 2; do sleep 3; p $i; done; p x; }; f; p after\r\0\x03\0p next", '<one>\n<two><a>\n<three>\n<int>\n<next>\nEND\n'),
+        ("trap 'p int' INT; g() { sleep 3; }; while g; do p in; done; p after\r\0\x03\0p next", '<one>\n<two><a>\n<three>\n<int>\n<next>\nEND\n'),
+        "trap '' INT; sleep 2; p after $?\r\0\x03\0\0\0p next", 'read x; p no $?\r\0\x03\0p next',
         "PROMPT_COMMAND='fc -ln -1 >>$F'\rp 4\rp \"$(<$F)\"", "trap 'fc -ln -1 >$F; p \"$(<$F)\"' DEBUG\rp 5\rtrap - DEBUG"]]),
     'emacs': ('', '\r', ['p ' + k for k in [
         'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',

@@ -36,7 +36,9 @@ priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
     match r {
         .Ok(n) => n,
         .Err(e) => match e {
-            .Discard(n) => n,
+            // born-ule
+            // 130 is Ctrl-C, which stops the line.
+            .Discard(n) if n != 130 => n,
             _ => { fail e },
         },
     }

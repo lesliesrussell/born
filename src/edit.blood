@@ -613,7 +613,6 @@ priv fn tell_jobs(mut sh: Sh) needs { World } {
 /// Read, run, repeat. Gives the exit status.
 priv fn repl(mut sh: Sh) -> i32 needs { World } {
     // born-ule
-    if get(sh, "HISTFILE").is_none() { put_raw(mut sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history") }
     let file = get_or(sh, "HISTFILE", "")
     let fd = Sys.open(cs(file), O_CLOEXEC, 0) ?? -1
     if fd >= 0 {

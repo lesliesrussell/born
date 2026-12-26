@@ -76,6 +76,9 @@ pub struct Sh {
     noerr: bool
     tail: bool
     loops: u64
+    // born-ule
+    /// The loops around the calls of the functions now running.
+    held: u64
     sourced: u64
     jobs: Vec<Job>
     traps: Map<str, str>

@@ -73,7 +73,13 @@ priv fn child_init(mut sh: Sh) needs { World } {
     sh.orphans.clear()
     for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
     if !sh.traps.is_empty() { sh.was = sh.traps.clone() }
-    if sh.o.interactive { for s in [2i32, 3, 15, SIGTSTP, 21, 22] { let _ = Sys.signal_raw(s, 0) } }
+    if sh.o.interactive {
+        for s in [2i32, 3, 15, SIGTSTP, 21, 22] {
+            // What `trap '' INT` ignores, commands ignore too.
+            if (sh.traps.lookup_str(sig_name(s)) ?? "-").is_empty() { continue }
+            let _ = Sys.signal_raw(s, 0)
+        }
+    }
     sh.o.interactive = false
     sh.o.monitor = false
     let keep: Map<str, str> = Map.new()
@@ -757,6 +763,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     let own = std.mem.replace(mut body, .None) ?? .Nop
     let args = std.mem.replace(mut sh.args, args_of(argv.slice(1, argv.len())))
     let loops = sh.loops
+    sh.held += loops
     sh.loops = 0
     let line = sh.line
     let from = sh.src.clone()
@@ -782,6 +789,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     }
     sh.args = move args
     sh.loops = loops
+    sh.held -= loops
     if sh.funcs.index_of_str_opt(name) is .Some(i) {
         let slot: Option<Cmd> = .Some(move own)
         sh.funcs.with_value_mut(i) { f => if f.gen == gen { if std.mem.replace(mut slot, .None) is .Some(c) { f.free.push(c.clone()) } } }
@@ -1378,7 +1386,12 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
             puts(2, "\n")
             // born-ule
             // The signal went to the command's own group; a trap here still wants to know.
-            if !sh.traps.contains_str("INT") { fail .Discard(130) }
+            let .Some(t) = sh.traps.lookup_str("INT") else { fail .Discard(130) }
+            // Even so it ends a loop, or there would be no way out of one.
+            if sh.loops + sh.held > 0 {
+                run_trap(mut sh, t)?
+                fail .Discard(130)
+            }
             if !sh.pending.contains(2) { sh.pending.push(2) }
         } } else if sh.o.interactive { puts(2, "${sig_text(sig)}\n") } else { warn(sh, "${pids[pids.len() - 1]} ${sig_text(sig)}") }
     }

@@ -39,6 +39,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
+- An `INT` trap also runs when Ctrl-C ends a command at the prompt.
 - When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind` is accepted but does nothing; `suspend` reports an error. `read -e` is plain `read`.
 - `fc` is born's own. It takes bash's options (`-l`, `-n`, `-r`, `-e`, `-s old=new`), with these differences: the
