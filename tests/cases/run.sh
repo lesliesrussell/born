@@ -60,6 +60,8 @@ for i in 1 2; do (break; echo sub $i) 2>/dev/null; echo $i; done
 a[9223372036854775807]=1; echo ${a[-1]}; a[-1]=2; echo ${!a[@]} ${a[@]}
 (a+=(x); echo no); echo $?
 ### fifo-interrupted
+# bash itself often hangs here, so it only says what is expected.
+if [[ -z $BORN_VERSION ]]; then echo t; echo line 0; exit; fi
 trap 'echo t' USR1; mkfifo p; (sleep .4; echo line >p) & (sleep .1; kill -USR1 $$) & read x <p; echo $x $?
 ### wait-for-output-substitution
 exec 3>&1 > >(sed 's/^/P:/'); echo a; echo b; exec >&-; wait; echo done >&3
@@ -68,3 +70,7 @@ exec 2>&1; set -x; echo $(echo $(echo c)); set +x; set -v
 echo v
 ### allexport-function
 set -a; f() { echo from f; }; "$BASH" -c f
+### break-in-substitution
+for i in 1 2; do x=$(echo a; break; echo b); echo "$x"; read y < <(continue; echo c); echo "[$y]"; done
+### script-on-path
+mkdir p; echo 'echo $0 $# ${BASH_SOURCE##*/}' >p/zs; PATH=$PWD/p:$PATH "$BASH" zs a b

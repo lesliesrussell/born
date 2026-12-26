@@ -112,8 +112,13 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
         return
     }
     if key.trim().is_empty() {
-        warn(sh, "${p.name}[$key]: bad array subscript")
-        fail .Discard(1)
+        // Nothing between the brackets: a complaint, then it reads as 0 and assignments are lost.
+        if key.is_empty() {
+            warn(sh, "${p.name}[]: bad array subscript")
+            return
+        }
+        p.key = .Some("0")
+        return
     }
     p.key = .Some("${arith_deep(mut sh, key, a.depth + 1)?}")
 }
@@ -125,6 +130,7 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
         if is_assoc(sh, p.name) {
             v = get_elem_raw(sh, deref(sh, p.name), k)
         } else {
+            if k.is_empty() { return 0 }
             v = elem(sh, p.name, k)
         }
     } else {
@@ -141,6 +147,7 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
 
 priv fn a_write(mut sh: Sh, a: Ar, p: Place, v: i64) needs { World } fails { Ctl } {
     if a.skip > 0 { return }
+    if p.key is .Some(k) { if k.is_empty() { return } }
     if p.key is .Some(k) { set_elem(mut sh, p.name, k, "$v", false)? } else { set(mut sh, p.name, "$v")? }
 }
 

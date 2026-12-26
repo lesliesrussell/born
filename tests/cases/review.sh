@@ -45,3 +45,20 @@ eval "cat <<'x"; echo $?; eval 'cat <<"E'; echo $?; echo alive
 shopt -s extglob; for x in foo.c foo.h a; do case $x in !(*.c|*.h)) echo "no $x";; *) echo "yes $x";; esac; done; x=aabbcc; echo ${x//!(b)/-} ${x/*(a)/} ${x//?(a)b/_} ${x##@(a|b)*(b)}
 ### toggle-case
 x=hELLo; echo "${x~}" "${x~~}" "${x~~[l]}"; printf '\c|\n'
+### array-text-is-data
+v='(1); echo pwned >&2; echo pwned; (:)'; (declare -a w="$v"; echo "n=${#w[@]}"); (a=(x); declare a="$v"); v='(1) && touch pwn && (:)'; (declare -a w="$v"); v=$'(1)\ntouch pwn\n(:)'; (declare -a w="$v"); (declare -A m="$v"); f() { local -a l="$v"; }; (f); ls
+### array-text-literal
+declare -a w='(1 "b c" $(echo q) [7]=z)'; declare -p w; declare w+='(more)'; echo ${#w[@]}; trap 'echo E' ERR; declare -a c='($(false))'; echo ${#c[@]}
+### export-array-text
+arr=(a b c); export arr="(literal)"; echo "${arr[@]}"; r=(a b); readonly r="(x)"; echo "${r[@]}"; declare -A m=([k]=v); export m='(t)'; echo ${#m[@]} ${m[k]}
+### empty-subscript
+a=(4 5); i=; a[$i]=9; echo $? ${a[0]}; a[ ]=7; echo ${a[0]}; echo $((a[$i])) $((a[ ])); ((a[$i]=3)); echo $? ${a[@]}; echo "${a[$i]}"
+### tz-not-exported
+unset TZ; TZ=Asia/Tokyo; printf '%(%H)T\n' 0; export TZ; printf '%(%H)T\n' 0; hash -z; echo $?; declare -n c=; echo $?
+### readonly-array-text
+readonly -a r="(1 2)"; echo ${#r[@]}; export -a e="(1 2)"; echo ${#e[@]}; readonly -A m="([a]=1)"; echo "${m[a]}"
+### array-text-extglob
+shopt -s extglob
+touch aa ab; declare -a w='(+(a|b))'; echo ${w[@]}
+### empty-subscript-builtins
+i=; a=(4 5); unset "a[$i]"; echo $? ${a[@]}; declare "a[$i]=5"; echo $? ${a[@]}; printf -v "a[$i]" x; echo $? ${a[@]}; read "a[$i]" <<< q; echo $? ${a[@]}; hash -t; echo $?
