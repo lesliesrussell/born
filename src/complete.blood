@@ -1,0 +1,749 @@
+// born-q7l
+/// Completion: what Tab offers, and the `complete`, `compgen` and `compopt` builtins.
+namespace born
+
+/// How to complete the arguments of a command.
+pub struct Comp {
+    acts: Vec<str>
+    opts: Vec<str>
+    glob: Option<str>
+    words: Option<str>
+    func: Option<str>
+    cmd: Option<str>
+    filt: Option<str>
+    pre: Option<str>
+    suf: Option<str>
+}
+
+priv const BREAKS: str = " \t\n\"'><=;|&(:"
+
+priv const COMP_OPTS: [str; 9] = ["bashdefault", "default", "dirnames", "filenames", "fullquote", "noquote", "nosort", "nospace", "plusdirs"]
+
+/// Actions, with the letter for those that have one, in the order `complete -p` prints them.
+priv const COMP_ACTS: [(str, u8); 25] = [
+    ("alias", 'a'), ("builtin", 'b'), ("command", 'c'), ("directory", 'd'), ("export", 'e'), ("file", 'f'), ("group", 'g'), ("job", 'j')
+    ("keyword", 'k'), ("service", 's'), ("user", 'u'), ("variable", 'v'), ("arrayvar", 0), ("binding", 0), ("disabled", 0), ("enabled", 0)
+    ("function", 0), ("helptopic", 0), ("hostname", 0), ("running", 0), ("setopt", 0), ("shopt", 0), ("signal", 0), ("stopped", 0), ("special", 0)
+]
+
+priv const COMPLETE_USAGE: str = "complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [name ...]\n"
+priv const COMPGEN_USAGE: str = "compgen: usage: compgen [-V varname] [-abcdefgjksuv] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [word]\n"
+
+/// The arguments of `complete` and `compgen`, sorted out. `flags` holds the letters among `prDEI` given.
+struct CompArgs { c: Comp, flags: str, into: str, rest: Vec<str>, st: i32 }
+
+priv fn comp_new() -> Comp {
+    Comp { acts: [], opts: [], glob: .None, words: .None, func: .None, cmd: .None, filt: .None, pre: .None, suf: .None }
+}
+
+priv fn is_comp_opt(s: str) -> bool {
+    for x in COMP_OPTS { if x == s { return true } }
+    false
+}
+
+priv fn add_once(mut v: Vec<str>, s: str) { if !v.contains(s) { v.push(s.clone()) } }
+
+priv fn comp_args(sh: Sh, av: Vec<str>) -> CompArgs needs { World } {
+    let who = av[0].clone()
+    let r = CompArgs { c: comp_new(), flags: "", into: "", rest: [], st: 0 }
+    let i: u64 = 1
+    while i < av.len() {
+        let a = av[i].clone()
+        i += 1
+        if a == "--" { break }
+        if a.len() < 2 || a.byte(0) != '-' {
+            i -= 1
+            break
+        }
+        let k: u64 = 1
+        while k < a.len() {
+            let c = a.byte(k)
+            k += 1
+            let named = false
+            for t in COMP_ACTS { if t.1 == c {
+                add_once(mut r.c.acts, t.0)
+                named = true
+            } }
+            if named { continue }
+            if who == "complete" && (c == 'p' || c == 'r' || c == 'D' || c == 'E' || c == 'I') {
+                r.flags.push(std.text.from_scalar(c.to_u32()))
+                continue
+            }
+            let takes = "oAGWFCXPS".contains(std.text.from_scalar(c.to_u32())) || c == 'V' && who == "compgen"
+            if !takes || k >= a.len() && i >= av.len() {
+                let l = std.text.from_scalar(c.to_u32())
+                warn(sh, if takes { "$who: -$l: option requires an argument" } else { "$who: -$l: invalid option" })
+                puts(2, if who == "complete" { COMPLETE_USAGE } else { COMPGEN_USAGE })
+                r.st = 2
+                return r
+            }
+            let v = if k < a.len() { a[k..].clone() } else {
+                i += 1
+                av[i - 1].clone()
+            }
+            k = a.len()
+            match c {
+                'o' => {
+                    if !is_comp_opt(v) {
+                        warn(sh, "$who: $v: invalid option name")
+                        r.st = 2
+                        return r
+                    }
+                    add_once(mut r.c.opts, v)
+                },
+                'A' => {
+                    let ok = false
+                    for t in COMP_ACTS { if t.0 == v { ok = true } }
+                    if !ok || v == "special" {
+                        warn(sh, "$who: $v: invalid action name")
+                        r.st = 2
+                        return r
+                    }
+                    add_once(mut r.c.acts, v)
+                },
+                'G' => { r.c.glob = .Some(move v) },
+                'W' => { r.c.words = .Some(move v) },
+                'F' => { r.c.func = .Some(move v) },
+                'C' => { r.c.cmd = .Some(move v) },
+                'X' => { r.c.filt = .Some(move v) },
+                'P' => { r.c.pre = .Some(move v) },
+                'S' => { r.c.suf = .Some(move v) },
+                _ => { r.into = move v },
+            }
+        }
+    }
+    r.rest = av.slice(i, av.len())
+    r
+}
+
+priv fn comp_line(name: str, c: Comp) -> str {
+    let o = "complete"
+    for x in COMP_OPTS { if c.opts.contains(x) { o.push(" -o $x") } }
+    for t in COMP_ACTS { if c.acts.contains(t.0) { if t.1 != 0 { o.push(" -${std.text.from_scalar(t.1.to_u32())}") } else { o.push(" -A ${t.0}") } } }
+    if c.glob is .Some(v) { o.push(" -G ${quote_single(v)}") }
+    if c.words is .Some(v) { o.push(" -W ${quote_single(v)}") }
+    if c.pre is .Some(v) { o.push(" -P ${quote_single(v)}") }
+    if c.suf is .Some(v) { o.push(" -S ${quote_single(v)}") }
+    if c.filt is .Some(v) { o.push(" -X ${quote_single(v)}") }
+    if c.cmd is .Some(v) { o.push(" -C ${quote_single(v)}") }
+    if c.func is .Some(v) { o.push(" -F ${quote_needed(v)}") }
+    "$o ${if name.starts_with("-") && name.len() == 2 { name.clone() } else { quote_needed(name) }}\n"
+}
+
+priv fn b_complete(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let r = comp_args(sh, av)
+    if r.st != 0 { return r.st }
+    // -D, -E and -I stand for commands without a specification, the empty line and the first word.
+    let names: Vec<str> = []
+    for f in ["-D", "-E", "-I"] { if r.flags.contains(f[1..].clone()) { names.push(f.clone()) } }
+    if names.is_empty() { names = r.rest.clone() }
+    let st: i32 = 0
+    if r.flags.contains("r") {
+        if names.is_empty() { sh.comps.clear() }
+        for n in names {
+            if sh.comps.shift_remove(n).is_none() {
+                warn(sh, "complete: $n: no completion specification")
+                st = 1
+            }
+        }
+        return st
+    }
+    if r.flags.contains("p") || av.len() == 1 {
+        if names.is_empty() { sh.comps.for_each { n, c => puts(1, comp_line(n, c)) } }
+        for n in names {
+            if sh.comps.get_cloned(n) is .Some(c) { puts(1, comp_line(n, c)) } else {
+                warn(sh, "complete: $n: no completion specification")
+                st = 1
+            }
+        }
+        return st
+    }
+    if names.is_empty() {
+        puts(2, COMPLETE_USAGE)
+        return 2
+    }
+    for n in names { sh.comps.insert(n.clone(), r.c.clone()) }
+    0
+}
+
+priv fn b_compopt(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let on: Vec<str> = []
+    let off: Vec<str> = []
+    let names: Vec<str> = []
+    let i: u64 = 1
+    while i < av.len() {
+        let a = av[i].clone()
+        i += 1
+        if a == "-o" || a == "+o" {
+            let v = av.get(i) ?? ""
+            i += 1
+            if !is_comp_opt(v) {
+                warn(sh, "compopt: $v: invalid option name")
+                return 2
+            }
+            if a == "-o" { on.push(v) } else { off.push(v) }
+        } else if a == "-D" || a == "-E" || a == "-I" { names.push(a) } else if a == "--" {
+            names.append_move(av.slice(i, av.len()))
+            break
+        } else if a.starts_with("-") {
+            warn(sh, "compopt: $a: invalid option")
+            puts(2, "compopt: usage: compopt [-o|+o option] [-DEI] [name ...]\n")
+            return 2
+        } else { names.push(a) }
+    }
+    let st: i32 = 0
+    if names.is_empty() {
+        if !sh.comping {
+            warn(sh, "compopt: not currently executing completion function")
+            return 1
+        }
+        sh.compopts = comp_mix(sh.compopts, on, off)
+        return 0
+    }
+    for n in names {
+        let .Some(c0) = sh.comps.get_cloned(n) else {
+            warn(sh, "compopt: $n: no completion specification")
+            st = 1
+            continue
+        }
+        let c = c0.clone()
+        if on.is_empty() && off.is_empty() {
+            let o = "compopt"
+            for x in COMP_OPTS { o.push(" ${if c.opts.contains(x) { "-o" } else { "+o" }} $x") }
+            puts(1, "$o $n\n")
+            continue
+        }
+        c.opts = comp_mix(c.opts, on, off)
+        sh.comps.insert(n.clone(), move c)
+    }
+    st
+}
+
+priv fn comp_mix(old: Vec<str>, on: Vec<str>, off: Vec<str>) -> Vec<str> {
+    let o = old.clone()
+    for x in on { add_once(mut o, x) }
+    o.retain { x => !off.contains(x) }
+    o
+}
+
+// ---- making candidates ----
+
+/// First fields of a colon- or blank-separated system file.
+priv fn system_names(path: str, colon: bool) -> Vec<str> needs { World } {
+    let out: Vec<str> = []
+    let fd = Sys.open(cs(path), O_CLOEXEC, 0) ?? -1
+    if fd < 0 { return out }
+    for l in std.text.from_utf8_lossy(slurp(fd)).lines() {
+        if l.starts_with("#") || l.is_empty() { continue }
+        if colon { out.push(l.split(":")[0].clone()) } else {
+            for w in l.split_whitespace() {
+                if w.starts_with("#") { break }
+                out.push(w.clone())
+            }
+        }
+    }
+    let _ = Sys.close(fd)
+    out
+}
+
+/// Files whose names begin with `w`; hidden ones only when asked for by a dot.
+priv fn comp_files(sh: Sh, w: str, dirs: bool) -> Vec<str> needs { World } {
+    let cut = if w.contains("/") { (w.rfind("/") ?? 0) + 1 } else { 0 }
+    let dir = w[..cut].clone()
+    let base = w[cut..].clone()
+    let from = if dir.starts_with("~/") { "${get_or(sh, "HOME", "")}${dir[1..]}" } else { dir.clone() }
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(if from.is_empty() { "." } else { from }) ?? [] {
+        if !e.name.starts_with(base) || e.name.starts_with(".") && !base.starts_with(".") { continue }
+        if dirs && !is_dir("$from${e.name}") { continue }
+        out.push("$dir${e.name}")
+    }
+    out.sort()
+    out
+}
+
+priv fn comp_action(mut sh: Sh, act: str, w: str) -> Vec<str> needs { World } {
+    let out: Vec<str> = []
+    match act {
+        "alias" => { out = sh.aliases.keys() },
+        "builtin" => { for b in BUILTINS { out.push(b.clone()) } },
+        "enabled" => { for b in BUILTINS { if !sh.disabled.contains(b) { out.push(b.clone()) } } },
+        "disabled" => { out = sh.disabled.items() },
+        "helptopic" => { for b in BUILTINS { out.push(b.clone()) } },
+        "command" => { if w.contains("/") { for f in comp_files(sh, w, false) { if is_dir(f) || is_exec_file(f) { out.push(f.clone()) } } } else { out = commands(sh) } },
+        "directory" => { out = comp_files(sh, w, true) },
+        "file" => { out = comp_files(sh, w, false) },
+        "export" => sh.vars.for_each { k, v => if v.flags & F_EXPORT != 0 { out.push(k.clone()) } },
+        "variable" => { out = sh.vars.keys() },
+        "arrayvar" => sh.vars.for_each { k, v => if v.val is .Arr(_) | .Map(_) { out.push(k.clone()) } },
+        "function" => { out = sh.funcs.keys() },
+        "keyword" => { for k in KEYWORDS { out.push(k.clone()) } },
+        "setopt" => { out = opt_names() },
+        "shopt" => { out = sh.shopts.keys() },
+        "signal" => { for n in 1..=31i32 { out.push("SIG${sig_name(n)}") } },
+        "job" | "running" | "stopped" => {
+            reap(mut sh)
+            for j in sh.jobs {
+                let s = job_state(j)
+                if act == "job" || act == "running" && s == "Running" || act == "stopped" && s == "Stopped" { out.push(j.txt.split_whitespace().get(0) ?? "") }
+            }
+        },
+        "user" => { out = system_names("/etc/passwd", true) },
+        "group" => { out = system_names("/etc/group", true) },
+        "service" => { for l in system_names("/etc/services", false) { if !is_digit(l.byte(0)) { out.push(l.clone()) } } },
+        "hostname" => { for l in system_names("/etc/hosts", false) { if !is_digit(l.byte(0)) && !l.contains(":") { out.push(l.clone()) } } },
+        _ => {},
+    }
+    if act != "file" && act != "directory" { out.sort() }
+    out.retain { x => x.starts_with(w) }
+    out
+}
+
+/// `-W`: split at `IFS`, respecting quotes, then expanded.
+priv fn comp_words(mut sh: Sh, text: str) -> Vec<str> needs { World } fails { Ctl } {
+    let ifs = get_or(sh, "IFS", " \t\n")
+    let out: Vec<str> = []
+    let st: u64 = 0
+    let i: u64 = 0
+    let q: u8 = 0
+    let depth: u64 = 0
+    while i <= text.len() {
+        let c = if i < text.len() { text.byte(i) } else { 0 }
+        let stop = i == text.len() || q == 0 && depth == 0 && ifs.contains(text[i..step(text, i)].clone())
+        if !stop {
+            if c == '\\' && q != '\'' && i + 1 < text.len() {
+                i = step(text, i + 1)
+                continue
+            }
+            if q != 0 { if c == q { q = 0 } } else if c == '\'' || c == '"' || c == '`' { q = c } else if c == '(' && (depth > 0 || i > 0 && text.byte(i - 1) == '$') { depth += 1 } else if c == ')' && depth > 0 { depth -= 1 }
+            i = step(text, i)
+            continue
+        }
+        let piece = text[st..i].clone()
+        if !piece.is_empty() {
+            if piece.contains("$$") || piece.contains("'") || piece.contains("\"") || piece.contains("\\") || piece.contains("`") {
+                // Blanks inside a piece are text when `IFS` does not have them.
+                let bare: Vec<str> = []
+                let p = new_parser(move piece, sh.line)
+                let r = try {
+                    while !eof(p) {
+                        ws(mut p)
+                        if eof(p) || is_meta(cur(p)) { break }
+                        expand_fields(mut sh, word(mut p)?, mut bare)?
+                    }
+                } catch { Syn.More { .. } => {}, Syn.Bad { .. } => {}, _ => ? }
+                let _ = r
+                if ifs.contains(" ") { out.append_move(move bare) } else { out.push(std.text.join(bare, " ")) }
+            } else { out.push(move piece) }
+        }
+        if i == text.len() { break }
+        i = step(text, i)
+        st = i
+    }
+    out
+}
+
+/// Everything a specification offers for `w`. 124 from the function comes back as `.None`: try again.
+priv fn comp_run(mut sh: Sh, c: Comp, cmd: str, w: str, prev: str) -> Option<Vec<str>> needs { World } fails { Ctl } {
+    let out: Vec<str> = []
+    for t in COMP_ACTS { if c.acts.contains(t.0) { out.append_move(comp_action(mut sh, t.0, w)) } }
+    if c.glob is .Some(g) { for x in glob(sh, g) { out.push(x.clone()) } }
+    if c.words is .Some(t) { for x in comp_words(mut sh, t)? { if x.starts_with(w) { out.push(x.clone()) } } }
+    if c.func is .Some(f) {
+        if !sh.funcs.contains_str(f) { warn(sh, "completion: function `$f' not found") } else {
+            let _ = sh.vars.shift_remove("COMPREPLY")
+            let st = call_func(mut sh, f, [f.clone(), cmd.clone(), w.clone(), prev.clone()])?
+            if st == 124 { return .None }
+            if sh.vars.contains_str("COMPREPLY") { out.append_move(values(sh, "COMPREPLY")) }
+            let _ = sh.vars.shift_remove("COMPREPLY")
+        }
+    }
+    if c.cmd is .Some(x) {
+        let p = new_parser("$$($x ${quote_single(cmd)} ${quote_single(w)} ${quote_single(prev)})", sh.line)
+        let ps = try { parts(mut p, M_HERE, true)? } catch { Syn.More { .. } => [], Syn.Bad { .. } => [] }
+        for l in expand_as(mut sh, ps, P_TEXT, true)?.lines() { out.push(l.clone()) }
+    }
+    if c.filt is .Some(f) {
+        let neg = f.starts_with("!")
+        let raw = if neg { f[1..].clone() } else { f.clone() }
+        let pat = ""
+        let i: u64 = 0
+        while i < raw.len() {
+            let e = step(raw, i)
+            if raw.byte(i) == '\\' && e < raw.len() {
+                e = step(raw, e)
+                if raw.byte(i + 1) == '&' { pat.push("&") } else { pat.push(raw[i..e]) }
+            } else if raw.byte(i) == '&' { pat.push(pat_quote(w)) } else { pat.push(raw[i..e]) }
+            i = e
+        }
+        out.retain { x => matches(pat, x, false) == neg }
+    }
+    if c.pre.is_some() || c.suf.is_some() { out = ["${c.pre ?? ""}$x${c.suf ?? ""}" for x in out] }
+    .Some(move out)
+}
+
+priv fn b_compgen(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let r = comp_args(sh, av)
+    if r.st != 0 { return r.st }
+    let w = r.rest.get(0) ?? ""
+    if r.c.func.is_some() { warn(sh, "compgen: warning: -F option may not work as you expect") }
+    if r.c.cmd.is_some() { warn(sh, "compgen: warning: -C option may not work as you expect") }
+    let was = sh.comping
+    if r.c.func.is_some() && !was {
+        set_list(mut sh, "COMP_WORDS", [])?
+        set(mut sh, "COMP_CWORD", "-1")?
+    }
+    let out = comp_run(mut sh, r.c, "compgen", w, "")? ?? []
+    if out.is_empty() && r.c.opts.contains("dirnames") { out = comp_files(sh, w, true) }
+    if r.c.opts.contains("plusdirs") { out.append_move(comp_files(sh, w, true)) }
+    if out.is_empty() && (r.c.opts.contains("default") || r.c.opts.contains("bashdefault")) { out = comp_files(sh, w, false) }
+    let st: i32 = if out.is_empty() { 1 } else { 0 }
+    if !r.into.is_empty() { set_list(mut sh, r.into, move out)? } else if st == 0 { puts(1, "${std.text.join(out, "\n")}\n") }
+    st
+}
+
+// ---- the line under the cursor ----
+
+/// The command being typed. `at0` is where its first word starts, `w` where the text to complete does,
+/// and `quote` the quote left open around it.
+struct Spot { at0: u64, w: u64, quote: u8, words: Vec<str>, cword: u64, first: bool, redir: bool }
+
+priv fn is_break(c: u8, breaks: str) -> bool { c < 128 && breaks.contains(std.text.from_scalar(c.to_u32())) }
+
+/// Splits the command around `cur` the way `COMP_WORDS` wants it.
+priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
+    // Words as (start, end), separators such as `=` and `:` being words of their own.
+    let ws2: Vec<(u64, u64)> = []
+    let w = cur
+    let quote: u8 = 0
+    let redir = false
+    let i: u64 = 0
+    let n = s.len()
+    let done = false
+    let found = false
+    while i < n && !done {
+        let c = s.byte(i)
+        if c == ' ' || c == '\t' {
+            i += 1
+            continue
+        }
+        if c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`' || c == '\n' {
+            // `>&` belongs to a redirection.
+            if c == '&' && i > 0 && (s.byte(i - 1) == '>' || s.byte(i - 1) == '<') {
+                i += 1
+                continue
+            }
+            if i >= cur { done = true } else { ws2.clear() }
+            i += 1
+            continue
+        }
+        let st = i
+        if is_break(c, breaks) && c != '"' && c != '\'' {
+            // `<(` starts a command, unlike `<`.
+            while i < n && s.byte(i) != '(' && is_break(s.byte(i), breaks) && !(s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\n' || s.byte(i) == ';' || s.byte(i) == '|' || s.byte(i) == '"' || s.byte(i) == '\'') { i += 1 }
+            ws2.push((st, i))
+            if st < cur && i >= cur { w = cur }
+            continue
+        }
+        // A plain word: quotes hide break characters.
+        let q: u8 = 0
+        let part = st
+        while i < n {
+            let x = s.byte(i)
+            if x == '\\' && q != '\'' {
+                i = std.num.min(if i + 1 < n { step(s, i + 1) } else { n }, n)
+                continue
+            }
+            if q != 0 { if x == q {
+                q = 0
+                if i < cur { part = st }
+            } } else if x == '\'' || x == '"' {
+                q = x
+                if i < cur { part = i + 1 }
+            } else if x == '$' && i + 1 < n && s.byte(i + 1) == '(' && i < cur {
+                // A command inside this word: start again there.
+                ws2.clear()
+                i += 2
+                st = n + 1
+                break
+            } else if is_break(x, breaks) || is_meta(x) { break }
+            if i < cur && i + 1 >= cur { quote = q }
+            i += 1
+        }
+        if st > n { continue }
+        ws2.push((st, i))
+        if st <= cur && cur <= i {
+            w = std.num.min(part, cur)
+            found = true
+        }
+    }
+    let _ = found
+    // Words that only introduce a command, and assignments before it.
+    let k: u64 = 0
+    while k < ws2.len() && ws2[k].1 < cur {
+        let t = s[ws2[k].0..ws2[k].1].clone()
+        if t == "if" || t == "then" || t == "else" || t == "elif" || t == "while" || t == "until" || t == "do" || t == "time" || t == "!" || t == "{" {
+            k += 1
+            continue
+        }
+        if k + 1 < ws2.len() && valid_name(t) && s.byte(ws2[k].1) == '=' && ws2[k + 1].0 == ws2[k].1 {
+            // name = value, and the value may be missing.
+            let glued = k + 2 < ws2.len() && ws2[k + 2].0 == ws2[k + 1].1
+            let end = if glued { ws2[k + 2].1 } else { ws2[k + 1].1 }
+            if end >= cur { break }
+            k += if glued { 3 } else { 2 }
+            continue
+        }
+        break
+    }
+    ws2 = ws2.slice(k, ws2.len())
+    let words: Vec<str> = []
+    let cword: u64 = 0
+    let placed = false
+    for x in ws2 {
+        if !placed && x.0 > cur || !placed && x.0 == cur && false {
+            // Between two words: the cursor's own word is empty, as bash has it the next one's place.
+            cword = words.len()
+            placed = true
+        }
+        if !placed && cur <= x.1 {
+            cword = words.len()
+            placed = true
+        }
+        words.push(s[x.0..x.1].clone())
+    }
+    if !placed {
+        cword = words.len()
+        words.push("")
+    }
+    let at0 = if ws2.is_empty() { cur } else { ws2[0].0 }
+    if cword > 0 && !words.is_empty() {
+        let p = words[cword - 1].clone()
+        redir = p == ">" || p == "<" || p == ">>"
+    }
+    Spot { at0, w, quote, words: move words, cword, first: cword == 0, redir }
+}
+
+/// The specification for `cmd`: by its name as typed, its last component, its alias, then the default.
+priv fn comp_for(sh: Sh, cmd: str) -> Option<Comp> {
+    if sh.comps.get_cloned(cmd) is .Some(c) { return .Some(c.clone()) }
+    if cmd.contains("/") { if sh.comps.get_cloned(cmd[((cmd.rfind("/") ?? 0) + 1)..].clone()) is .Some(c) { return .Some(c.clone()) } }
+    if sh.aliases.lookup_str(cmd) is .Some(a) {
+        let t = a.split_whitespace()
+        if !t.is_empty() && t[0] != cmd { if sh.comps.get_cloned(t[0]) is .Some(c) { return .Some(c.clone()) } }
+    }
+    sh.comps.get_cloned("-D")
+}
+
+/// Runs the specification for the command under the cursor. `.None`: there is none.
+/// Otherwise its candidates and the options in force once it finished.
+priv fn comp_program(mut sh: Sh, line: str, cur: u64, s: Spot) -> Option<(Vec<str>, Vec<str>)> needs { World } fails { Ctl } {
+    let cmd = if s.words.is_empty() { "" } else { s.words[0].clone() }
+    let w = line[s.w..cur].clone()
+    let prev = if s.cword > 0 { s.words[s.cword - 1].clone() } else { "" }
+    let text = line[s.at0..].clone()
+    for _ in 0..32 {
+        let c: Option<Comp> = .None
+        if line.trim().is_empty() { c = sh.comps.get_cloned("-E") } else if s.first { c = sh.comps.get_cloned("-I") } else { c = comp_for(sh, cmd) }
+        let .Some(c2) = c else { return .None }
+        sh.compopts = c2.opts.clone()
+        set_list(mut sh, "COMP_WORDS", s.words.clone())?
+        set(mut sh, "COMP_CWORD", "${s.cword}")?
+        set(mut sh, "COMP_LINE", text.clone())?
+        set(mut sh, "COMP_POINT", "${line[s.at0..std.num.max(cur, s.at0)].clone().char_count()}")?
+        set(mut sh, "COMP_TYPE", "9")?
+        set(mut sh, "COMP_KEY", "9")?
+        for n in ["COMP_LINE", "COMP_POINT", "COMP_TYPE", "COMP_KEY"] { set_flags(mut sh, n, F_EXPORT, 0) }
+        sh.comping = true
+        let r = try comp_run(mut sh, c2, cmd, w, prev)
+        sh.comping = false
+        for n in ["COMP_LINE", "COMP_POINT", "COMP_TYPE", "COMP_KEY", "COMP_WORDS", "COMP_CWORD"] { let _ = sh.vars.shift_remove(n) }
+        // A loader that answers 124 has just installed the real specification.
+        let .Some(hits) = r? else { continue }
+        let opts = sh.compopts.clone()
+        let out = hits.clone()
+        if out.is_empty() && opts.contains("dirnames") {
+            out = comp_files(sh, w, true)
+            add_once(mut opts, "filenames")
+        }
+        if opts.contains("plusdirs") { out.append_move(comp_files(sh, w, true)) }
+        return .Some((move out, move opts))
+    }
+    .None
+}
+
+/// Text put back on the line for candidate `h`, given the quote it sits in.
+priv fn comp_quote(h: str, quote: u8) -> str {
+    if quote == '\'' { return h.replace("'", "'\\''") }
+    if quote == '"' { return h.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "\\$$").replace("`", "\\`") }
+    // A leading tilde keeps its meaning.
+    if h.starts_with("~") { "~${if h.len() > 1 { quote_back(h[1..].clone()) } else { "" }}" } else { quote_back(h) }
+}
+
+/// Tab.
+priv fn complete(mut sh: Sh, mut e: Ed) needs { World } {
+    let line = e.buf.clone()
+    let s = comp_spot(line, e.cur, get_or(sh, "COMP_WORDBREAKS", BREAKS))
+    let from = s.w
+    let typed = line[from..e.cur].clone()
+    let files = false
+    let space = true
+    let sorted = true
+    let verbatim = false
+    let hits: Vec<str> = []
+    let own = false
+    if (sh.shopts.lookup_str("progcomp") ?? true) && !s.redir && !sh.comps.is_empty() {
+        // The function runs as part of the prompt: no job control, and `$?` as it was.
+        let keep = (sh.last, sh.o.monitor, sh.pipest.clone(), sh.line)
+        sh.o.monitor = false
+        let r = try comp_program(mut sh, line, e.cur, s)
+        sh.comping = false
+        sh.last = keep.0
+        sh.o.monitor = keep.1
+        sh.pipest = keep.2.clone()
+        sh.line = keep.3
+        // Whatever ran may have left the terminal in another mode.
+        if sh.modes is .Some(m) {
+            let t = Term { w: m.w }
+            Sys.cfmakeraw(mut t)
+            let _ = Sys.tcsetattr(0, 1, t)
+        }
+        if r is .Ok(.Some(p)) {
+            hits = p.0.clone()
+            files = p.1.contains("filenames")
+            space = !p.1.contains("nospace")
+            sorted = !p.1.contains("nosort")
+            verbatim = !files || p.1.contains("noquote")
+            own = !hits.is_empty() || !(p.1.contains("default") || p.1.contains("bashdefault"))
+            if hits.is_empty() && own {
+                puts(1, "\x07")
+                return
+            }
+        }
+    }
+    // What the typed text stands for once unquoted.
+    let word = if s.quote == '\'' || own && !files { typed.clone() } else { pat_plain(typed) }
+    if !own {
+        files = true
+        verbatim = false
+        space = true
+        sorted = true
+        let brace = s.quote != '\'' && word.starts_with("$${")
+        if s.quote != '\'' && word.starts_with("$$") && !word.contains("/") {
+            let n = word[(if brace { 2 } else { 1 })..].clone()
+            for v in sh.vars.keys_view() { if v.starts_with(n) { hits.push(if brace { "$${$v}" } else { "$$$v" }) } }
+            files = false
+            verbatim = true
+        } else if s.first && !word.contains("/") && s.quote == 0 {
+            for n in commands(sh) { if n.starts_with(word) { hits.push(n.clone()) } }
+            files = false
+        } else if word.starts_with("~") && !word.contains("/") {
+            for n in system_names("/etc/passwd", true) { if n.starts_with(word[1..].clone()) { hits.push("~$n/") } }
+            files = false
+            verbatim = true
+            space = false
+        } else if word.starts_with("$$") && s.quote != '\'' {
+            // `$HOME/a`: look where the variable points, but leave it on the line.
+            let cut = word.find("/") ?? 0
+            let name = word[1..cut].clone()
+            if name.starts_with("{") && name.ends_with("}") { name = name[1..(name.len() - 1)].clone() }
+            let base = get_or(sh, name, "")
+            for f in comp_files(sh, "$base${word[cut..]}", false) { hits.push("${word[..cut]}${quote_back(f[base.len()..].clone())}${if is_dir(f) { "/" } else { "" }}") }
+            files = false
+            verbatim = true
+            word = typed.clone()
+            space = !(hits.len() == 1 && hits[0].ends_with("/"))
+        } else {
+            for f in comp_files(sh, word, false) { if !s.first || is_dir(comp_real(sh, f)) || is_exec_file(comp_real(sh, f)) { hits.push(f.clone()) } }
+        }
+    }
+    if sorted { hits.sort() }
+    let seen: Set<str> = Set.new()
+    hits.retain { h => seen.insert(h.clone()) }
+    if hits.is_empty() {
+        puts(1, "\x07")
+        return
+    }
+    let common = hits[0].clone()
+    for h in hits { while !h.starts_with(common) { common = common[..common.prev_grapheme(common.len())].clone() } }
+    let one = hits.len() == 1
+    if !common.is_empty() && common != word && (one || common.len() > word.len() || !word.starts_with(common)) || one {
+        let dir = files && one && is_dir(comp_real(sh, common))
+        let t = if verbatim { common.clone() } else { comp_quote(common, s.quote) }
+        if dir && !t.ends_with("/") { t = "$t/" }
+        erase(mut e, from, e.cur)
+        insert(mut e, t)
+        if one && !dir {
+            // Close the quote, unless the closing one is already there.
+            if s.quote != 0 && !(e.cur < e.buf.len() && e.buf.byte(e.cur) == s.quote) { insert(mut e, std.text.from_scalar(s.quote.to_u32())) }
+            if space && s.quote == 0 || space && e.cur == e.buf.len() { insert(mut e, " ") }
+        }
+        return
+    }
+    e.tabs += 1
+    if e.tabs < 2 {
+        puts(1, "\x07")
+        return
+    }
+    comp_show(sh, mut e, hits, files)
+}
+
+priv fn comp_real(sh: Sh, f: str) -> str needs { World } { if f.starts_with("~/") { "${get_or(sh, "HOME", "")}${f[1..]}" } else { f.clone() } }
+
+/// Lists the candidates in columns, asking first when there are many.
+priv fn comp_show(sh: Sh, mut e: Ed, hits: Vec<str>, files: bool) needs { World } {
+    let names: Vec<str> = []
+    let wide: u64 = 0
+    for h in hits {
+        let n = h.clone()
+        if files {
+            let t = if h.ends_with("/") { h[..(h.len() - 1)].clone() } else { h.clone() }
+            if t.contains("/") { n = t[((t.rfind("/") ?? 0) + 1)..].clone() }
+            if is_dir(comp_real(sh, h)) { n = "$n/" }
+        }
+        wide = std.num.max(wide, n.clone().str_width() + 2)
+        names.push(move n)
+    }
+    puts(1, "\r\n")
+    e.row = 0
+    if names.len() > 100 {
+        puts(1, "Display all ${names.len()} possibilities? (y or n)")
+        while true {
+            let k = key()
+            if k == 'y' || k == 'Y' || k == ' ' || k == 9 { break }
+            if k == 'n' || k == 'N' || k == 3 || k == 27 || k == 127 || k == -1 {
+                puts(1, "\r\n")
+                return
+            }
+        }
+        puts(1, "\r\n")
+    }
+    let per = std.num.max(e.cols / wide, 1)
+    let rows = (names.len() + per - 1) / per
+    let o = ""
+    for r in 0..rows {
+        for c in 0..per {
+            let i = c * rows + r
+            if i >= names.len() { break }
+            o.push(names[i])
+            if i + rows < names.len() { o.push(" ".repeat(wide - names[i].clone().str_width())) }
+        }
+        o.push("\r\n")
+    }
+    puts(1, o)
+}
+
+test "completion words" {
+    let s = comp_spot("foo --x=y", 9, BREAKS)
+    assert s.words == ["foo", "--x", "=", "y"]
+    assert s.cword == 3 && s.w == 8
+    s = comp_spot("ls | x=1 foo \"a b", 17, BREAKS)
+    assert s.words == ["foo", "\"a b"]
+    assert s.at0 == 9 && s.w == 14 && s.quote == '"'
+    s = comp_spot("foo > ", 6, BREAKS)
+    assert s.redir && s.cword == 2
+    s = comp_spot("fo", 2, BREAKS)
+    assert s.first && s.w == 0
+    s = comp_spot("", 0, BREAKS)
+    assert s.first && s.words.len() == 1
+}

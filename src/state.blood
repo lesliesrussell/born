@@ -108,6 +108,12 @@ pub struct Sh {
     exe: str
     /// How many command substitutions deep, for `set -x`.
     nest: u64
+    // born-q7l
+    /// Completion specifications by command name; `-D`, `-E` and `-I` are the special ones.
+    comps: Map<str, Comp>
+    /// A completion function is running, with these options for `compopt` to change.
+    comping: bool
+    compopts: Vec<str>
     // born-n6u
     /// What the line editor remembers from one line to the next: vi state and the last text cut.
     vi: Vi

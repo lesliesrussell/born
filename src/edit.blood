@@ -484,66 +484,6 @@ priv fn search(sh: Sh, mut e: Ed) needs { Sys } {
     e.ps = move ps
 }
 
-priv fn complete(mut sh: Sh, mut e: Ed) needs { World } {
-    let a = e.cur
-    while a > 0 {
-        let c = e.buf.byte(a - 1)
-        if (is_meta(c) || c == '=' || c == ':' || c == '"' || c == '\'' || c == '`') && !(a > 1 && e.buf.byte(a - 2) == '\\') { break }
-        a -= 1
-    }
-    let w = e.buf[a..e.cur].clone()
-    let before = e.buf[..a].trim()
-    let first = before.is_empty() || before.ends_with("|") || before.ends_with(";") || before.ends_with("&") || before.ends_with("(")
-    let hits: Vec<str> = []
-    if w.starts_with("$$") {
-        for n in sh.vars.keys_view() { if n.starts_with(w[1..].clone()) { hits.push("$$$n") } }
-    } else if first && !w.contains("/") {
-        for n in commands(sh) { if n.starts_with(w) { hits.push(n.clone()) } }
-    } else {
-        let plain = pat_plain(w)
-        let home = plain.starts_with("~/")
-        if home { plain = "${get_or(sh, "HOME", "")}${plain[1..]}" }
-        for n in glob(sh, "${pat_quote(plain)}*") {
-            let shown = if home { "~${n[get_or(sh, "HOME", "").len()..]}" } else { n.clone() }
-            let q = if home { shown } else { quote_back(shown) }
-            hits.push(if is_dir(n) { "$q/" } else { q })
-        }
-    }
-    hits.sort()
-    if hits.is_empty() {
-        puts(1, "\x07")
-        return
-    }
-    let common = hits[0].clone()
-    for h in hits { while !h.starts_with(common) { common = common[..common.prev_grapheme(common.len())].clone() } }
-    if common.len() > w.len() || hits.len() == 1 {
-        if common.len() >= w.len() {
-            erase(mut e, a, e.cur)
-            insert(mut e, common)
-            if hits.len() == 1 && !common.ends_with("/") { insert(mut e, " ") }
-        }
-        return
-    }
-    e.tabs += 1
-    if e.tabs < 2 {
-        puts(1, "\x07")
-        return
-    }
-    let wide: u64 = 0
-    for h in hits { wide = std.num.max(wide, h.len() + 2) }
-    let per = std.num.max(e.cols / wide, 1)
-    let o = "\r\n"
-    for i in 0..std.num.min(hits.len(), 200) {
-        let h = hits[i].clone()
-        let name = if h.contains("/") && !h.ends_with("/") { h[((h.rfind("/") ?? 0) + 1)..].clone() } else { h.clone() }
-        o.push("$name${" ".repeat(wide - std.num.min(name.len(), wide))}")
-        if i % per == per - 1 { o.push("\r\n") }
-    }
-    o.push("\r\n")
-    puts(1, o)
-    e.row = 0
-}
-
 /// A history reference that matches nothing.
 struct Missing { what: str }
 

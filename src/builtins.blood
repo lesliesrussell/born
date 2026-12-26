@@ -44,7 +44,10 @@ priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
 
 priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     match name {
-        ":" | "true" | "bind" | "complete" | "compopt" => 0,
+        ":" | "true" | "bind" => 0,
+        // born-q7l
+        "complete" => b_complete(mut sh, av),
+        "compopt" => b_compopt(mut sh, av),
         "fc" => {
             warn(sh, "fc: not supported; see `history'")
             1
@@ -227,7 +230,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             for b in BUILTINS { puts(1, "  $b\n") }
             0
         },
-        "compgen" => b_compgen(mut sh, av),
+        "compgen" => b_compgen(mut sh, av)?,
         _ => {
             warn(sh, "$name: not a shell builtin")
             1
@@ -2358,50 +2361,6 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if wake { let _ = Sys.kill(pid, 19) ?? 0 }
     }
     st
-}
-
-priv fn b_compgen(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
-    let out: Vec<str> = []
-    let pre = ""
-    let i: u64 = 1
-    while i < av.len() {
-        match av[i] {
-            "-W" => {
-                i += 1
-                let ws2: Vec<str> = []
-                let p = new_acc(sh, true, P_TEXT)
-                add_split(mut p, av.get(i) ?? "")
-                if p.some { finish(mut p) }
-                for f in p.out { ws2.push(f.text.clone()) }
-                out.append_move(move ws2)
-            },
-            "-v" => out.append_move(sh.vars.keys()),
-            "-b" => { for b in BUILTINS { out.push(b.clone()) } },
-            "-k" => { for b in KEYWORDS { out.push(b.clone()) } },
-            "-a" => out.append_move(sh.aliases.keys()),
-            "-A" => {
-                i += 1
-                let k = av.get(i) ?? ""
-                if k == "function" { out.append_move(sh.funcs.keys()) } else if k == "variable" { out.append_move(sh.vars.keys()) } else if k == "builtin" { for b in BUILTINS { out.push(b.clone()) } }
-            },
-            "-f" | "-d" => {
-                let base = av.get(i + 1) ?? ""
-                for x in glob(sh, "${pat_quote(base)}*") { if av[i] == "-f" || is_dir(x) { out.push(x.clone()) } }
-            },
-            "-c" => { for x in commands(sh) { out.push(x.clone()) } },
-            "--" => {},
-            _ => { if !av[i].starts_with("-") { pre = av[i].clone() } },
-        }
-        i += 1
-    }
-    let any = false
-    for x in out {
-        if x.starts_with(pre) {
-            puts(1, "$x\n")
-            any = true
-        }
-    }
-    if any { 0 } else { 1 }
 }
 
 /// Every command name a shell user could type.
