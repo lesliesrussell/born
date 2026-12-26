@@ -57,7 +57,7 @@ GROUPS = {
         'one two' + E + '0wiZ ' + E + 'w.', 'one two' + E + 'IX' + E + 'x', 'one two' + E + '0w2sX', 'one-x two' + E + '0wdE',
         'hé日本' + E + 'hrz', 'one two' + E + '7|x', 'ab' + E + '3iZ' + E, 'a b' + E + 'ctZ', 'one' + E + '[Dx', 'one\x17two',
         'one two' + E + 'raux', 'x.' + E + '*', 'x.' + E + '=ip y' + E, 'hello' + E + '0wRab\x7f\x7f' + E, 'a b c d e' + E + '0wdw2.',
-        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\x03\0p next', 'abc' + E + '0wr\x03\0p next', 'abc' + E + 'RX\x03\0p next', 'zz' + E + '/o\x03\0p next', 'one two' + E + '0wCq' + E + 'x']]),
+        'abc' + E + 'xku', 'abc' + E + '0w9rx', 'abc' + E + '\x04', 'abc' + E + 'd\0\x03\0p next', 'abc' + E + '0wr\0\x03\0p next', 'abc' + E + 'RX\0\x03\0p next', 'zz' + E + '/o\0\x03\0p next', 'one two' + E + '0wCq' + E + 'x']]),
     # born-ule
     'fc': ('HISTCONTROL=\nF=$HOME/list\n', '\r', ['p one\rp two a\rp three\r' + k for k in [
         'fc -l >$F; p "$(<$F)"', 'fc -ln -2 -1 >$F; p "$(<$F)"', 'fc -lr 1 2 >$F; p "$(<$F)"', 'fc -l 2 1 >$F; p "$(<$F)"',
