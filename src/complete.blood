@@ -311,7 +311,7 @@ priv fn comp_piece(mut sh: Sh, mut p: Parser, mut out: Vec<str>) -> bool needs {
             ws(mut p)
             if eof(p) { return true }
             if is_meta(cur(p)) { return false }
-            expand_fields(mut sh, word(mut p)?, mut out)?
+            expand_split(mut sh, word(mut p)?, mut out)?
         }
         true
     } catch { Syn.More { .. } => false, Syn.Bad { .. } => false, _ => ? }
@@ -345,11 +345,7 @@ priv fn comp_words(mut sh: Sh, text: str) -> Vec<str> needs { World } fails { Ct
                 // Blanks inside a piece are text when `IFS` does not have them.
                 let bare: Vec<str> = []
                 let p = new_parser(move piece, sh.line)
-                // Expanded, but never into file names.
-                let glob0 = std.mem.replace(mut sh.o.noglob, true)
-                let r = try comp_piece(mut sh, mut p, mut bare)
-                sh.o.noglob = glob0
-                let ok = r?
+                let ok = comp_piece(mut sh, mut p, mut bare)?
                 // What does not parse stays as it is.
                 if !ok { bare = [text[st..i].clone()] }
                 if ifs.contains(" ") { out.append_move(move bare) } else { out.push(std.text.join(bare, " ")) }
@@ -435,6 +431,18 @@ struct Spot { at0: u64, w: u64, quote: u8, words: Vec<str>, cword: u64, first: b
 
 priv fn is_break(c: u8, breaks: str) -> bool { c < 128 && breaks.contains(std.text.from_scalar(c.to_u32())) }
 
+/// Does the quote at `i` belong to a `$'..'` or `$".."`?
+priv fn comp_dollar(s: str, i: u64) -> bool {
+    let j = i
+    while j > 0 && s.byte(j - 1) == '$' { j -= 1 }
+    let n = i - j
+    let b = j
+    while b > 0 && s.byte(b - 1) == '\\' { b -= 1 }
+    // A backslash takes the first `$`, and `$$` is a pair.
+    if n > 0 && (j - b) % 2 == 1 { n -= 1 }
+    n % 2 == 1
+}
+
 /// Splits the command around `cur` the way `COMP_WORDS` wants it.
 priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
     // Words as (start, end), separators such as `=` and `:` being words of their own.
@@ -471,10 +479,12 @@ priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
         }
         // A plain word: quotes hide break characters.
         let q: u8 = 0
+        // In `$'..'` a backslash escapes.
+        let esc = false
         let part = st
         while i < n {
             let x = s.byte(i)
-            if x == '\\' && q != '\'' {
+            if x == '\\' && (q != '\'' || esc) {
                 let j = std.num.min(if i + 1 < n { step(s, i + 1) } else { n }, n)
                 if i < cur && j >= cur { quote = q }
                 i = j
@@ -485,6 +495,7 @@ priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
                 if i < cur { part = st }
             } } else if x == '\'' || x == '"' {
                 q = x
+                esc = x == '\'' && comp_dollar(s, i)
                 if i < cur { part = i + 1 }
             } else if x == '$' && i + 1 < n && s.byte(i + 1) == '(' && i < cur {
                 // A command inside this word: start again there.
@@ -629,10 +640,65 @@ priv fn comp_plain(t: str, q0: u8) -> str {
             i = end
             continue
         }
+        if q == 0 && c == '$' && next < t.len() {
+            let d = t.byte(next)
+            if d == '\'' {
+                let end = next + 1
+                while end < t.len() && t.byte(end) != '\'' { end = if t.byte(end) == '\\' && end + 1 < t.len() { step(t, end + 1) } else { step(t, end) } }
+                let stop = false
+                out.push(unescape(t[(next + 1)..end].clone(), .Ansi, mut stop))
+                i = std.num.min(end + 1, t.len())
+                continue
+            }
+            if d == '$' {
+                out.push("$$$$")
+                i = next + 1
+                continue
+            }
+            if d == '"' {
+                i = next
+                continue
+            }
+        }
         if q != 0 && c == q { q = 0 } else if q == 0 && (c == '"' || c == '\'') { q = c } else { out.push(t[i..next]) }
         i = next
     }
     out
+}
+
+/// For typed text that begins with exactly `$name/`, `${name}/` or one of them in double quotes: what
+/// stays on the line, and the name. Anything else would not be safe to put back as it was typed.
+priv fn comp_var(t: str, quote: u8) -> Option<(str, str)> {
+    if quote == '\'' { return .None }
+    let open = quote == 0 && t.starts_with("\"")
+    let i: u64 = if open { 1 } else { 0 }
+    if i >= t.len() || t.byte(i) != '$' { return .None }
+    i += 1
+    let brace = i < t.len() && t.byte(i) == '{'
+    if brace { i += 1 }
+    let a = i
+    while i < t.len() && is_name(t.byte(i)) { i += 1 }
+    let name = t[a..i].clone()
+    if !valid_name(name) { return .None }
+    if brace {
+        if i >= t.len() || t.byte(i) != '}' { return .None }
+        i += 1
+    }
+    let lead = t[..i].clone()
+    if open {
+        lead.push("\"")
+        if i < t.len() && t.byte(i) == '"' { i += 1 }
+    }
+    if i >= t.len() || t.byte(i) != '/' { return .None }
+    .Some((move lead, move name))
+}
+
+/// For `$na` or `${na`: the part of the name there is.
+priv fn comp_name(t: str, quote: u8) -> Option<str> {
+    if quote == '\'' || !t.starts_with("$$") { return .None }
+    let n = if t.starts_with("$${") { t[2..].clone() } else { t[1..].clone() }
+    for i in 0..n.len() { if !is_name(n.byte(i)) { return .None } }
+    .Some(move n)
 }
 
 /// Control characters made visible, so that a file name can't talk to the terminal.
@@ -654,6 +720,14 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     let s = comp_spot(line, e.cur, get_or(sh, "COMP_WORDBREAKS", BREAKS))
     let from = s.w
     let typed = line[from..e.cur].clone()
+    let dollar = s.quote != 0 && comp_dollar(line, from - 1)
+    let ansi = dollar && s.quote == '\''
+    // What follows the cursor: the closing quote, or more text in the same quote, which must stay in it.
+    let slashes: u64 = 0
+    while slashes < typed.len() && typed.byte(typed.len() - 1 - slashes) == '\\' { slashes += 1 }
+    let more = s.quote != 0 && e.cur < line.len()
+    let closing = more && line.byte(e.cur) == s.quote && (slashes % 2 == 0 || s.quote == '\'' && !ansi)
+    let inner = more && !closing
     let files = false
     let space = true
     let sorted = true
@@ -715,7 +789,8 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
         }
     }
     // What the typed text stands for once unquoted.
-    let word = if own && !files { typed.clone() } else { comp_plain(typed, s.quote) }
+    let stop = false
+    let word = if own && !files { typed.clone() } else if ansi { unescape(typed, .Ansi, mut stop) } else { comp_plain(typed, s.quote) }
     // For `$HOME/a`: what stays on the line, and what it stands for.
     let lead = ""
     let base = ""
@@ -724,12 +799,8 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
         verbatim = false
         space = true
         sorted = true
-        // `"$HOME"/a` counts too.
-        let open = s.quote == 0 && typed.starts_with("\"$$")
-        let var = s.quote != '\'' && typed.starts_with("$$") || open && word.contains("/")
-        let brace = word.starts_with("$${")
-        if var && !word.contains("/") {
-            let n = word[(if brace { 2 } else { 1 })..].clone()
+        if comp_name(typed, s.quote) is .Some(n) {
+            let brace = typed.starts_with("$${")
             for v in sh.vars.keys_view() { if v.starts_with(n) { hits.push(if brace { "$${$v}" } else { "$$$v" }) } }
             files = false
             verbatim = true
@@ -741,13 +812,11 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
             files = false
             verbatim = true
             space = false
-        } else if var {
+        } else if comp_var(typed, s.quote) is .Some(v) {
             // `$HOME/a`: look where the variable points, but leave it on the line.
             let cut = word.find("/") ?? 0
-            let name = word[1..cut].clone()
-            if name.starts_with("{") && name.ends_with("}") { name = name[1..(name.len() - 1)].clone() }
-            base = get_or(sh, name, "")
-            lead = if open { "\"${word[..cut]}\"" } else { word[..cut].clone() }
+            base = get_or(sh, v.1, "")
+            lead = v.0.clone()
             word = word[cut..].clone()
             for f in comp_files(sh, "$base$word", false) { hits.push(f[base.len()..].clone()) }
         } else {
@@ -767,28 +836,39 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     }
     if how == '*' {
         let all = ["$lead${if verbatim { h.clone() } else { comp_quote(h, 0) }}" for h in hits]
+        if inner {
+            puts(1, "\x07")
+            return
+        }
         // They are quoted one by one, so a quote left open goes.
-        erase(mut e, if s.quote != 0 { from - 1 } else { from }, e.cur)
+        erase(mut e, if dollar { from - 2 } else if s.quote != 0 { from - 1 } else { from }, if closing { e.cur + 1 } else { e.cur })
         insert(mut e, "${std.text.join(all, " ")} ")
         return
     }
+    // Inside `$'..'` a name can't be added as it is, so the word is written anew, without that quote.
+    let anew = ansi && !verbatim
+    let quote = if anew { 0 } else { s.quote }
     let common = hits[0].clone()
     for h in hits { while !h.starts_with(common) { common = common[..common.prev_grapheme(common.len())].clone() } }
     let one = hits.len() == 1
     if !common.is_empty() && common != word && (one || common.len() > word.len() || !word.starts_with(common)) || one {
         let dir = files && one && is_dir(comp_real(sh, "$base$common"))
         if dir && common.ends_with("/") { common = common[..(common.len() - 1)].clone() }
-        erase(mut e, from, e.cur)
-        insert(mut e, "$lead${if verbatim { common.clone() } else { comp_quote(common, s.quote) }}")
-        let quoted = s.quote != 0
-        let closing = quoted && e.cur < e.buf.len() && e.buf.byte(e.cur) == s.quote
-        if quoted && !verbatim && comp_breaks(common, s.quote) {
+        let shut = anew || !verbatim && comp_breaks(common, quote)
+        if inner && shut {
+            puts(1, "\x07")
+            return
+        }
+        erase(mut e, if anew { from - 2 } else { from }, e.cur)
+        insert(mut e, "$lead${if verbatim { common.clone() } else { comp_quote(common, quote) }}")
+        let quoted = quote != 0
+        if shut {
             // The quote is closed already.
             if closing { erase(mut e, e.cur, e.cur + 1) }
-        } else if one && quoted {
-            if closing { if dir { e.cur += 1 } } else { insert(mut e, std.text.from_scalar(s.quote.to_u32())) }
+        } else if one && quoted && !inner {
+            if closing { if dir { e.cur += 1 } } else { insert(mut e, std.text.from_scalar(quote.to_u32())) }
         }
-        if dir { insert(mut e, "/") } else if one && space && (!quoted || e.cur == e.buf.len()) { insert(mut e, " ") }
+        if dir { insert(mut e, "/") } else if one && space && !inner && (!quoted || e.cur == e.buf.len()) { insert(mut e, " ") }
         return
     }
     e.tabs += 1
@@ -865,4 +945,12 @@ test "completion words" {
     assert s.quote == '"' && s.w == 3
     assert comp_plain("a\\ b\"c d\"", 0) == "a bc d"
     assert comp_plain("a\\$$\\b", '"') == "a$$\\b"
+    assert comp_plain("$$'a\\tb\\'c'/d", 0) == "a\tb'c/d"
+    assert comp_plain("$$\"a b\"", 0) == "a b"
+    s = comp_spot("r $$'a\\' b", 9, BREAKS)
+    assert s.quote == '\'' && s.w == 4
+    assert comp_dollar("$$'", 1) && !comp_dollar("\\$$'", 2) && !comp_dollar("$$$$'", 2) && !comp_dollar("a'", 1)
+    assert comp_var("$${HOME}/a", 0) == .Some(("$${HOME}", "HOME"))
+    assert comp_var("\"$$HOME\"/a", 0) == .Some(("\"$$HOME\"", "HOME"))
+    assert comp_var("$$HOME;x/a", '"').is_none() && comp_var("$$'x'/a", 0).is_none()
 }

@@ -38,7 +38,7 @@ WORDS = r'''f() { { printf '%q pt=%s cw=%s 1=%q 2=%q 3=%q' "$COMP_LINE" "$COMP_P
 complete -F f foo
 '''
 FILES = ['one file.txt', 'sub dir/in side', 'dir1/f1.txt', 'dir1/f2.log', 'x.txt', 'x.log', "q'uote", 'dol$lar',
-         'a(b)c', 'é1', '.hid', 'un=eq', 'co:lon', 'odd/wt\t`touch PWN`', 'odd/tick`touch PWN`', 'odd/d$\n$(touch PWN)z', 'odd/g!!z']
+         'a(b)c', 'é1', '.hid', 'un=eq', 'co:lon', 'odd/wt\t`touch PWN`', 'odd/tick`touch PWN`', 'odd/d$\n$(touch PWN)z', 'odd/g!!z', 'odd/y\n!!z', 'l\t$(touch PWN)/etxx', "k\n' $(touch PWN) #", 'odd/f!z']
 
 CHECK = '\t\r[ -e PWN ] && p PWNED'
 SLOW = r'''_a() { while :; do :; done; }; complete -F _a a; _b() { sleep 20; }; complete -F _b b
@@ -54,7 +54,11 @@ GROUPS = {
         ('p "$HOME/odd/w' + CHECK, '<HOME/odd/wt\t`touch PWN`>\nEND\n'), ('p "odd/w' + CHECK, '<odd/wt\t`touch PWN`>\nEND\n'),
         ('p "odd/t' + CHECK, '<odd/tick`touch PWN`>\nEND\n'), ('p $HOME/odd/t' + CHECK, '<HOME/odd/tick`touch PWN`>\nEND\n'),
         ('p "odd/d' + CHECK, '<odd/d$\n$(touch PWN)z>\nEND\n'), ('p "; touch PWN2; "\rp "odd/g' + CHECK, '<; touch PWN2; >\n<odd/g!!z>\nEND\n'),
-        "p 'odd/t" + CHECK, 'p odd/g' + CHECK]),
+        "p 'odd/t" + CHECK, 'p odd/g' + CHECK, 'p odd/y' + CHECK,
+        ('p l\tet' + CHECK, '<l\t$(touch PWN)/etxx>\nEND\n'), ("p $'l\\t" + CHECK, '<l\t$(touch PWN)/>\nEND\n'), ("p $'od" + CHECK, '<odd/>\nEND\n'),
+        *[(f'p {t}/us\t\x15[ -e PWN ] && p PWNED\rp ok', '<ok>\nEND\n') for t in ('$HOME";touch PWN;"', '$HOME\\;touch\\ PWN\\;', '"$HOME\\$(touch PWN)', '"${x\\`touch PWN\\`}', "$'q dir;touch PWN;'")],
+        ('p "odd/f; touch PWN; # "' + '\x02' * 15 + CHECK, '<odd/f; touch PWN; # >\nEND\n'),
+        ("set -o vi\rp $'k" + E + '*' + E + '\r[ -e PWN ] && p PWNED', "<k\n' $(touch PWN) #>\nEND\n"), ("set -o vi\rp $'odd/g" + E + '*' + E, '<odd/g!!z>\nEND\n')]),
     'stuck': (SLOW, '\r', ['a x\t\0\x03\0p alive', ('b x\t\0\x03\0p alive', '<alive>\nEND\n'), 'c x\t\0\x03\0p alive',
         "COMP_WORDBREAKS=' '\ra >\t\0\x03\0p alive", "COMP_WORDBREAKS=' '\ra x>y\t\0\x03\0p alive"]),
     'tab': (COMPLETE, '\t\r', [
