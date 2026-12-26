@@ -11,7 +11,8 @@ Package {
             "getpid", "getppid", "getuid", "geteuid", "getgid", "getegid", "getpgrp", "setpgid", "tcsetpgrp", "tcgetpgrp"
             "kill", "signal", "siginterrupt", "poll", "fcntl", "getcwd", "chdir", "access", "stat", "lstat", "isatty"
             "umask", "mkstemp", "unlink", "tcgetattr", "tcsetattr", "cfmakeraw", "ioctl", "regcomp", "regexec"
-            "regfree", "snprintf", "strtod", "getrlimit", "setrlimit", "getrusage", "mkfifo", "strcoll", "memset", "setlocale", "born_on_signal"
+            "regfree", "snprintf", "strtod", "getrlimit", "setrlimit", "getrusage", "mkfifo", "strcoll", "memset", "getgroups"
+            "setenv", "unsetenv", "tzset", "localtime_r", "strftime", "setlocale", "_NSGetExecutablePath", "getlogin_r", "born_on_signal"
         ]
     }
 }

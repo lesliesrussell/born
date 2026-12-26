@@ -21,6 +21,17 @@ pub struct PollFd { fd: i32, events: i16, revents: i16 }
 @repr(C) @derive(Copy)
 pub struct RLimit { cur: u64, max: u64 }
 
+@repr(C)
+pub struct Size32 { v: u32 }
+
+/// `time_t`, passed by address.
+@repr(C)
+pub struct Seconds { v: i64 }
+
+/// `struct tm`, filled and read only by libc.
+@repr(C)
+pub struct Tm { w: [i64; 8] }
+
 /// `struct rusage`: two `timeval`s, then fourteen `long`s.
 @repr(C)
 pub struct RUsage { w: [i64; 18] }
@@ -81,6 +92,15 @@ pub extern service Sys {
     fn snprintf(@ptr mut b: [u8], n: u64, @ptr f: [u8], ...x: f64) -> i32 = "snprintf";
     /// Hands back the address of its argument, which is how the shell sees its own stack pointer.
     fn address(mut at: FdPair, byte: i32, n: u64) -> u64 = "memset";
+    fn getgroups(n: i32, @ptr mut g: [u32]) -> i32 = "getgroups";
+    fn setenv(@ptr k: [u8], @ptr v: [u8], over: i32) -> i32 = "setenv";
+    fn unsetenv(@ptr k: [u8]) -> i32 = "unsetenv";
+    fn tzset() = "tzset";
+    fn localtime(t: Seconds, mut tm: Tm) -> u64 = "localtime_r";
+    fn strftime(@ptr mut b: [u8], n: u64, @ptr f: [u8], tm: Tm) -> u64 = "strftime";
+    fn strtod(@ptr s: [u8], end: u64) -> f64 = "strtod";
+    fn exe_path(@ptr mut b: [u8], mut n: Size32) -> i32 = "_NSGetExecutablePath";
+    fn login_name(@ptr mut b: [u8], n: u64) -> i32 = "getlogin_r";
     fn strcoll(@ptr a: [u8], @ptr b: [u8]) -> i32 = "strcoll";
     fn setlocale(cat: i32, @ptr name: [u8]) -> u64 = "setlocale";
     fn getrlimit(what: i32, mut r: RLimit) -> i32 = "getrlimit";
@@ -92,8 +112,8 @@ pub bundle World = { Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Liv
 
 /// 18 on Darwin; 20 there is SIGCHLD, which must never be ignored.
 pub const SIGTSTP: i32 = 18
-pub const SIG_W: i32 = 250
-pub const SIG_R: i32 = 251
+pub const SIG_W: i32 = 1020
+pub const SIG_R: i32 = 1021
 pub const O_CREAT: i32 = 0x200
 pub const O_TRUNC: i32 = 0x400
 pub const O_EXCL: i32 = 0x800

@@ -23,7 +23,11 @@ pub struct Parser {
     /// Set by an alias ending in a blank: how much text follows it. The next word may be an alias too.
     blank: Option<u64>
     keep: bool
+    /// How many words and commands are open around this point.
+    deep: u64
 }
+
+const MAX_DEEP: u64 = 3000
 
 // How `parts` ends.
 const M_WORD: u8 = 0
@@ -38,7 +42,7 @@ const M_EXT: u8 = 8
 const M_COLON: u8 = 9
 
 priv fn new_parser(move src: str, line: u64) -> Parser {
-    Parser { src: move src, pos: 0, line, hd_from: 0, hd_to: 0, ext: false, aliases: Map.new(), active: [], last: false, note: "", blank: .None, keep: false }
+    Parser { src: move src, pos: 0, line, hd_from: 0, hd_to: 0, ext: false, aliases: Map.new(), active: [], last: false, note: "", blank: .None, keep: false, deep: 0 }
 }
 
 @inline
@@ -288,6 +292,14 @@ priv fn lit_word(s: str) -> Word { Word { ps: [.Lit(s.clone())] } }
 // ---- commands ----
 
 priv fn command(mut p: Parser) -> Cmd fails { Syn } {
+    p.deep += 1
+    if p.deep > MAX_DEEP { fail .Bad("syntax error: nested too deeply") }
+    let c = command_in(mut p)?
+    p.deep -= 1
+    c
+}
+
+priv fn command_in(mut p: Parser) -> Cmd fails { Syn } {
     ws(mut p)
     alias(mut p)
     let line = p.line
@@ -578,7 +590,7 @@ priv fn assign_at(p: Parser) -> Option<u64> {
             if c == '\\' { e += 1 }
             if c == '\'' || c == '"' {
                 e += 1
-                while e < p.src.len() && at(p, e) != c { e += 1 }
+                while e < p.src.len() && at(p, e) != c { e += if c == '"' && at(p, e) == '\\' { 2 } else { 1 } }
             }
             e += 1
         }
@@ -643,7 +655,7 @@ priv fn elem_key(p: Parser) -> bool {
         }
         if c == '\'' || c == '"' {
             e += 1
-            while e < p.src.len() && at(p, e) != c { e += 1 }
+            while e < p.src.len() && at(p, e) != c { e += if c == '"' && at(p, e) == '\\' { 2 } else { 1 } }
         }
         e += 1
     }
@@ -770,6 +782,10 @@ priv fn redir(mut p: Parser, mut out: Vec<Redir>) -> bool fails { Syn } {
     } else if c == '{' {
         let e = i + 1
         while is_name(at(p, e)) { e += 1 }
+        if e > i + 1 && at(p, e) == '[' {
+            while !(at(p, e) == ']' || at(p, e) == '\n' || e >= p.src.len()) { e += 1 }
+            e += 1
+        }
         if e == i + 1 || at(p, e) != '}' || at(p, e + 1) != '<' && at(p, e + 1) != '>' { return false }
         var = cut(p, i + 1, e)
         i = e + 1
@@ -835,12 +851,15 @@ priv fn heredoc(mut p: Parser, fd: i32, move var: str, strip: bool, mut out: Vec
             let s = p.pos + 1
             p.pos = s
             while !eof(p) && cur(p) != c { p.pos += 1 }
+            if eof(p) { fail .More(if c == '"' { "\"" } else { "'" }) }
             delim.push(p.src[s..p.pos])
             p.pos += 1
         } else if c == '\\' {
             quoted = true
-            delim.push(p.src[(p.pos + 1)..(p.pos + 2)])
-            p.pos += 2
+            if p.pos + 1 >= p.src.len() { fail .More("") }
+            let e = step(p.src, p.pos + 1)
+            delim.push(p.src[(p.pos + 1)..e])
+            p.pos = e
         } else {
             let s = p.pos
             while !eof(p) && !is_meta(cur(p)) && cur(p) != '\'' && cur(p) != '"' && cur(p) != '\\' { p.pos += 1 }
@@ -879,6 +898,7 @@ priv fn heredoc(mut p: Parser, fd: i32, move var: str, strip: bool, mut out: Vec
         Word { ps: [.Quo(move body)] }
     } else {
         let q = new_parser(move body, first_line)
+        q.deep = p.deep
         q.ext = p.ext
         Word { ps: parts(mut q, M_HERE, true)? }
     }
@@ -886,6 +906,9 @@ priv fn heredoc(mut p: Parser, fd: i32, move var: str, strip: bool, mut out: Vec
 }
 
 // ---- [[ ]] ----
+
+/// At `<(` or `>(`?
+priv fn psub(p: Parser) -> bool { (cur(p) == '<' || cur(p) == '>') && at(p, p.pos + 1) == '(' }
 
 priv fn cond_err(p: Parser) -> Syn {
     if eof(p) { return .More("]]") }
@@ -930,13 +953,13 @@ priv fn cond_not(mut p: Parser) -> Cond fails { Syn } {
         expect_ch(mut p, ')', ")")?
         return e
     }
-    if eof(p) || is_meta(cur(p)) || kw(p, "]]") { fail cond_err(p) }
+    if eof(p) || is_meta(cur(p)) && !psub(p) || kw(p, "]]") { fail cond_err(p) }
     let c1 = at(p, p.pos + 1)
     if cur(p) == '-' && std.text.is_ascii_alpha(c1) && is_meta(at(p, p.pos + 2)) {
         let save = p.pos
         p.pos += 2
         ws(mut p)
-        if !eof(p) && !is_meta(cur(p)) && !kw(p, "]]") && !kw(p, "==") && !kw(p, "=") && !kw(p, "!=") {
+        if !eof(p) && (!is_meta(cur(p)) || psub(p)) && !kw(p, "]]") && !kw(p, "==") && !kw(p, "=") && !kw(p, "!=") {
             let w = word(mut p)?
             return .Un { op: c1, w: move w }
         }
@@ -964,7 +987,7 @@ priv fn cond_not(mut p: Parser) -> Cond fails { Syn } {
     let ext = p.ext
     p.ext = true
     let r = if op == "=~" { Word { ps: parts(mut p, M_REGEX, false)? } } else {
-        if eof(p) || is_meta(cur(p)) { fail cond_err(p) }
+        if eof(p) || is_meta(cur(p)) && !psub(p) { fail cond_err(p) }
         word(mut p)?
     }
     p.ext = ext
@@ -979,6 +1002,7 @@ priv fn word(mut p: Parser) -> Word fails { Syn } {
 
 priv fn arith_word(p: Parser, a: u64, b: u64) -> Word fails { Syn } {
     let q = new_parser(cut(p, a, b), p.line)
+    q.deep = p.deep
     Word { ps: parts(mut q, M_ARITH, true)? }
 }
 
@@ -1023,6 +1047,9 @@ priv fn parts(mut p: Parser, m: u8, dq: bool) -> Vec<Part> fails { Syn } {
     if cur(p) == '~' && !dq && (m == M_WORD || m == M_BRACE) { tilde(mut p, m, mut out) }
     let st = p.pos
     let depth: u64 = 0
+    let asks: u64 = 0
+    p.deep += 1
+    if p.deep > MAX_DEEP { fail .Bad("syntax error: nested too deeply") }
     while true {
         if eof(p) {
             if m == M_WORD || m == M_HERE || m == M_ARITH || m == M_REGEX { break }
@@ -1061,7 +1088,11 @@ priv fn parts(mut p: Parser, m: u8, dq: bool) -> Vec<Part> fails { Syn } {
             if c == '}' { break }
             if c == '(' { depth += 1 }
             if c == ')' && depth > 0 { depth -= 1 }
-            if c == ':' && depth == 0 { break }
+            if c == '?' { asks += 1 }
+            if c == ':' && depth == 0 {
+                if asks == 0 { break }
+                asks -= 1
+            }
         }
         match c {
             '\\' => {
@@ -1162,6 +1193,7 @@ priv fn parts(mut p: Parser, m: u8, dq: bool) -> Vec<Part> fails { Syn } {
             _ => { p.pos += 1 },
         }
     }
+    p.deep -= 1
     flush(p, st, mut out)
     out
 }
@@ -1189,6 +1221,7 @@ priv fn backtick(mut p: Parser, dq: bool) -> Part fails { Syn } {
     }
     p.pos += 1
     let q = new_parser(move txt, line)
+    q.deep = p.deep
     q.ext = p.ext
     q.aliases = p.aliases.clone()
     let b = clist(mut q, true)?
@@ -1338,7 +1371,7 @@ priv fn brace_param(mut p: Parser, dq: bool) -> Param fails { Syn } {
             q.op = o
             q.arg = parts(mut p, M_BRACE, dq)?
         },
-        '#' | '%' | '^' | ',' => {
+        '#' | '%' | '^' | ',' | '~' => {
             q.op = o
             if o2 == o {
                 q.dbl = true
@@ -1393,7 +1426,7 @@ priv fn bad_subst(mut p: Parser, start: u64) -> Param fails { Syn } {
 // ---- backslash escapes ----
 
 @derive(Copy, Eq)
-pub enum Esc { Ansi, Echo, Printf }
+pub enum Esc { Ansi, Echo, Printf, Arg }
 
 /// Decodes `$'..'`, `echo -e`, `printf` and `%b` escapes. `stop` is set by `\c`.
 priv fn unescape(s: str, how: Esc, mut stop: bool) -> str {
@@ -1427,6 +1460,7 @@ priv fn unescape_into(s: str, how: Esc, mut stop: bool, mut o: std.bytes.Bytes) 
             '\\' => o.push_byte('\\'),
             '\'' | '"' | '?' if how == .Ansi => o.push_byte(n),
             '"' if how == .Printf => o.push_byte(n),
+            'c' if how == .Printf => o.push_str("\\c"),
             'c' => {
                 if how == .Ansi && i < s.len() {
                     o.push_byte(s.byte(i) & 31)
@@ -1474,7 +1508,7 @@ priv fn unescape_into(s: str, how: Esc, mut stop: bool, mut o: std.bytes.Bytes) 
             },
             '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' if how != .Echo || n == '0' => {
                 let v: u32 = (n - '0').to_u32()
-                let k: u64 = if how == .Echo { 0 } else { 1 }
+                let k: u64 = if how == .Echo || how == .Arg && n == '0' { 0 } else { 1 }
                 while k < 3 && i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '7' {
                     v = v * 8 + (s.byte(i) - '0').to_u32()
                     i += 1
@@ -1604,6 +1638,7 @@ priv fn brace_seq(t: str) -> Vec<str> {
     let step: i64 = 1
     if b.len() == 3 {
         let .Some(n) = whole(b[2]) else { return out }
+        if n == std.i64.MIN { return [] }
         step = if n == 0 { 1 } else { n.abs() }
     }
     if whole(b[0]) is .Some(x) && whole(b[1]) is .Some(y) {
@@ -1612,7 +1647,7 @@ priv fn brace_seq(t: str) -> Vec<str> {
         let i = x
         while if x <= y { i <= y } else { i >= y } {
             let neg = i < 0
-            let d = std.text.show(i.abs())
+            let d = std.text.show(if neg { (0u64).wrapping_sub(i.to_u64()) } else { i.to_u64() })
             let s = if neg { "-" } else { "" }
             let used = d.len() + s.len()
             while used < width {
@@ -1621,6 +1656,8 @@ priv fn brace_seq(t: str) -> Vec<str> {
             }
             s.push(d)
             out.push(move s)
+            let left = if x <= y { y.wrapping_sub(i).to_u64() } else { i.wrapping_sub(y).to_u64() }
+            if left < step.to_u64() { break }
             i = if x <= y { i + step } else { i - step }
         }
     } else if b[0].len() == 1 && b[1].len() == 1 && std.text.is_ascii_alpha(b[0].byte(0)) && std.text.is_ascii_alpha(b[1].byte(0)) {

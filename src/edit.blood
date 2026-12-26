@@ -18,7 +18,7 @@ priv fn prompt_text(mut sh: Sh, s: str, keep: bool) -> str needs { World } fails
         i = step(s, i + 1)
         let now = std.time.wall_ns() / 1000000000
         let lit = match c {
-            'u' => get_or(sh, "USER", if Sys.geteuid() == 0 { "root" } else { "user" }),
+            'u' => get_or(sh, "USER", login_name()),
             'h' => {
                 let h = std.sys.Env.hostname() ?? "localhost"
                 h[..(h.find(".") ?? h.len())].clone()
@@ -40,11 +40,11 @@ priv fn prompt_text(mut sh: Sh, s: str, keep: bool) -> str needs { World } fails
             'j' => "${sh.jobs.len()}",
             'l' => "tty",
             '!' | '#' => "${sh.hist.len() + 1}",
-            't' => strftime("%H:%M:%S", now),
-            'T' => strftime("%I:%M:%S", now),
-            '@' => strftime("%I:%M %p", now),
-            'A' => strftime("%H:%M", now),
-            'd' => strftime("%a %b %d", now),
+            't' => strftime(sh, "%H:%M:%S", now),
+            'T' => strftime(sh, "%I:%M:%S", now),
+            '@' => strftime(sh, "%I:%M %p", now),
+            'A' => strftime(sh, "%H:%M", now),
+            'd' => strftime(sh, "%a %b %d", now),
             '[' => if keep { "\x01" } else { "" },
             ']' => if keep { "\x02" } else { "" },
             '\\' => "\\",
@@ -52,7 +52,7 @@ priv fn prompt_text(mut sh: Sh, s: str, keep: bool) -> str needs { World } fails
                 let e = s.find_from("}", i) ?? s.len()
                 let f = if e > i { s[(i + 1)..e].clone() } else { "" }
                 i = std.num.min(e + 1, s.len())
-                strftime(if f.is_empty() { "%X" } else { f }, now)
+                strftime(sh, if f.is_empty() { "%X" } else { f }, now)
             },
             '0' | '1' | '2' | '3' => {
                 let stop = false
@@ -75,11 +75,18 @@ priv fn prompt_text(mut sh: Sh, s: str, keep: bool) -> str needs { World } fails
     r
 }
 
+priv fn login_name() -> str needs { Sys } {
+    if Sys.geteuid() == 0 { return "root" }
+    let b = Vec.zeroed_u8(256)
+    if Sys.login_name(mut b, 256) != 0 { return "user" }
+    std.text.from_utf8_lossy(b.view_of()[0..std.bytes.find_byte(b.view_of(), 0, 256, 0)])
+}
+
 priv fn prompt(mut sh: Sh, s: str) -> str needs { World } fails { Ctl } { prompt_text(mut sh, s, false)? }
 
 // ---- the editor ----
 
-struct Ed { buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str }
+struct Ed { fresh: bool, back: i32, buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str }
 
 enum Got1 { Line { s: str }, Eof, Cancel }
 
@@ -108,12 +115,23 @@ priv fn draw(mut e: Ed) needs { Sys } {
     let ws2 = WinSize { rows: 0, cols: 0, xp: 0, yp: 0 }
     let _ = Sys.winsize(0, 0x40087468, mut ws2)
     e.cols = if ws2.cols == 0 { 80 } else { ws2.cols.to_u64() }
-    let o = "\r"
+    let split = if e.ps.contains("\n") { (e.ps.rfind("\n") ?? 0) + 1 } else { 0 }
+    let last = e.ps[split..].clone()
+    let o = ""
+    if e.fresh {
+        // A full row of blanks lands on the next row only if something is already on this one,
+        // so output without a final newline is kept.
+        o.push(" ".repeat(e.cols))
+        o.push("\r\x1b[J")
+        let upper = e.ps[..split].clone()
+        o.push(upper.replace("\x01", "").replace("\x02", "").replace("\n", "\r\n"))
+        e.fresh = false
+    }
+    o.push("\r")
     if e.row > 0 { o.push("\x1b[${e.row}A") }
     o.push("\x1b[J")
-    o.push(e.ps.replace("\x01", "").replace("\x02", "").replace("\n", "\r\n"))
+    o.push(last.replace("\x01", "").replace("\x02", ""))
     o.push(e.buf.replace("\n", "\r\n"))
-    let last = e.ps[(if e.ps.contains("\n") { (e.ps.rfind("\n") ?? 0) + 1 } else { 0 })..].clone()
     let head = shown_width(last)
     let at_end = spot(e, head, e.buf.len())
     let here = spot(e, head, e.cur)
@@ -200,14 +218,15 @@ priv fn browse(sh: Sh, mut e: Ed, up: bool) {
 priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     let saved = Term { w: [0; 9] }
     if Sys.tcgetattr(0, mut saved) != 0 { return .Eof }
+    sh.modes = .Some(Term { w: saved.w })
     let t = Term { w: saved.w }
     Sys.cfmakeraw(mut t)
     let _ = Sys.tcsetattr(0, 1, t)
-    let e = Ed { buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: "", tabs: 0, hi: sh.hist.len(), draft: "" }
+    let e = Ed { fresh: true, back: 0, buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: "", tabs: 0, hi: sh.hist.len(), draft: "" }
     draw(mut e)
     let out: Got1 = .Eof
     while true {
-        let k = key()
+        let k = if e.back != 0 { std.mem.replace(mut e.back, 0) } else { key() }
         if k == -2 { continue }
         if k == -1 { break }
         if k != 9 { e.tabs = 0 }
@@ -255,6 +274,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             12 => {
                 puts(1, "\x1b[H\x1b[2J")
                 e.row = 0
+                e.fresh = true
             },
             16 => browse(sh, mut e, true),
             14 => browse(sh, mut e, false),
@@ -311,7 +331,9 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
                 insert(mut e, std.text.from_utf8_lossy(b))
             },
         }
-        draw(mut e)
+        // During a paste, draw once at the end rather than after every character.
+        let p = PollFd { fd: 0, events: 1, revents: 0 }
+        if e.back != 0 || Sys.poll(mut p, 1, 0) <= 0 { draw(mut e) }
     }
     let _ = Sys.tcsetattr(0, 1, saved)
     out
@@ -351,6 +373,9 @@ priv fn search(sh: Sh, mut e: Ed) needs { Sys } {
             }
         } else {
             if k == 7 || k == 3 { e.buf = "" }
+            // An arrow or editing key ends the search and then does its own work.
+            if k == 27 || k > 0 && k < 27 && k != 7 && k != 3 && k != 10 && k != 13 { e.back = k }
+            if k == 10 || k == 13 { e.back = 13 }
             break
         }
         e.cur = e.buf.len()
@@ -419,51 +444,93 @@ priv fn complete(mut sh: Sh, mut e: Ed) needs { World } {
     e.row = 0
 }
 
-/// `!!`, `!$`, `!n`, `!-n` and `!text`.
-priv fn bang(sh: Sh, s: str) -> Option<str> {
-    if !s.contains("!") || sh.hist.is_empty() { return .None }
+/// A history reference that matches nothing.
+struct Missing { what: str }
+
+/// The words of a history entry picked by what follows an event: `:2`, `:$`, `:^`, `:*`, or `$`, `^`, `*` alone.
+priv fn pick(s: str, mut i: u64, line: str) -> str {
+    let at0 = i
+    if i < s.len() && s.byte(i) == ':' { i += 1 }
+    let c = if i < s.len() { s.byte(i) } else { 0 }
+    let ws2 = line.split_whitespace()
+    let n = ws2.len()
+    if c == '$' || c == '^' || c == '*' {
+        i += 1
+        if c == '*' { return std.text.join(ws2.slice(std.num.min(1, n), n), " ") }
+        return ws2.get(if c == '^' { 1 } else { n - 1 }) ?? ""
+    }
+    if i > at0 && is_digit(c) {
+        let k: u64 = 0
+        while i < s.len() && is_digit(s.byte(i)) {
+            k = std.num.min(k * 10 + (s.byte(i) - '0').to_u64(), 100000)
+            i += 1
+        }
+        return ws2.get(k) ?? ""
+    }
+    i = at0
+    line.clone()
+}
+
+/// History expansion: `!!`, `!$`, `!n`, `!-n`, `!text`, `!?text?`, word picks after them, and `^old^new^`.
+priv fn bang(sh: Sh, s: str) -> Option<str> fails { Missing } {
+    let n = sh.hist.len()
+    if s.starts_with("^") {
+        let f = s.split("^")
+        if f.len() < 3 { return .None }
+        if n == 0 || f[1].is_empty() { fail Missing { what: s.clone() } }
+        let h = sh.hist[n - 1].clone()
+        let .Some(a) = index_of(h, f[1], 0) else { fail Missing { what: ":s$s" } }
+        return .Some("${h[..a]}${f[2]}${h[(a + f[1].len())..]}")
+    }
+    if !s.contains("!") { return .None }
     let o = ""
     let i: u64 = 0
-    let n = sh.hist.len()
     let q = false
     let hit = false
     while i < s.len() {
         let c = s.byte(i)
         let d = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
         if c == '\'' { q = !q }
-        if c == '\\' && d != 0 {
+        if c == '\\' && d != 0 && !q {
             let e = step(s, i + 1)
             o.push(s[i..e])
             i = e
             continue
         }
-        if c != '!' || q || d == 0 || d == ' ' || d == '=' || d == '(' || d == '"' || i > 0 && (s.byte(i - 1) == '$' || s.byte(i - 1) == '{' || s.byte(i - 1) == '[') {
+        if c != '!' || q || d == 0 || d == ' ' || d == '=' || d == '(' || d == '"' || d == '\n' || i > 0 && (s.byte(i - 1) == '$' || s.byte(i - 1) == '{' || s.byte(i - 1) == '[') {
             let e = step(s, i)
             o.push(s[i..e])
             i = e
             continue
         }
+        let from = i
+        let k: Option<u64> = .None
         if d == '!' {
-            o.push(sh.hist[n - 1])
             i += 2
-        } else if d == '$' {
-            let ws2 = sh.hist[n - 1].split_whitespace()
-            o.push(ws2.get(ws2.len() - 1) ?? "")
-            i += 2
+            if n > 0 { k = .Some(n - 1) }
+        } else if d == '$' || d == '^' || d == '*' || d == ':' {
+            i += 1
+            if n > 0 { k = .Some(n - 1) }
+        } else if d == '?' {
+            let e = i + 2
+            while e < s.len() && s.byte(e) != '?' { e += 1 }
+            let w = s[(i + 2)..e].clone()
+            for j in 0..n { if sh.hist[j].contains(w) { k = .Some(j) } }
+            i = std.num.min(e + 1, s.len())
         } else {
             let e = i + 1
-            while e < s.len() && !is_meta(s.byte(e)) { e += 1 }
+            while e < s.len() && !is_meta(s.byte(e)) && s.byte(e) != ':' && s.byte(e) != '"' { e += 1 }
             let w = s[(i + 1)..e].clone()
-            let k: Option<u64> = .None
             if whole(w) is .Some(x) {
                 let j = if x < 0 { n.to_i64() + x } else { x - 1 }
                 if j >= 0 && j.to_u64() < n { k = .Some(j.to_u64()) }
             } else {
                 for j in 0..n { if sh.hist[j].starts_with(w) { k = .Some(j) } }
             }
-            if k is .Some(j) { o.push(sh.hist[j]) } else { o.push(s[i..e]) }
             i = e
         }
+        let .Some(j) = k else { fail Missing { what: s[from..i].clone() } }
+        o.push(pick(s, mut i, sh.hist[j]))
         hit = true
     }
     if hit { .Some(move o) } else { .None }
@@ -473,7 +540,7 @@ priv fn bang(sh: Sh, s: str) -> Option<str> {
 priv fn tell_jobs(mut sh: Sh) needs { World } {
     reap(mut sh)
     for i in 0..sh.jobs.len() { if job_done(sh.jobs[i]) && !sh.jobs[i].told { puts(2, job_line(sh, i, false)) } }
-    sh.jobs.retain { j => !job_done(j) }
+    retire(mut sh)
 }
 
 /// Read, run, repeat. Gives the exit status.
@@ -493,18 +560,24 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
             entry = ""
             seen = 0
             tell_jobs(mut sh)
-            if get(sh, "PROMPT_COMMAND") is .Some(pc) { let _ = guard(mut sh, pc) }
+            // An interrupt that belonged to the last command must not cancel the next one.
+            fetch_signals(mut sh)
+            sh.pending.retain { s => s != 2 || sh.traps.contains_str("INT") }
+            let last = sh.last
+            if get(sh, "PROMPT_COMMAND").is_some() { for pc in values(sh, "PROMPT_COMMAND") { let _ = guard(mut sh, pc) } }
+            sh.last = last
         }
         let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, if text.is_empty() { "\\s-\\v\\$$ " } else { "> " })
         let shown = try { prompt_text(mut sh, ps, true)? } catch { Ctl.Exit(_) => "$$ ", Ctl.Return(_) => "$$ ", Ctl.Discard(_) => "$$ ", Ctl.Break(_) => "$$ ", Ctl.Continue(_) => "$$ " }
         match edit_line(mut sh, shown) {
             .Eof => {
                 if text.is_empty() {
-                    if sh.o.ignoreeof {
+                    if sh.o.ignoreeof || get(sh, "IGNOREEOF").is_some() {
                         puts(2, "Use \"exit\" to leave the shell.\n")
                         continue
                     }
                     puts(2, "exit\n")
+                    if held_back(mut sh) { continue }
                     return leave(mut sh, sh.last)
                 }
                 warn(sh, "syntax error: unexpected end of file")
@@ -518,7 +591,13 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
             },
             .Line(l0) => {
                 let l = l0.clone()
-                if bang(sh, l) is .Some(x) {
+                let r = try bang(sh, l)
+                if r is .Err(Missing { what }) {
+                    puts(2, "${sh.arg0}: $what: event not found\n")
+                    text = ""
+                    continue
+                }
+                if r is .Ok(.Some(x)) {
                     l = x.clone()
                     puts(2, "$l\n")
                 }
@@ -537,7 +616,13 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         }
         entry.push(text[seen..])
         let whole_text = std.mem.take(mut text)
-        if !whole_text.starts_with(" ") && (sh.hist.is_empty() || sh.hist[sh.hist.len() - 1] != entry) {
+        if sh.nag > 0 { sh.nag -= 1 }
+        let how = get_or(sh, "HISTCONTROL", "ignoreboth")
+        let skip = whole_text.starts_with(" ") && (how.contains("ignorespace") || how.contains("ignoreboth"))
+        if !sh.hist.is_empty() && sh.hist[sh.hist.len() - 1] == entry && (how.contains("ignoredups") || how.contains("ignoreboth")) { skip = true }
+        if !skip && sh.o.history {
+            if how.contains("erasedups") { sh.hist.retain { h => h != entry } }
+            if whole(get_or(sh, "HISTSIZE", "")) is .Some(max) { while max > 0 && sh.hist.len() >= max.to_u64() { let _ = sh.hist.try_remove(0) } }
             let one_line = entry.clone()
             let h = Sys.open(cs(file), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1
             if h >= 0 {

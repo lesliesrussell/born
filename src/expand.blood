@@ -129,6 +129,7 @@ priv fn expand_fields(mut sh: Sh, w: Word, mut out: Vec<str>) needs { World } fa
     for f in a.out {
         if f.glob && !sh.o.noglob && is_glob(f.pat, sh.so.extglob) {
             let hits = glob(sh, f.pat)
+            if get(sh, "GLOBIGNORE") is .Some(no) { if !no.is_empty() { hits.retain { h => !ignored(no, h) } } }
             if hits.is_empty() {
                 if sh.so.failglob {
                     warn(sh, "no match: ${f.text}")
@@ -142,6 +143,11 @@ priv fn expand_fields(mut sh: Sh, w: Word, mut out: Vec<str>) needs { World } fa
             out.push(f.text.clone())
         }
     }
+}
+
+priv fn ignored(pats: str, name: str) -> bool {
+    for p in pats.split(":") { if matches(p, name, false) { return true } }
+    false
 }
 
 priv fn expand_as(mut sh: Sh, ps: Vec<Part>, mode: u8, q: bool) -> str needs { World } fails { Ctl } {
@@ -171,7 +177,8 @@ priv fn ex_parts(mut sh: Sh, ps: Vec<Part>, mut a: Acc, q: bool, sl: bool) needs
             .Quo(s) => add_quoted(mut a, s),
             .Dq(inner) => {
                 // `"$@"` with no arguments is no field at all.
-                let only_at = inner.len() == 1 && inner[0] is .Param(p) && (p.name == "@" || p.idx is .At || p.op == 'N' && p.dbl) && p.op != 'L'
+                let only_at = !inner.is_empty()
+                for x in inner { if !(x is .Param(p) && (p.name == "@" || p.idx is .At || p.op == 'N' && p.dbl) && p.op != 'L') { only_at = false } }
                 if !only_at { add_quoted(mut a, "") }
                 ex_parts(mut sh, inner, mut a, true, false)?
             },
@@ -292,7 +299,7 @@ priv fn fetch_param(mut sh: Sh, p: Param) -> Got needs { World } fails { Ctl } {
     let g = fetch(mut sh, p.name, p.idx)?
     let t = if g.vals.is_empty() { "" } else { g.vals[0].clone() }
     if t.is_empty() {
-        if p.op == 0 || !g.set && !(p.op == '-' || p.op == '+' || p.op == '=' || p.op == '?') {
+        if p.op == 0 || !g.set {
             warn(sh, "${p.name}: invalid indirect expansion")
             fail .Discard(1)
         }
@@ -324,12 +331,15 @@ priv fn emit(mut a: Acc, g: Got, vals: Vec<str>, q: bool) {
         add_value(mut a, std.text.join(vals, sep), q)
         return
     }
+    // With a visible separator, empty elements survive unquoted: `a,,b`.
+    let hard = !q && !a.ifs.is_empty() && !(a.ifs.byte(0) == ' ' || a.ifs.byte(0) == '\t' || a.ifs.byte(0) == '\n')
     for i in 0..vals.len() {
         if i > 0 && a.some {
             finish(mut a)
             a.ws = false
         }
         add_value(mut a, vals[i], q)
+        if hard && vals[i].is_empty() && i + 1 < vals.len() { a.some = true }
     }
 }
 
@@ -357,6 +367,11 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         emit(mut a, Got { multi: true, star: p.idx is .Star, set: true, vals: [], name: "", key: .None }, keys(sh, p.name), q)
         return
     }
+    if p.op == 'L' && !p.ind && (p.name == "@" || p.name == "*" || p.idx is .At | .Star) {
+        let n = if p.name == "@" || p.name == "*" { sh.args.len() } else { count(sh, p.name) }
+        add_value(mut a, "$n", q)
+        return
+    }
     let g = fetch_param(mut sh, p)?
     match p.op {
         'L' => {
@@ -376,13 +391,14 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
                 return
             }
             if p.op == '-' {
+                if q { add_quoted(mut a, "") }
                 ex_parts(mut sh, p.arg, mut a, q, true)?
                 return
             }
             let v = expand_as(mut sh, p.arg, P_TEXT, q)?
             if p.op == '?' {
                 warn(sh, "${p.name}: ${if v.is_empty() { if p.colon { "parameter null or not set" } else { "parameter not set" } } else { v.clone() }}")
-                fail .Exit(fatal(sh))
+                fail fatal_ctl(sh)
             }
             if !valid_name(g.name) {
                 warn(sh, "$$${g.name}: cannot assign in this way")
@@ -409,24 +425,39 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
     }
     if !g.set { return }
     let pat = expand_as(mut sh, p.arg, P_PAT, false)?
-    let tmpl = if p.op == '/' { expand_as(mut sh, p.arg2, P_TMPL, false)? } else { "" }
+    if !sh.so.extglob { pat = no_groups(pat) }
+    let tmpl = if p.op != '/' { "" } else if sh.shopts.lookup_str("patsub_replacement") ?? true { expand_as(mut sh, p.arg2, P_TMPL, false)? } else {
+        expand_as(mut sh, p.arg2, P_TEXT, false)?.replace("\\", "\\\\").replace("&", "\\&")
+    }
     let out: Vec<str> = []
     for v in g.vals {
         out.push(match p.op {
             '#' => strip_front(v, pat, p.dbl, false),
             '%' => strip_back(v, pat, p.dbl),
-            '^' | ',' => recase(v, pat, p.op == '^', p.dbl),
+            '^' | ',' | '~' => recase(v, pat, p.op, p.dbl),
             _ => replace_pat(v, pat, tmpl, p.dbl, p.anchor, sh.so.nocasematch),
         })
     }
     emit(mut a, g, out, q)
 }
 
+/// `${#name[@]}`, without copying the array.
+priv fn count(sh: Sh, name: str) -> u64 needs { World } {
+    if sh.vars.get_view_str(deref(sh, name)) is .Some(v) {
+        match v.val {
+            .Arr(x) => { return x.vs.len() },
+            .Map(m) => { return m.len() },
+            _ => {},
+        }
+    }
+    values(sh, name).len()
+}
+
 priv fn param_text(p: Param) -> str { if p.idx is .Sub(ps) { "${p.name}[${raw_words([Word { ps: ps.clone() }])}]" } else { p.name.clone() } }
 
 priv fn unbound(sh: Sh, name: str) needs { Sys } fails { Ctl } {
     warn(sh, "${if is_digit(name.byte(0)) { "$$$name" } else { name.clone() }}: unbound variable")
-    fail .Exit(fatal(sh))
+    fail fatal_ctl(sh)
 }
 
 priv fn pat_is_plain(p: str) -> bool {
@@ -448,13 +479,14 @@ priv fn strip_front(s: str, p: str, long: bool, fold: bool) -> str {
         let t = pat_plain(p)
         return if s.starts_with(t) { s[t.len()..].clone() } else { s.clone() }
     }
-    let k = if long { s.len() } else { 0 }
-    while true {
-        if s.is_char_boundary(k) && match_at(p, 0, s, 0, k, fold) { return s[k..].clone() }
-        if long { if k == 0 { break } } else if k >= s.len() { break }
-        k = if long { k - 1 } else { k + 1 }
+    if !long {
+        // A short match is usually near the front.
+        for k in 0..std.num.min(s.len() + 1, 64) { if s.is_char_boundary(k) && match_at(p, 0, s, 0, k, fold) { return s[k..].clone() } }
+        if s.len() < 64 { return s.clone() }
     }
-    s.clone()
+    let ends = reach(p, 0, p.len(), s, [0], fold)
+    if ends.is_empty() { return s.clone() }
+    s[ends[if long { ends.len() - 1 } else { 0 }]..].clone()
 }
 
 priv fn strip_back(s: str, p: str, long: bool) -> str {
@@ -472,13 +504,13 @@ priv fn strip_back(s: str, p: str, long: bool) -> str {
     s.clone()
 }
 
-priv fn recase(s: str, pat: str, up: bool, all: bool) -> str {
+priv fn recase(s: str, pat: str, op: u8, all: bool) -> str {
     let out = ""
     let i: u64 = 0
     while i < s.len() {
         let e = step(s, i)
         let c = s[i..e].clone()
-        if (all || i == 0) && (pat.is_empty() || matches(pat, c, false)) { out.push(if up { c.upper() } else { c.lower() }) } else { out.push(c) }
+        if (all || i == 0) && (pat.is_empty() || matches(pat, c, false)) { out.push(if op == '^' || op == '~' && c.upper() != c { c.upper() } else { c.lower() }) } else { out.push(c) }
         i = e
     }
     out
@@ -534,14 +566,12 @@ priv fn replace_pat(s: str, pat: str, tmpl: str, all: bool, anchor: u8, fold: bo
                 e = .Some(i + needle.len())
             }
         } else {
-            let k = s.len()
-            while true {
-                if s.is_char_boundary(k) && match_at(pat, 0, s, i, k, fold) {
-                    e = .Some(k)
-                    break
-                }
-                if k == i || anchor == '%' { break }
-                k -= 1
+            if anchor == '%' {
+                if match_at(pat, 0, s, i, s.len(), fold) { e = .Some(s.len()) }
+            } else {
+                e = longest(pat, s, i, fold)
+                // A leading `*` that failed here fails everywhere.
+                if e.is_none() && pat.byte(0) == '*' && !pat.starts_with("*(") { break }
             }
         }
         if e is .Some(k) && (k > i || i == 0 && s.is_empty()) {
@@ -586,7 +616,7 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         let from = if off < 0 { off + n } else { off }
         if !at0 && !is_assoc(sh, g.name) && sh.vars.get_view_str(deref(sh, g.name)) is .Some(var) && var.val is .Arr(arr) {
             // Sparse arrays count from the subscript, not the position.
-            let lo = if off < 0 { off + arr_next(arr) } else { off }
+            let lo = if off < 0 { off.wrapping_add(arr_next(arr)) } else { off }
             from = arr_find(arr, lo).0.to_i64()
             if lo < 0 { return }
         }
@@ -675,7 +705,7 @@ priv fn transform(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
             'E' => unescape(v, .Ansi, mut stop),
             'P' => prompt(mut sh, v)?,
             'U' => v.upper(),
-            'u' => recase(v, "", true, false),
+            'u' => recase(v, "", '^', false),
             'L' => v.lower(),
             _ => {
                 warn(sh, "$${${p.name}@${std.text.from_scalar(p.anchor.to_u32())}}: bad substitution")
@@ -801,12 +831,13 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
             let _ = Sys.close(p.w)
         }
         if !sh.so.inherit_errexit { sh.o.errexit = false }
+        sh.nest += 1
         run_child(mut sh, body)
     }
     let _ = Sys.close(p.w)
     let b = slurp(p.r)
     let _ = Sys.close(p.r)
-    sh.subst = exit_of(wait_raw(pid, 0))
+    sh.subst = exit_of(wait_sh(mut sh, pid, 0)?)
     sh.last = sh.subst
     text_of(b)
 }
@@ -845,7 +876,7 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
     let _ = Sys.close(theirs)
     let hi = Sys.fcntl(mine, 0, 60) ?? mine
     if hi != mine { let _ = Sys.close(mine) }
-    sh.procs.push(hi)
+    sh.procs.push(Proc { fd: hi, pid })
     sh.bgpid = pid
     "/dev/fd/$hi"
 }

@@ -6,6 +6,10 @@ namespace born
 @derive(Copy)
 struct FdSave { fd: i32, old: i32 }
 
+/// Our end of a process substitution (`pid` 0: another process waits for it).
+@derive(Copy)
+struct Proc { fd: i32, pid: i32 }
+
 // ---- children ----
 
 priv fn exit_of(raw: i32) -> i32 {
@@ -26,10 +30,49 @@ priv fn wait_raw(pid: i32, opts: i32) -> i32 needs { Sys } {
     0
 }
 
+/// Waits for a foreground child. A signal due to kill the shell does not wait for the child to end.
+priv fn wait_sh(mut sh: Sh, pid: i32, opts: i32) -> i32 needs { World } fails { Ctl } {
+    let st = WaitStatus { v: 0 }
+    while true {
+        let r = try { Sys.waitpid(pid, mut st, opts)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { -1 } }
+        if r == -4 {
+            fetch_signals(mut sh)
+            if !sh.o.interactive { for s in sh.pending.clone() { if s != 2 && !sh.traps.contains_str(sig_name(s)) { die(mut sh, s) } } }
+            continue
+        }
+        if r < 0 { return 127 << 8 }
+        return st.v
+    }
+    0
+}
+
+/// Collects process substitutions that have finished, so none linger as zombies.
+priv fn sweep(mut sh: Sh) needs { Sys } {
+    if sh.orphans.is_empty() { return }
+    let left: Vec<i32> = []
+    for p in std.mem.take(mut sh.orphans) {
+        let raw = wait_raw(p, 1)
+        if raw < 0 { left.push(p) } else { sh.gone.insert(p, exit_of(raw)) }
+    }
+    sh.orphans = move left
+}
+
+/// Moves finished jobs out of the list, keeping their statuses for `wait`.
+priv fn retire(mut sh: Sh) {
+    for i in 0..sh.jobs.len() {
+        if !job_done(sh.jobs[i]) { continue }
+        let v = exit_of(sh.jobs[i].sts[sh.jobs[i].sts.len() - 1])
+        for p in sh.jobs[i].pids.clone() { sh.gone.insert(p, v) }
+    }
+    sh.jobs.retain { j => !job_done(j) }
+}
+
 priv fn child_init(mut sh: Sh) needs { World } {
     sh.subshell += 1
     sh.borrowed = true
-    sh.hist.clear()
+    sh.orphans.clear()
+    for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
+    if !sh.traps.is_empty() { sh.was = sh.traps.clone() }
     if sh.o.interactive { for s in [2i32, 3, 15, SIGTSTP, 21, 22] { let _ = Sys.signal_raw(s, 0) } }
     sh.o.interactive = false
     sh.o.monitor = false
@@ -42,6 +85,8 @@ priv fn child_init(mut sh: Sh) needs { World } {
             if n > 0 { let _ = Sys.signal_raw(n, 0) }
         }
     }
+    for n in sh.deadly { if !keep.contains_str(sig_name(n)) { let _ = Sys.signal_raw(n, 0) } }
+    sh.deadly.clear()
     sh.traps = move keep
     sh.sigs = false
     sh.pending.clear()
@@ -51,6 +96,7 @@ priv fn child_init(mut sh: Sh) needs { World } {
 /// The rest of a forked child's life: run `c`, then exit with its status.
 priv fn run_child(mut sh: Sh, c: Cmd) needs { World } {
     child_init(mut sh)
+    sh.loops = 0
     let code = try { child_body(mut sh, c)? } catch {
         Ctl.Exit(n) => n,
         Ctl.Return(n) => n,
@@ -112,19 +158,54 @@ priv fn sig_num(s: str) -> i32 {
     -1
 }
 
-/// Runs the traps of signals that arrived since the last look.
-priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
+/// The signals caught on behalf of an EXIT trap.
+priv const DEADLY: [i32; 11] = [1, 2, 13, 14, 15, 24, 25, 26, 27, 30, 31]
+
+/// Runs the EXIT trap, then lets signal `s` do what it would have done.
+priv fn die(mut sh: Sh, s: i32) needs { World } {
+    sh.pending.clear()
+    let _ = leave(mut sh, 128 + s)
+    let _ = Sys.signal_raw(s, 0)
+    let _ = Sys.kill(Sys.getpid(), s) ?? 0
+    Sys.exit_now(128 + s)
+}
+
+/// Is `n` to stay ignored because it was when the shell started?
+priv fn deaf_to(mut sh: Sh, n: i32) -> bool needs { Sys } {
+    if sh.o.interactive { return false }
+    if !sh.touched.contains(n) {
+        sh.touched.push(n)
+        if Sys.signal_raw(n, 1) == 1 { sh.deaf.push(n) } else { let _ = Sys.signal_raw(n, 0) }
+    }
+    sh.deaf.contains(n)
+}
+
+priv fn fetch_signals(mut sh: Sh) needs { Sys } {
     if !sh.sigs { return }
     let b = Vec.zeroed_u8(32)
     let n = Sys.read(SIG_R, mut b) ?? 0
     for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { sh.pending.push(b[i].to_i32()) }
+}
+
+/// Runs the traps of signals that arrived since the last look.
+priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
+    if !sh.sigs { return }
+    fetch_signals(mut sh)
     while sh.pending.try_remove(0) is .Some(s) {
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
             run_trap(mut sh, t)?
-        } else if s == 2 && sh.o.interactive {
+        } else if !sh.o.interactive {
+            die(mut sh, s)
+        } else if s == 2 {
             fail .Discard(130)
         }
     }
+}
+
+/// One pass of a loop: signals must be noticed even when nothing in it runs a command.
+priv fn pass(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
+    if sh.sigs { poll_signals(mut sh)? }
+    exec(mut sh, c)?
 }
 
 priv fn run_trap(mut sh: Sh, text: str) needs { World } fails { Ctl } {
@@ -142,7 +223,6 @@ priv fn run_trap(mut sh: Sh, text: str) needs { World } fails { Ctl } {
 priv fn hook(mut sh: Sh, name: str) needs { World } fails { Ctl } {
     if sh.in_trap || sh.traps.is_empty() { return }
     if sh.traps.lookup_str(name) is .Some(t) {
-        if in_func(sh) && !(if name == "ERR" { sh.o.errtrace } else { sh.o.functrace }) && name != "RETURN" { return }
         sh.in_trap = true
         let r = try run_trap(mut sh, t)
         sh.in_trap = false
@@ -196,9 +276,16 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
     let st: i32 = match c {
         .Nop => 0,
         .Simple(s) => {
+            let armed = sh.traps.contains_str("ERR")
             let v = exec_simple(mut sh, s)?
             sh.pipest.clear()
             sh.pipest.push(v)
+            if !armed && v != 0 && sh.traps.contains_str("ERR") {
+                // The command itself set the trap; that is not yet a failure to report.
+                sh.last = v
+                if sh.o.errexit && !sh.noerr { fail .Exit(v) }
+                return v
+            }
             checked(mut sh, v)?
         },
         .List(items) => {
@@ -242,7 +329,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                 let r = try tested(mut sh, cond.view())
                 if r is .Ok(t) {
                     if (t == 0) == until { break }
-                    r = try exec(mut sh, body.view())
+                    r = try pass(mut sh, body.view())
                 }
                 if !loop_step(mut sh, r, mut v)? { break }
             }
@@ -267,7 +354,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                     break
                 }
                 if has_flag(sh, name, F_REF) { put_raw_ref(mut sh, name, x) } else { set(mut sh, name, x.clone())? }
-                let r = try exec(mut sh, body.view())
+                let r = try pass(mut sh, body.view())
                 if !loop_step(mut sh, r, mut v)? { break }
             }
             sh.loops -= 1
@@ -286,7 +373,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                     }
                     if t == 0 { break }
                 }
-                let r = try exec(mut sh, body.view())
+                let r = try pass(mut sh, body.view())
                 if !loop_step(mut sh, r, mut v)? { break }
                 if expand_arith_as(mut sh, "((", step)? is .None {
                     v = 1
@@ -311,7 +398,9 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                 let hit = fall
                 if !hit {
                     for p in a.pats {
-                        if matches(expand_pat(mut sh, p)?, s, sh.so.nocasematch) {
+                        let pat = expand_pat(mut sh, p)?
+                        if !sh.so.extglob { pat = no_groups(pat) }
+                        if matches(pat, s, sh.so.nocasematch) {
                             hit = true
                             break
                         }
@@ -339,7 +428,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         },
         .Func { name, body, src } => {
             sh.gens += 1
-            sh.funcs.insert(name.clone(), Func { master: body.get(), free: [], gen: sh.gens, src: src.clone(), exported: false, file: sh.src.clone() })
+            sh.funcs.insert(name.clone(), Func { master: body.get(), free: [], gen: sh.gens, src: src.clone(), exported: sh.o.allexport, file: sh.src.clone() })
             0
         },
         .Test { e, line } => {
@@ -364,14 +453,16 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         },
         .Coproc { name, body } => start_coproc(mut sh, name, body.view())?,
         .With { c: inner, redirs } => {
-            let saves: Vec<FdSave> = []
+            let base = sh.parks.len()
             let mark = sh.procs.len()
-            if !redirect(mut sh, redirs, mut saves)? {
-                undo(saves)
+            if !redirect(mut sh, redirs)? {
                 checked(mut sh, 1)?
             } else {
+                let fed = sh.fed
+                for i in base..sh.parks.len() { if sh.parks[i].fd == 0 { sh.fed = true } }
                 let r = try exec(mut sh, inner.view())
-                undo(saves)
+                sh.fed = fed
+                undo(mut sh, base)
                 drop_procs(mut sh, mark)
                 r?
             }
@@ -424,7 +515,13 @@ priv fn expand_arith_as(mut sh: Sh, who: str, w: Word) -> Option<i64> needs { Wo
 priv fn put_raw_ref(mut sh: Sh, name: str, x: str) { put_val(mut sh, name, .Str(x.clone())) }
 
 priv fn drop_procs(mut sh: Sh, mark: u64) needs { Sys } {
-    while sh.procs.len() > mark { if sh.procs.try_pop() is .Some(fd) { let _ = Sys.close(fd) } }
+    while sh.procs.len() > mark {
+        if sh.procs.try_pop() is .Some(p) {
+            let _ = Sys.close(p.fd)
+            if p.pid > 0 { sh.orphans.push(p.pid) }
+        }
+    }
+    sweep(mut sh)
 }
 
 // ---- simple commands ----
@@ -511,7 +608,9 @@ priv fn trace(mut sh: Sh, s: str) needs { World } fails { Ctl } {
     sh.o.xtrace = false
     let r = try prompt(mut sh, ps4)
     sh.o.xtrace = on
-    puts(2, "${r?}$s\n")
+    let lead = r?
+    if !lead.is_empty() { lead = "${lead[..step(lead, 0)].clone().repeat(sh.nest)}$lead" }
+    puts(2, "$lead$s\n")
 }
 
 priv fn raw_words(ws: Vec<Word>) -> str {
@@ -551,9 +650,9 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
         }
     }
     if argv.is_empty() {
-        let saves: Vec<FdSave> = []
-        let ok = redirect(mut sh, s.redirs, mut saves)?
-        undo(saves)
+        let base = sh.parks.len()
+        let ok = redirect(mut sh, s.redirs)?
+        undo(mut sh, base)
         for a in s.asg { do_assign(mut sh, a)? }
         drop_procs(mut sh, mark)
         return if ok { sh.subst } else { 1 }
@@ -567,10 +666,13 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
     let is_fn = sh.funcs.contains_str(name)
     let st: i32 = 0
     if is_fn || sh.builtins.contains(name) && !sh.disabled.contains(name) {
-        if name == "exec" && !is_fn { return do_exec(mut sh, s, move argv)? }
-        let saves: Vec<FdSave> = []
-        if !redirect(mut sh, s.redirs, mut saves)? {
-            undo(saves)
+        if name == "exec" && !is_fn {
+            let r = try do_exec(mut sh, s, move argv)
+            drop_procs(mut sh, mark)
+            return r?
+        }
+        let base = sh.parks.len()
+        if !redirect(mut sh, s.redirs)? {
             drop_procs(mut sh, mark)
             return 1
         }
@@ -583,7 +685,7 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
             if r is .Err(e) {
                 if e is .Discard(_) { continue }
                 sh.o.xtrace = traced
-                undo(saves)
+                undo(mut sh, base)
                 restore(mut sh, move old)
                 let _ = r?
                 return 1
@@ -592,7 +694,7 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
         }
         sh.o.xtrace = traced
         let r = if is_fn { try call_func(mut sh, name, argv) } else { try builtin(mut sh, name, argv) }
-        undo(saves)
+        undo(mut sh, base)
         drop_procs(mut sh, mark)
         if !old.is_empty() { restore(mut sh, move old) }
         st = r?
@@ -645,12 +747,18 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     let from = sh.src.clone()
     if sh.funcs.get_view_str(name) is .Some(f) { if f.file != sh.src { sh.src = f.file.clone() } }
     sh.frames.push(Frame { name: name.clone(), saved: [], line, src: from.clone(), opts: .None, is_fn: true })
-    // Without functrace a RETURN trap belongs to the scope that set it.
-    let outer: Option<str> = if sh.o.functrace || sh.traps.is_empty() { .None } else { sh.traps.shift_remove("RETURN") }
+    // Without functrace (errtrace for ERR) these traps belong to the scope that set them.
+    let outer: Vec<(str, str)> = []
+    if !sh.traps.is_empty() {
+        for k in ["RETURN", "DEBUG", "ERR"] {
+            if if k == "ERR" { sh.o.errtrace } else { sh.o.functrace } { continue }
+            if sh.traps.shift_remove(k) is .Some(t) { outer.push((k.clone(), move t)) }
+        }
+    }
     let r = try exec(mut sh, own)
     if r is .Err(e) { if e is .Return(n) { sh.last = n } }
     let hr = if sh.traps.is_empty() { Result<(), Ctl>.Ok(()) } else { try hook(mut sh, "RETURN") }
-    if outer is .Some(t) { if !sh.traps.contains_str("RETURN") { sh.traps.insert("RETURN", t.clone()) } }
+    for t in outer { if !sh.traps.contains_str(t.0) { sh.traps.insert(t.0.clone(), t.1.clone()) } }
     sh.src = move from
     sh.line = line
     if sh.frames.try_pop() is .Some(f) {
@@ -691,7 +799,7 @@ priv fn find_in(mut sh: Sh, name: str, path: str, cache: bool) -> Option<str> ne
 }
 
 priv fn environment(sh: Sh) -> Vec<str> {
-    let out: Vec<str> = []
+    let out: Vec<str> = sh.odd.clone()
     sh.vars.for_each { k, v => if v.flags & F_EXPORT != 0 { if v.val is .Str(s) { out.push("$k=$s") } } }
     sh.funcs.for_each { k, f => if f.exported { out.push("BASH_FUNC_$k%%=() ${f.src}") } }
     out
@@ -734,9 +842,8 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
 
 /// In the child: assignments, redirections, then the new program. Never returns.
 priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) needs { World } {
-    let saves: Vec<FdSave> = []
     let ok = try {
-        let good = redirect(mut sh, s.redirs, mut saves)?
+        let good = redirect(mut sh, s.redirs)?
         sh.o.xtrace = false
         if good {
             for a in s.asg {
@@ -760,18 +867,11 @@ priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) nee
 priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
     if sh.stack.max > 0 { let _ = Sys.setrlimit(3, sh.stack) }
     let e = exec_file(path, argv, environment(sh))
-    if e == 8 {
-        let fd = Sys.open(cs(path), 0, 0) ?? -1
-        if fd >= 0 {
-            let b = slurp(fd)
-            let _ = Sys.close(fd)
-            sh.arg0 = path.clone()
-            sh.src = path.clone()
-            sh.args = argv.slice(1, argv.len())
-            sh.funcs.clear()
-            sh.frames.clear()
-            return run_top(mut sh, std.text.from_utf8_lossy(b))
-        }
+    if e == 8 && !sh.exe.is_empty() {
+        // No `#!`: a fresh shell reads it, knowing nothing of this one but its environment.
+        let av: Vec<str> = ["born", path.clone()]
+        for x in argv.slice(1, argv.len()) { av.push(x.clone()) }
+        e = exec_file(sh.exe, av, environment(sh))
     }
     if e == 2 && !path.contains("/") {
         warn(sh, "$path: command not found")
@@ -781,19 +881,24 @@ priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
         warn(sh, "$path: Is a directory")
         return 126
     }
+    if e == 2 && file_info(path, true).is_some() {
+        let fd = Sys.open(cs(path), O_CLOEXEC, 0) ?? -1
+        let l = ""
+        if fd >= 0 { let _ = read_line(fd, mut l) }
+        warn(sh, "$path: ${if l.starts_with("#!") { l[2..].clone() } else { l }}: bad interpreter: No such file or directory")
+        return 126
+    }
     warn(sh, "$path: ${errno_text(e)}")
     if e == 2 { 127 } else { 126 }
 }
 
 priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World } fails { Ctl } {
-    let saves: Vec<FdSave> = []
-    if !redirect(mut sh, s.redirs, mut saves)? {
-        undo(saves)
-        if sh.o.interactive || argv.len() < 2 { return 1 }
+    let stay = sh.o.interactive || sh.subshell == 0 && (sh.shopts.lookup_str("execfail") ?? false)
+    let base = sh.parks.len()
+    if !redirect(mut sh, s.redirs)? {
+        if stay || argv.len() < 2 { return 1 }
         fail .Exit(1)
     }
-    for v in saves { if v.old >= 0 { let _ = Sys.close(v.old) } }
-    for a in s.asg { do_assign(mut sh, a)? }
     let i: u64 = 1
     let zero: Option<str> = .None
     let clean = false
@@ -811,41 +916,103 @@ priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World
             zero = .Some("-${argv.get(i + 1) ?? ""}")
         } else {
             warn(sh, "exec: ${argv[i]}: invalid option")
+            undo(mut sh, base)
             return 2
         }
         i += 1
     }
-    if i >= argv.len() { return 0 }
+    if i >= argv.len() {
+        keep_redirs(mut sh, base)
+        for a in s.asg {
+            let old: Vec<Saved> = [Saved { name: a.name.clone(), old: sh.vars.lookup_str(a.name) }]
+            let r = try do_assign(mut sh, a)
+            restore(mut sh, move old)
+            r?
+        }
+        return 0
+    }
+    for a in s.asg {
+        do_assign(mut sh, a)?
+        set_flags(mut sh, a.name, F_EXPORT, 0)
+    }
     let av = argv.slice(i, argv.len())
     let .Some(p) = find_cmd(mut sh, av[0]) else {
         warn(sh, "exec: ${av[0]}: not found")
+        undo(mut sh, base)
+        if stay { return 127 }
+        let _ = sh.traps.remove("EXIT")
         fail .Exit(127)
     }
     if zero is .Some(z) { av[0] = z.clone() }
     if clean { sh.vars.for_each_mut { _, v => v.flags = v.flags & ~F_EXPORT } }
     if sh.o.interactive { for k in [2i32, 3, 15, SIGTSTP, 21, 22] { let _ = Sys.signal_raw(k, 0) } }
-    fail .Exit(launch(mut sh, p, av))
+    let st = launch(mut sh, p, av)
+    undo(mut sh, base)
+    if stay {
+        if sh.o.interactive { hold_signals(mut sh) }
+        let lim = sh.stack
+        lim.cur = lim.max
+        let _ = Sys.setrlimit(3, lim)
+        return st
+    }
+    let _ = sh.traps.remove("EXIT")
+    fail .Exit(st)
 }
 
 // ---- redirections ----
 
-priv fn undo(saves: Vec<FdSave>) needs { Sys } {
-    let i = saves.len()
-    while i > 0 {
-        i -= 1
-        let s = saves[i]
+/// Puts back every descriptor parked since `mark`.
+priv fn undo(mut sh: Sh, mark: u64) needs { Sys } {
+    while sh.parks.len() > mark {
+        let .Some(s) = sh.parks.try_pop() else { break }
         if s.old >= 0 {
+            claim(mut sh, s.fd)
             let _ = Sys.dup2(s.old, s.fd) ?? 0
             let _ = Sys.close(s.old)
-        } else if s.old == -1 {
+        } else {
             let _ = Sys.close(s.fd)
         }
     }
 }
 
-priv fn park(fd: i32, mut saves: Vec<FdSave>) needs { Sys } {
-    for s in saves { if s.fd == fd { return } }
-    saves.push(FdSave { fd, old: Sys.fcntl(fd, 67, 200) ?? -1 })
+/// Makes the redirections since `mark` permanent.
+priv fn keep_redirs(mut sh: Sh, mark: u64) needs { Sys } {
+    while sh.parks.len() > mark { if sh.parks.try_pop() is .Some(s) { if s.old >= 0 { let _ = Sys.close(s.old) } } }
+}
+
+/// The script is about to use `fd` itself: move anything of ours that sits there. True if something did.
+priv fn claim(mut sh: Sh, fd: i32) -> bool needs { Sys } {
+    if fd < 10 { return false }
+    if sh.tty == fd {
+        sh.tty = Sys.fcntl(fd, 67, 10) ?? -1
+        return true
+    }
+    for i in 0..sh.parks.len() {
+        if sh.parks[i].old == fd {
+            sh.parks[i].old = Sys.fcntl(fd, 67, 10) ?? -1
+            return true
+        }
+    }
+    false
+}
+
+/// Saves `fd` before it is replaced. False when there is no room to save it.
+priv fn park(mut sh: Sh, fd: i32, mark: u64) -> bool needs { Sys } {
+    for i in mark..sh.parks.len() { if sh.parks[i].fd == fd { return true } }
+    let old: i32 = -1
+    if !claim(mut sh, fd) {
+        let e: i32 = 0
+        old = try { Sys.fcntl(fd, 67, 10)? } catch { std.os.Errno { code } => {
+            e = code
+            -1
+        } }
+        if old < 0 && e != 9 {
+            warn(sh, "$fd: cannot duplicate file descriptor: ${errno_text(e)}")
+            return false
+        }
+    }
+    sh.parks.push(FdSave { fd, old })
+    true
 }
 
 /// Puts `from` on `to`, consuming `from`.
@@ -855,8 +1022,35 @@ priv fn place(from: i32, to: i32) needs { Sys } {
     let _ = Sys.close(from)
 }
 
-/// Applies redirections left to right. False (after a message) when one fails.
-priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool needs { World } fails { Ctl } {
+/// Applies redirections left to right. False (after a message) when one fails. Whatever goes wrong,
+/// nothing stays redirected.
+priv fn redirect(mut sh: Sh, rs: Vec<Redir>) -> bool needs { World } fails { Ctl } {
+    if rs.is_empty() { return true }
+    let mark = sh.parks.len()
+    let r = try redirect_all(mut sh, rs, mark)
+    if r is .Ok(true) { return true }
+    undo(mut sh, mark)
+    r?
+}
+
+/// Sets the variable of `{var}>file`, which may be an array element.
+priv fn set_fd(mut sh: Sh, name: str, fd: i32) needs { World } fails { Ctl } {
+    if name.ends_with("]") && index_of(name, "[", 0) is .Some(i) {
+        set_elem(mut sh, name[..i].clone(), name[(i + 1)..(name.len() - 1)].clone(), "$fd", false)?
+    } else {
+        set(mut sh, name, "$fd")?
+    }
+}
+
+priv fn get_fd(mut sh: Sh, name: str) -> i32 needs { World } fails { Ctl } {
+    if name.ends_with("]") && index_of(name, "[", 0) is .Some(i) {
+        let k = arith(mut sh, name[(i + 1)..(name.len() - 1)].clone())?
+        return (whole(elem(sh, name[..i].clone(), "$k") ?? "") ?? -1).to_i32()
+    }
+    (whole(get_or(sh, name, "")) ?? -1).to_i32()
+}
+
+priv fn redirect_all(mut sh: Sh, rs: Vec<Redir>, mark: u64) -> bool needs { World } fails { Ctl } {
     for r in rs {
         let input = r.op == .In || r.op == .InOut || r.op == .DupIn || r.op == .Here || r.op == .HereStr
         let fd: i32 = if r.fd >= 0 { r.fd } else if input { 0 } else { 1 }
@@ -868,8 +1062,8 @@ priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool nee
                 warn(sh, "cannot create temp file for here-document")
                 return false
             }
-            if !r.var.is_empty() { set(mut sh, r.var, "${fd_high(h)}")? } else {
-                park(fd, mut saves)
+            if !r.var.is_empty() { set_fd(mut sh, r.var, fd_high(h))? } else {
+                if !park(mut sh, fd, mark) { return false }
                 place(h, fd)
             }
             continue
@@ -883,12 +1077,12 @@ priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool nee
         let t = move fs[0].clone()
         if r.op == .DupIn || r.op == .DupOut {
             if !r.var.is_empty() && t == "-" {
-                let n = (whole(get_or(sh, r.var, "")) ?? -1).to_i32()
+                let n = get_fd(mut sh, r.var)?
                 if n >= 0 { let _ = Sys.close(n) }
                 continue
             }
             if t == "-" {
-                park(fd, mut saves)
+                if !park(mut sh, fd, mark) { return false }
                 let _ = Sys.close(fd)
                 continue
             }
@@ -900,11 +1094,11 @@ priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool nee
                     return false
                 }
                 if !r.var.is_empty() {
-                    set(mut sh, r.var, "${Sys.fcntl(from, 0, 10) ?? -1}")?
+                    set_fd(mut sh, r.var, Sys.fcntl(from, 0, 10) ?? -1)?
                     continue
                 }
                 if from != fd {
-                    park(fd, mut saves)
+                    if !park(mut sh, fd, mark) { return false }
                     let _ = Sys.dup2(from, fd) ?? 0
                     if mv { let _ = Sys.close(from) }
                 }
@@ -926,10 +1120,17 @@ priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool nee
             return false
         }
         let e: i32 = 0
-        let n = try { Sys.open(cs(t), flags, 438)? } catch { std.os.Errno { code } => {
-            e = code
-            -1
-        } }
+        let n: i32 = -1
+        while true {
+            e = 0
+            n = try { Sys.open(cs(t), flags, 438)? } catch { std.os.Errno { code } => {
+                e = code
+                -1
+            } }
+            // Opening a FIFO waits, and a signal may arrive meanwhile.
+            if e != 4 { break }
+            poll_signals(mut sh)?
+        }
         if n < 0 {
             warn(sh, "$t: ${errno_text(e)}")
             return false
@@ -937,14 +1138,17 @@ priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool nee
         if !r.var.is_empty() {
             let hi = Sys.fcntl(n, 0, 10) ?? -1
             let _ = Sys.close(n)
-            set(mut sh, r.var, "$hi")?
+            set_fd(mut sh, r.var, hi)?
             continue
         }
         // `open` may land on the very descriptor being replaced when that one was closed.
-        if n != fd { park(fd, mut saves) } else { saves.push(FdSave { fd, old: -1 }) }
+        if n != fd { if !park(mut sh, fd, mark) {
+            let _ = Sys.close(n)
+            return false
+        } } else { sh.parks.push(FdSave { fd, old: -1 }) }
         place(n, fd)
         if r.op == .Both || r.op == .BothApp || r.op == .DupOut {
-            park(2, mut saves)
+            if !park(mut sh, 2, mark) { return false }
             let _ = Sys.dup2(fd, 2) ?? 0
         }
     }
@@ -962,6 +1166,10 @@ priv fn here_fd(body: str) -> i32 needs { World } {
     }
     let t = cs("${std.sys.Env.var("TMPDIR") ?? "/tmp"}/born.XXXXXX")
     let fd = Sys.mkstemp(mut t) ?? -1
+    if fd < 0 {
+        t = cs("/tmp/born.XXXXXX")
+        fd = Sys.mkstemp(mut t) ?? -1
+    }
     if fd < 0 { return -1 }
     let _ = Sys.unlink(t)
     puts(fd, body)
@@ -1067,11 +1275,11 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl 
             fail .Discard(1)
         } }
         if i + 1 == n && inline {
-            let saves: Vec<FdSave> = []
-            park(0, mut saves)
+            let base = sh.parks.len()
+            let _ = park(mut sh, 0, base)
             place(prev, 0)
             let r = try exec(mut sh, cmds[i])
-            undo(saves)
+            undo(mut sh, base)
             last_st = .Some(r?)
             break
         }
@@ -1085,7 +1293,10 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl 
                     let _ = Sys.tcsetpgrp(sh.tty, Sys.getpgrp())
                 }
             }
-            if prev >= 0 { place(prev, 0) }
+            if prev >= 0 {
+                place(prev, 0)
+                sh.fed = true
+            }
             if p.w >= 0 {
                 let _ = Sys.close(p.r)
                 place(p.w, 1)
@@ -1119,17 +1330,24 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     let sts: Vec<i32> = []
     let stopped = false
     for p in pids {
-        let raw = wait_raw(p, if sh.o.monitor { 2 } else { 0 })
+        let raw = wait_sh(mut sh, p, if sh.o.monitor { 2 } else { 0 })?
         if raw & 255 == 127 { stopped = true }
         sts.push(raw)
     }
     if sh.o.monitor && sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
     sh.pipest = [exit_of(s) for s in sts]
     let raw = sts[sts.len() - 1]
+    if sh.sigs && !sh.o.interactive && raw & 127 != 2 && !sh.traps.contains_str("INT") {
+        // The child dealt with an interrupt itself, so it was not meant for us.
+        fetch_signals(mut sh)
+        sh.pending.retain { s => s != 2 }
+    }
+    if sh.o.monitor && sh.tty >= 0 && raw & 127 != 0 && sh.modes is .Some(m) { let _ = Sys.tcsetattr(sh.tty, 1, m) }
     if stopped {
         let id = next_job(sh)
         sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false })
-        puts(2, "\n[$id]+  Stopped                 $txt\n")
+        puts(2, "\n[$id]+  Stopped                    $txt\n")
+        if sh.loops > 0 { fail .Break(sh.loops) }
         return exit_of(raw)
     }
     let sig = raw & 127
@@ -1158,14 +1376,25 @@ priv fn next_job(sh: Sh) -> u64 {
 }
 
 priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ctl } {
+    if sh.jobs.len() % 16 == 15 {
+        reap(mut sh)
+        if sh.jobs.len() > 1024 && !sh.borrowed { retire(mut sh) }
+    }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     if pid == 0 {
         if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else {
             let _ = Sys.signal_raw(2, 1)
             let _ = Sys.signal_raw(3, 1)
-            let fd = Sys.open(cs("/dev/null"), 0, 0) ?? -1
-            if fd > 0 { place(fd, 0) }
+            for n in [2i32, 3] {
+                sh.touched.push(n)
+                sh.deaf.push(n)
+            }
+            // Unless something was redirected into us, do not compete for the script's input.
+            if !sh.fed {
+                let fd = Sys.open(cs("/dev/null"), 0, 0) ?? -1
+                if fd > 0 { place(fd, 0) }
+            }
         }
         run_child(mut sh, c)
     }
@@ -1227,7 +1456,7 @@ priv fn exec_select(mut sh: Sh, name: str, words: Vec<Word>, has_in: bool, body:
         if show { continue }
         let k = whole(line.trim()) ?? 0
         set(mut sh, name, if k >= 1 && k.to_u64() <= list.len() { list[k.to_u64() - 1].clone() } else { "" })?
-        let r = try exec(mut sh, body)
+        let r = try pass(mut sh, body)
         if !loop_step(mut sh, r, mut v)? { break }
     }
     sh.loops -= 1
@@ -1280,6 +1509,7 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 puts(2, "${sh.arg0}: $c$n$msg\n")
                 if !sh.o.interactive && msg.contains("unexpected token") { puts(2, "${sh.arg0}: $c$n`${line_at(p.src, p.pos)}'\n") }
                 sh.last = 2
+                sh.broke = true
                 return 2
             },
             Syn.More(what) => {
@@ -1287,10 +1517,14 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 let w = if what.is_empty() { "syntax error: unexpected end of file" } else { "unexpected EOF while looking for matching `$what'" }
                 puts(2, "${sh.arg0}: ${sh.ctx}line ${sh.line}: $w\n")
                 sh.last = 2
+                sh.broke = true
                 return 2
             },
         }
-        if sh.o.verbose { puts(2, p.src[at0..std.num.max(at0, p.pos)].clone()) }
+        if sh.o.verbose {
+            let t = p.src[at0..std.num.max(at0, p.pos)].clone()
+            puts(2, if t.is_empty() || t.ends_with("\n") { t } else { "$t\n" })
+        }
         if !p.note.is_empty() {
             warn(sh, p.note)
             p.note = ""
@@ -1313,6 +1547,7 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
             },
         }
     }
+    sh.broke = false
     st
 }
 

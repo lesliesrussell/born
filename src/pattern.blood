@@ -200,6 +200,141 @@ priv fn match_group(p: str, kind: u8, a: u64, e: u64, s: str, si: u64, end: u64,
     false
 }
 
+/// Every place a match of `p[a..b]` can end, given the places it may start. Both lists ascend.
+/// One pass over the pattern, so nothing backtracks.
+priv fn reach(p: str, a: u64, b: u64, s: str, move from: Vec<u64>, fold: bool) -> Vec<u64> {
+    let at0 = move from
+    let i = a
+    while i < b && !at0.is_empty() {
+        let c = p.byte(i)
+        if i + 1 < b && p.byte(i + 1) == '(' && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') {
+            if group_end(p, i + 2) is .Some(e) {
+                let alts = group_alts(p, i + 2, e)
+                let out: Vec<u64> = []
+                if c == '!' {
+                    for q in at0 {
+                        let hit: Vec<u64> = []
+                        for x in alts { hit = union(hit, reach(x, 0, x.len(), s, [q], fold)) }
+                        let rest: Vec<u64> = []
+                        let h: u64 = 0
+                        let k = q
+                        while true {
+                            while h < hit.len() && hit[h] < k { h += 1 }
+                            if !(h < hit.len() && hit[h] == k) { rest.push(k) }
+                            if k >= s.len() { break }
+                            k = step(s, k)
+                        }
+                        out = union(out, rest)
+                    }
+                } else {
+                    if c == '?' || c == '*' { out = at0.clone() }
+                    let next = move at0
+                    while !next.is_empty() {
+                        let got: Vec<u64> = []
+                        for x in alts { got = union(got, reach(x, 0, x.len(), s, next.clone(), fold)) }
+                        // Only what is new can lead anywhere new.
+                        next = without(got, out)
+                        out = union(out, next)
+                        if c == '@' || c == '?' { break }
+                    }
+                }
+                at0 = move out
+                i = e + 1
+                continue
+            }
+        }
+        if c == '*' {
+            let out: Vec<u64> = []
+            let k = at0[0]
+            while true {
+                out.push(k)
+                if k >= s.len() { break }
+                k = step(s, k)
+            }
+            at0 = move out
+            i += 1
+            continue
+        }
+        let out: Vec<u64> = []
+        let after = i + 1
+        for q in at0 {
+            if q >= s.len() { continue }
+            if c == '?' {
+                out.push(step(s, q))
+                continue
+            }
+            if c == '[' && bracket(p, i, scalar(s, q), fold) is .Some(r) {
+                after = r.0
+                if r.1 { out.push(step(s, q)) }
+                continue
+            }
+            let k = if c == '\\' && i + 1 < b { i + 1 } else { i }
+            after = k + 1
+            let x = p.byte(k)
+            let y = s.byte(q)
+            if x == y || fold && std.text.ascii_lower(x) == std.text.ascii_lower(y) { out.push(q + 1) }
+        }
+        at0 = move out
+        i = after
+    }
+    at0
+}
+
+priv fn union(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(a.len() + b.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        if j >= b.len() || i < a.len() && a[i] < b[j] {
+            out.push(a[i])
+            i += 1
+        } else {
+            if i < a.len() && a[i] == b[j] { i += 1 }
+            out.push(b[j])
+            j += 1
+        }
+    }
+    out
+}
+
+priv fn without(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let j: u64 = 0
+    let out: Vec<u64> = []
+    for x in a {
+        while j < b.len() && b[j] < x { j += 1 }
+        if !(j < b.len() && b[j] == x) { out.push(x) }
+    }
+    out
+}
+
+/// The end of the longest match of `p` starting at `i`.
+priv fn longest(p: str, s: str, i: u64, fold: bool) -> Option<u64> {
+    let r = reach(p, 0, p.len(), s, [i], fold)
+    if r.is_empty() { .None } else { .Some(r[r.len() - 1]) }
+}
+
+/// Without `extglob`, `@(` and friends are ordinary characters.
+priv fn no_groups(p: str) -> str {
+    if !p.contains("(") { return p.clone() }
+    let out = ""
+    let st: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        if p.byte(i) == '\\' {
+            i += 2
+            continue
+        }
+        if p.byte(i) == '(' {
+            out.push(p[st..i])
+            out.push("\\")
+            st = i
+        }
+        i += 1
+    }
+    out.push(p[st..])
+    out
+}
+
 /// Quotes every character that means something in a pattern.
 priv fn pat_quote(s: str) -> str {
     let out = ""
@@ -367,4 +502,12 @@ test "globs" {
     assert matches("+([0-9])", "123", false)
     assert !matches("!(a*)", "abc", false)
     assert matches("", "", false)
+}
+
+test "longest matches" {
+    assert longest("a*", "abc", 0, false) == .Some(3)
+    assert longest("+([0-9])", "a123b", 1, false) == .Some(4)
+    assert longest("*(ab)c", "ababcx", 0, false) == .Some(5)
+    assert longest("!(b)", "abc", 0, false) == .Some(3)
+    assert longest("[x]", "abc", 0, false) == .None
 }

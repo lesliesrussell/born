@@ -1,0 +1,70 @@
+# born-anb
+### exit-trap-on-signal
+for s in TERM HUP INT USR1; do "$BASH" -c "trap 'echo bye' EXIT; kill -$s \$\$; echo not here"; echo $?; done
+### exit-trap-while-waiting
+"$BASH" -c 'trap "echo bye" EXIT; (sleep .2; kill $$) & sleep 3; echo not here'; echo $?; (trap 'echo sub' EXIT; sleep 3) & sleep .3; kill $!; wait $!; echo $?
+### trap-in-arith-loop
+trap 'echo caught; exit 3' TERM; (sleep .2; kill $$) & while ((1)); do ((x++)); done
+### trap-in-for-loop
+trap 'echo caught; exit 4' TERM; (sleep .2; kill $$) & for ((;;)); do [[ a ]]; done
+### no-zombies
+i=0; while ((i++ < 300)); do read x < <(echo $i); done; echo $x; ps -o stat= -o ppid= | grep -c "Z.* $$\$"; cat <(exit 3); wait $!; echo $?
+### redirect-error-undone
+echo hi >f <<< $((1/0))
+echo visible
+{ echo a; } >f <<< $((1/0))
+echo visible2
+f() { echo b; }; f >f <<< $((1/0))
+echo visible3
+### exec-exports
+(FOO=bar exec sh -c 'echo $FOO'); FOO=bar exec 3>&1; echo "<$FOO>" >&3
+### low-fd-limit
+ulimit -n 100; echo hi >/dev/null; echo still; trap 'echo got' USR1; kill -USR1 $$; echo end
+### nested-redirections
+ulimit -n 256; g(){ (($1==0)) && return; g $(($1-1)) >f$1; echo z; }; g 70; cat f1 f69 | wc -l | tr -d ' '
+### fd-200
+main(){ exec 200>lock; }; main >log; echo again >&200; { exec 201>lock2; echo a; } >log2; echo after; cat lock log2; exec 10>ten; { echo in >&10; } >x; f() { exec 11>e; echo out; }; f >y; cat ten y
+### trap-set-in-function
+main(){ trap 'echo "failed $LINENO"' ERR; false; }; main; false; g() { false; true; }; g; h() { trap 'echo dbg' DEBUG; :; }; h; trap - DEBUG
+### bg-stdin
+f(){ cat & wait; }; f <<< hi; echo d | (cat & wait); for i in 1; do cat & done <<< loop; wait; cat & wait; echo end
+### wait-forgotten
+(exit 3) & p=$!; sleep .1; jobs >/dev/null; wait $p; echo $?; (exit 4) & p=$!; wait -p v $p; echo $? $((v==p))
+### wait-n-signal
+trap 'echo usr' USR1; sleep 1 & (sleep .1; kill -USR1 $$) & disown; wait -n; echo $?
+### odd-environment
+env my-var=2 "$BASH" -c env | grep my-var
+### script-without-interpreter
+x=private; set -f; export y=public; printf 'echo "$x $y $# $1" *\n' >s; chmod +x s; ./s 1 2; printf '\0\0\1' >d; chmod +x d; ./d; echo $?; printf '#!/no/such\n' >e; chmod +x e; ./e; echo $?
+### stdin-syntax-error
+printf 'echo a\n)\necho b\n' | "$BASH"; echo $?; printf 'eval ")"\necho c\n' | "$BASH"; echo $?
+### trap-p-subshell
+trap 'echo e' EXIT; x=$(trap -p EXIT); echo "$x"; (trap); (trap - EXIT; trap; echo none); trap - EXIT
+### closed-stdout
+pwd >&-; echo $?; echo x >&-; echo $?
+### command-p-hash
+PATH= command -p ls -d /; hash -p /bin/echo foo; foo hi; hash -t foo; hash -d foo; foo; echo $?
+### heredoc-no-tmpdir
+TMPDIR=/nonexistent; export TMPDIR; "$BASH" -c 'cat <<< "$(printf "%05000d" 7)" | wc -c' | tr -d ' '
+### ignored-stays-ignored
+(trap '' USR1; "$BASH" -c 'trap "echo no" USR1; kill -USR1 $$; echo alive; trap')
+### coproc-close
+coproc cat; echo hi >&${COPROC[1]}; exec {COPROC[1]}>&-; cat <&${COPROC[0]}; wait; echo done
+### cond-process-substitution
+[[ -e <(echo) ]]; echo $?; [[ -n <(:) && ! -d <(:) ]]; echo $?
+### break-in-subshell
+for i in 1 2; do (break; echo sub $i) 2>/dev/null; echo $i; done
+### exec-fails
+(trap 'echo trap' EXIT; exec /no/such/file) ; echo $?; (shopt -s execfail; exec nonesuch; echo $?)
+### array-index-limit
+a[9223372036854775807]=1; echo ${a[-1]}; a[-1]=2; echo ${!a[@]} ${a[@]}
+(a+=(x); echo no); echo $?
+### fifo-interrupted
+trap 'echo t' USR1; mkfifo p; (sleep .4; echo line >p) & (sleep .1; kill -USR1 $$) & read x <p; echo $x $?
+### wait-for-output-substitution
+exec 3>&1 > >(sed 's/^/P:/'); echo a; echo b; exec >&-; wait; echo done >&3
+### xtrace-nesting
+exec 2>&1; set -x; echo $(echo $(echo c)); set +x; set -v
+echo v
+### allexport-function
+set -a; f() { echo from f; }; "$BASH" -c f

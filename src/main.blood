@@ -19,7 +19,7 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
         }
         so: Shopts { extglob: false, nullglob: false, dotglob: false, failglob: false, globstar: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit_errexit: false }
         shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false
-        sigs: false, pending: [], procs: [], hist: [], t0: std.time.wall_ns() / 1000000000
+        sigs: false, pending: [], procs: [], orphans: [], parks: [], fed: false, deadly: [], touched: [], deaf: [], was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
         rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
         tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", args_set: false, cmd: ""
     }
@@ -30,6 +30,8 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
             if sh.funcs.index_of_str_opt(name) is .Some(i) { sh.funcs.with_value_mut(i) { f => f.exported = true } }
         } else if valid_name(v.0) {
             sh.vars.insert(v.0.clone(), Var { val: .Str(v.1.clone()), flags: F_EXPORT })
+        } else {
+            sh.odd.push("${v.0}=${v.1}")
         }
     }
     let here = cwd()
@@ -59,6 +61,15 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
     sh
 }
 
+/// The path of this program, absolute: the working directory will change.
+priv fn own_path() -> str needs { World } {
+    let b = Vec.zeroed_u8(4096)
+    let n = Size32 { v: 4096 }
+    if Sys.exe_path(mut b, mut n) != 0 { return "" }
+    let p = std.text.from_utf8_lossy(b.view_of()[0..std.bytes.find_byte(b.view_of(), 0, b.len(), 0)])
+    if p.starts_with("/") { p } else { "${cwd()}/$p" }
+}
+
 priv const USAGE: str = "usage: born [-abefhkmnptuvxBCEHPT] [-o option] [-O shopt] [-il] [--norc] [--rcfile file] [-c command | -s | file] [arg ...]"
 
 pub fn main() -> u8 { provide { World } { start() } }
@@ -71,6 +82,7 @@ priv fn start() -> u8 needs { World } {
     // The runtime may have changed SIGPIPE; children must see the default.
     let _ = Sys.signal_raw(13, 0)
     let _ = Sys.setlocale(1, cs(""))
+    let _ = Sys.setlocale(2, cs(""))
     let me = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
     let own = me.into_str_lossy()
     let av = [std.text.from_utf8_lossy(b) for b in std.os.args_bytes()]
@@ -92,6 +104,7 @@ priv fn start() -> u8 needs { World } {
     let force_i = false
     let norc = false
     let rc = "${get_or(sh, "HOME", "")}/.bornrc"
+    if i < av.len() && av[i] == "-" { i += 1 }
     while i < av.len() && av[i].len() > 1 && (av[i].starts_with("-") || av[i].starts_with("+")) {
         let a = av[i].clone()
         i += 1
@@ -168,6 +181,7 @@ priv fn start() -> u8 needs { World } {
     }
     if i < av.len() && !stdin {
         let path = av[i].clone()
+        if !path.contains("/") && file_info(path, true).is_none() { path = find_in(mut sh, path, get_or(sh, "PATH", ""), false) ?? path }
         sh.args = av.slice(i + 1, av.len())
         let e: i32 = 0
         let fd = try { Sys.open(cs(path), O_CLOEXEC, 0)? } catch { std.os.Errno { code } => {
@@ -197,7 +211,7 @@ priv fn start() -> u8 needs { World } {
 
 priv fn env_file(mut sh: Sh) needs { World } {
     let f = get_or(sh, "BASH_ENV", "")
-    if !f.is_empty() { source_file(mut sh, f) }
+    if !f.is_empty() { source_file(mut sh, try { prompt_text(mut sh, f, false)? } catch { Ctl.Exit(_) => f, Ctl.Return(_) => f, Ctl.Discard(_) => f, Ctl.Break(_) => f, Ctl.Continue(_) => f }) }
 }
 
 priv fn profile(mut sh: Sh) needs { World } {
@@ -208,6 +222,7 @@ priv fn profile(mut sh: Sh) needs { World } {
 /// Commands from a pipe, read a line at a time: what follows may be meant for a child.
 priv fn from_stdin(mut sh: Sh) -> i32 needs { World } {
     let text = ""
+    sh.reads = true
     while true {
         let l = ""
         let more = read_line(0, mut l)
@@ -224,6 +239,7 @@ priv fn from_stdin(mut sh: Sh) -> i32 needs { World } {
                 Ctl.Continue(_) => 0,
             }
             sh.last = r
+            if sh.broke && !sh.o.interactive { return leave(mut sh, r) }
             sh.line = line + t.count("\n") + 1
         } else {
             sh.line += 1
@@ -231,6 +247,12 @@ priv fn from_stdin(mut sh: Sh) -> i32 needs { World } {
         if !more { break }
     }
     leave(mut sh, sh.last)
+}
+
+/// The signals a shell at a terminal must survive.
+priv fn hold_signals(mut sh: Sh) needs { World } {
+    for s in [SIGTSTP, 21i32, 22, 3, 15] { if !sh.traps.contains_str(sig_name(s)) { let _ = Sys.signal_raw(s, 1) } }
+    catch_signal(mut sh, 2)
 }
 
 priv fn interactive(mut sh: Sh, login: bool, rc: str) -> i32 needs { World } {
@@ -241,13 +263,12 @@ priv fn interactive(mut sh: Sh, login: bool, rc: str) -> i32 needs { World } {
     shopt_set(mut sh, "expand_aliases", true)
     if Sys.isatty(0) == 1 {
         // Take the terminal: our own process group, in the foreground.
-        for s in [SIGTSTP, 21i32, 22, 3, 15] { let _ = Sys.signal_raw(s, 1) }
+        hold_signals(mut sh)
         let _ = Sys.setpgid(0, 0)
         sh.pgid = Sys.getpgrp()
-        sh.tty = Sys.fcntl(0, 67, 249) ?? 0
+        sh.tty = Sys.fcntl(0, 67, 10) ?? 0
         let _ = Sys.tcsetpgrp(sh.tty, sh.pgid)
         sh.o.monitor = true
-        catch_signal(mut sh, 2)
     }
     if login { profile(mut sh) }
     if !rc.is_empty() { source_file(mut sh, rc) }

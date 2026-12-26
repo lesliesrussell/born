@@ -101,6 +101,23 @@ priv fn a_place(mut a: Ar) -> Option<Place> {
     .Some(Place { name: move name, key: .Some(move key) })
 }
 
+/// Settles a subscript, once, so its side effects happen once.
+priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl } {
+    if a.skip > 0 { return }
+    let .Some(k) = p.key else { return }
+    let key = k.clone()
+    if is_assoc(sh, p.name) {
+        let n = key.len()
+        if n > 1 && (key.byte(0) == '\'' || key.byte(0) == '"') && key.byte(n - 1) == key.byte(0) { p.key = .Some(key[1..(n - 1)].clone()) }
+        return
+    }
+    if key.trim().is_empty() {
+        warn(sh, "${p.name}[$key]: bad array subscript")
+        fail .Discard(1)
+    }
+    p.key = .Some("${arith_deep(mut sh, key, a.depth + 1)?}")
+}
+
 priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl } {
     if a.skip > 0 { return 0 }
     let v: Option<str> = .None
@@ -108,14 +125,13 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
         if is_assoc(sh, p.name) {
             v = get_elem_raw(sh, deref(sh, p.name), k)
         } else {
-            let i = arith_deep(mut sh, k, a.depth + 1)?
-            v = elem(sh, p.name, "$i")
+            v = elem(sh, p.name, k)
         }
     } else {
         v = lookup(mut sh, p.name)
         if v.is_none() && sh.o.nounset {
             warn(sh, "${p.name}: unbound variable")
-            fail .Exit(fatal(sh))
+            fail fatal_ctl(sh)
         }
     }
     let t = v ?? ""
@@ -150,6 +166,7 @@ priv fn a_assign(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
         if len > 0 {
             a.tok = a.i
             a.i += len
+            a_resolve(mut sh, a, mut p)?
             let r = a_assign(mut sh, mut a)?
             let v = if op == '=' { r } else {
                 let l = a_read(mut sh, a, p)?
@@ -278,6 +295,7 @@ priv fn a_unary(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
         a.i += 2
         a_ws(mut a)
         if a_place(mut a) is .Some(p) {
+            a_resolve(mut sh, a, mut p)?
             let v = a_read(mut sh, a, p)? + (if c == '+' { 1 } else { -1 })
             a_write(mut sh, a, p, v)?
             return v
@@ -313,6 +331,7 @@ priv fn a_unary(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
     }
     if is_digit(c) { return a_number(sh, mut a)? }
     if a_place(mut a) is .Some(p) {
+        a_resolve(mut sh, a, mut p)?
         let v = a_read(mut sh, a, p)?
         a_ws(mut a)
         let x = a_at(a, 0)

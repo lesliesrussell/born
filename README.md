@@ -2,7 +2,7 @@
 # born
 
 A bash-compatible shell written in Blood. No C, no parser generator, no
-readline: about 9,000 lines of Blood calling libc directly.
+readline: about 10,000 lines of Blood calling libc directly.
 
 ```
 just build                 # -> build/born
@@ -36,8 +36,18 @@ require the same output and exit status.
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
-- `fc`, `bind`, `complete` and `compopt` are accepted but do nothing. There is no vi editing mode.
-- Not implemented: restricted mode, `/dev/tcp`, mail checking, and the `!!:s/a/b/` history modifiers.
+- `bind`, `complete` and `compopt` are accepted but do nothing; `fc` and `suspend` report an error. There is
+  no vi editing mode, and `read -e` is plain `read`.
+- Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
+  transpose in the line editor, and history modifiers such as `!!:s/a/b/` (`!!`, `!$`, `!*`, `!n`, `!text`,
+  `!?text?`, `!!:2` and `^a^b^` work).
+- `IFS` splits only on single-byte characters.
+- A command substitution held in a variable is not run when arithmetic evaluates that variable
+  (`a='b[$(cmd)]'; ((a))` is an error). bash runs it.
+- `$!` after `a | b &` is a shell that waits for the pipeline, not the last command in it.
+- A `DEBUG` trap does not fire for the commands of a pipeline, and a script is read whole before it runs, so
+  one that appends to itself does not see the addition.
+- Setting an `EXIT` or signal trap uses descriptors 1020 and 1021.
 - The wording of some error messages differs. Exit statuses should not.
 
 ## Layout
@@ -55,6 +65,7 @@ require the same output and exit status.
 | `src/builtins.blood` | Builtin commands |
 | `src/edit.blood` | Prompt, line editor, history, completion |
 | `src/main.blood` | Startup |
+| `tests/run.sh` | The comparison with bash |
 | `tests/cases/*.sh` | Snippets compared with bash; add one as `### name` followed by script |
 
 `break`, `continue`, `return`, `exit` and fatal expansion errors travel as Blood failures (`fails { Ctl }`).

@@ -44,7 +44,11 @@ priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
 
 priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     match name {
-        ":" | "true" | "bind" | "complete" | "compopt" | "fc" => 0,
+        ":" | "true" | "bind" | "complete" | "compopt" => 0,
+        "fc" => {
+            warn(sh, "fc: not supported; see `history'")
+            1
+        },
         "suspend" => {
             warn(sh, "suspend: cannot suspend: no job control")
             1
@@ -60,8 +64,10 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "cd" => b_cd(mut sh, av)?,
         "pwd" => {
             let p = av.len() > 1 && av[1] == "-P" || sh.o.physical
-            puts(1, "${if p { cwd() } else { get_or(sh, "PWD", cwd()) }}\n")
-            0
+            if put(1, std.bytes.of_str("${if p { cwd() } else { get_or(sh, "PWD", cwd()) }}\n")) { 0 } else {
+                warn(sh, "pwd: write error: Bad file descriptor")
+                1
+            }
         },
         "exit" | "logout" => {
             let n = if av.len() > 1 { (num_arg(sh, "exit", av[1])? & 255).to_i32() } else { sh.last }
@@ -69,7 +75,10 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                 warn(sh, "exit: too many arguments")
                 return 1
             }
-            if sh.o.interactive && sh.subshell == 0 { puts(2, "exit\n") }
+            if sh.o.interactive && sh.subshell == 0 {
+                puts(2, "exit\n")
+                if held_back(mut sh) { return 1 }
+            }
             fail .Exit(n)
         },
         "return" => {
@@ -100,7 +109,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                 if whole(av[1]) is .Some(k) { n = k } else { return usage(sh, "shift", "${av[1]}: numeric argument required") }
             }
             if n < 0 || n.to_u64() > sh.args.len() { return 1 }
-            sh.args = sh.args.slice(n.to_u64(), sh.args.len())
+            if n == 1 { let _ = sh.args.try_remove(0) } else { sh.args = sh.args.slice(n.to_u64(), sh.args.len()) }
             0
         },
         "set" => b_set(mut sh, av),
@@ -193,6 +202,20 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "history" => {
             if av.len() > 1 && av[1] == "-c" {
                 sh.hist.clear()
+                return 0
+            }
+            if av.len() > 2 && av[1] == "-s" {
+                sh.hist.push(std.text.join(av.slice(2, av.len()), " "))
+                return 0
+            }
+            if av.len() > 1 && av[1].starts_with("-d") {
+                let k = whole(if av[1].len() > 2 { av[1][2..].clone() } else { av.get(2) ?? "" }) ?? 0
+                if k < 0 { k += sh.hist.len().to_i64() + 1 }
+                if k < 1 || k.to_u64() > sh.hist.len() {
+                    warn(sh, "history: ${av[av.len() - 1]}: history position out of range")
+                    return 1
+                }
+                let _ = sh.hist.try_remove(k.to_u64() - 1)
                 return 0
             }
             let n = if av.len() > 1 { (whole(av[1]) ?? 0).to_u64() } else { sh.hist.len() }
@@ -349,6 +372,9 @@ priv fn radix(v0: u64, base: u64, up: bool) -> str {
     b.into_str() ?? ""
 }
 
+/// Wider fields than this are refused.
+priv const MAX_WIDTH: u64 = 100000000
+
 priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.Bytes, mut st: i32, mut stop: bool) needs { World } {
     let i: u64 = 0
     while i < f.len() {
@@ -374,6 +400,7 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
         let space = false
         let alt = false
         let zero = false
+        let group = false
         while i < f.len() {
             match f.byte(i) {
                 '-' => { left = true },
@@ -381,6 +408,7 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
                 ' ' => { space = true },
                 '#' => { alt = true },
                 '0' => { zero = true },
+                '\'' => { group = true },
                 _ => { break },
             }
             i += 1
@@ -389,11 +417,11 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
         if i < f.len() && f.byte(i) == '*' {
             let w = printf_int(sh, next_arg(av, mut k), mut st)
             if w < 0 { left = true }
-            width = w.abs().to_u64()
+            width = std.num.min(if w < 0 { (0u64).wrapping_sub(w.to_u64()) } else { w.to_u64() }, MAX_WIDTH + 1)
             i += 1
         } else {
             while i < f.len() && is_digit(f.byte(i)) {
-                width = width * 10 + (f.byte(i) - '0').to_u64()
+                width = std.num.min(width * 10 + (f.byte(i) - '0').to_u64(), MAX_WIDTH + 1)
                 i += 1
             }
         }
@@ -406,10 +434,16 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
                 i += 1
             } else {
                 while i < f.len() && is_digit(f.byte(i)) {
-                    prec = prec * 10 + (f.byte(i) - '0').to_i64()
+                    prec = std.num.min(prec * 10 + (f.byte(i) - '0').to_i64(), MAX_WIDTH.to_i64() + 1)
                     i += 1
                 }
             }
+        }
+        if width > MAX_WIDTH || prec > MAX_WIDTH.to_i64() {
+            warn(sh, "printf: ${f[pct..i]}: Result too large")
+            st = 1
+            stop = true
+            return
         }
         let datefmt = ""
         if i < f.len() && f.byte(i) == '(' && index_of(f, ")T", i) is .Some(e) {
@@ -430,13 +464,13 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
                 let s = if v == 'T' {
                     let a = if k < av.len() { printf_int(sh, next_arg(av, mut k), mut st) } else { -1 }
                     let t = if a == -1 { std.time.wall_ns() / 1000000000 } else if a == -2 { sh.t0 } else { a }
-                    strftime(if datefmt.is_empty() { "%X" } else { datefmt.clone() }, t)
+                    strftime(sh, if datefmt.is_empty() { "%X" } else { datefmt.clone() }, t)
                 } else {
                     next_arg(av, mut k)
                 }
                 if v == 'q' || v == 'Q' { s = quote_back(s) }
                 let b = std.bytes.Bytes.new()
-                if v == 'b' { unescape_into(s, .Echo, mut stop, mut b) } else { b.push_str(s) }
+                if v == 'b' { unescape_into(s, .Arg, mut stop, mut b) } else { b.push_str(s) }
                 let n = b.len()
                 if prec >= 0 && prec.to_u64() < n {
                     n = prec.to_u64()
@@ -465,6 +499,7 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
                     ds = radix(x.to_u64(), 16, v == 'X')
                     if alt && x != 0 { sign = if v == 'X' { "0X" } else { "0x" } }
                 }
+                if group && (v == 'd' || v == 'i' || v == 'u') && !is_c_locale(sh) { ds = grouped(ds) }
                 if prec >= 0 {
                     if prec == 0 && x == 0 { ds = "" }
                     if ds.len() < prec.to_u64() { ds = "${"0".repeat(prec.to_u64() - ds.len())}$ds" }
@@ -482,11 +517,11 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
                         let t = s.trim()
                         if t.starts_with("+") { t = t[1..].clone() }
                         let l = t.lower()
-                        if l == "inf" || l == "infinity" { x = std.f64.INFINITY } else if l == "-inf" { x = -std.f64.INFINITY } else if l == "nan" { x = std.f64.NAN } else if l.starts_with("0x") { x = printf_int(sh, t, mut st).to_f64() } else {
+                        if l == "inf" || l == "infinity" { x = std.f64.INFINITY } else if l == "-inf" { x = -std.f64.INFINITY } else if l == "nan" { x = std.f64.NAN } else if l.starts_with("0x") { x = Sys.strtod(cs(t), 0) } else {
                             x = try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => {
                                 warn(sh, "printf: $s: invalid number")
                                 st = 1
-                                0.0
+                                Sys.strtod(cs(t), 0)
                             } }
                         }
                     }
@@ -517,89 +552,34 @@ priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-/// `strftime` in the local zone.
-priv fn strftime(f: str, t: i64) -> str needs { World } {
-    let ts = std.time.Timestamp { ns: t * 1000000000 }
-    let off = std.sys.Clock.zone_offset(ts) ?? 0
-    // Offsets come in seconds or nanoseconds depending on the clock; anything past a day is the latter.
-    if off.abs() > 90000 { off = off / 1000000000 }
-    let l = t + off
-    let days = l.div_floor(86400)
-    let sod = l - days * 86400
-    let d = std.time.civil_from_days(days)
-    let iso = std.time.format_date(d)
-    let y = whole(iso[..4].clone()) ?? 1970
-    let m = whole_dec(iso[5..7].clone())
-    let dd = whole_dec(iso[8..10].clone())
-    let h = sod / 3600
-    let mi = sod / 60 % 60
-    let s = sod % 60
-    let wd = (days + 4).rem_floor(7)
-    let wn = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][wd.to_u64()].clone()
-    let mn = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][(m - 1).to_u64()].clone()
-    let jan1 = days - yday(y, m, dd)
-    let h12 = if h % 12 == 0 { 12 } else { h % 12 }
-    let ap = if h < 12 { "AM" } else { "PM" }
-    let zs = "${if off < 0 { "-" } else { "+" }}${two(off.abs() / 3600)}${two(off.abs() / 60 % 60)}"
-    let o = ""
-    let i: u64 = 0
-    while i < f.len() {
-        if f.byte(i) != '%' || i + 1 >= f.len() {
-            let e = step(f, i)
-            o.push(f[i..e])
-            i = e
-            continue
-        }
-        let c = f.byte(i + 1)
-        i = step(f, i + 1)
-        match c {
-            'Y' => o.push("$y"),
-            'C' => o.push(two(y / 100)),
-            'y' => o.push(two(y % 100)),
-            'm' => o.push(two(m)),
-            'd' => o.push(two(dd)),
-            'e' => o.push(pad("$dd", 2)),
-            'H' => o.push(two(h)),
-            'I' => o.push(two(h12)),
-            'k' => o.push(pad("$h", 2)),
-            'l' => o.push(pad("$h12", 2)),
-            'M' => o.push(two(mi)),
-            'S' => o.push(two(s)),
-            'p' => o.push(ap),
-            'j' => {
-                let n = "${days - jan1 + 1}"
-                o.push("${"0".repeat(3 - n.len())}$n")
-            },
-            'a' => o.push(wn[..3]),
-            'A' => o.push(wn),
-            'b' | 'h' => o.push(mn[..3]),
-            'B' => o.push(mn),
-            'u' => o.push("${if wd == 0 { 7 } else { wd }}"),
-            'w' => o.push("$wd"),
-            's' => o.push("$t"),
-            'z' => o.push(zs),
-            'Z' => o.push(std.sys.Env.var("TZ") ?? (if off == 0 { "UTC" } else { "$zs" })),
-            'F' => o.push("$y-${two(m)}-${two(dd)}"),
-            'T' | 'X' => o.push("${two(h)}:${two(mi)}:${two(s)}"),
-            'R' => o.push("${two(h)}:${two(mi)}"),
-            'r' => o.push("${two(h12)}:${two(mi)}:${two(s)} $ap"),
-            'D' | 'x' => o.push("${two(m)}/${two(dd)}/${two(y % 100)}"),
-            'c' => o.push("${wn[..3]} ${mn[..3]} ${pad("$dd", 2)} ${two(h)}:${two(mi)}:${two(s)} $y"),
-            'n' => o.push("\n"),
-            't' => o.push("\t"),
-            '%' => o.push("%"),
-            _ => o.push("%${std.text.from_scalar(c.to_u32())}"),
-        }
-    }
-    o
+/// `strftime` in the zone the shell's own `TZ` names.
+priv fn strftime(sh: Sh, f: str, t: i64) -> str needs { World } {
+    if f.is_empty() { return "" }
+    if get(sh, "TZ") is .Some(z) { let _ = Sys.setenv(cs("TZ"), cs(z), 1) } else { let _ = Sys.unsetenv(cs("TZ")) }
+    Sys.tzset()
+    let tm = Tm { w: [0; 8] }
+    if Sys.localtime(Seconds { v: t }, mut tm) == 0 { return "$t" }
+    let b = Vec.zeroed_u8(1024 + f.len() * 32)
+    let room = b.len()
+    let n = Sys.strftime(mut b, room, cs(f), tm)
+    std.text.from_utf8_lossy(b.view_of()[0..n])
 }
 
-priv fn whole_dec(s: str) -> i64 { ((s.byte(0) - '0') * 10 + (s.byte(1) - '0')).to_i64() }
+/// Digits in groups of three, as `%'d` prints them.
+priv fn is_c_locale(sh: Sh) -> bool needs { World } {
+    let l = get_or(sh, "LC_ALL", "")
+    if l.is_empty() { l = get_or(sh, "LC_NUMERIC", "") }
+    if l.is_empty() { l = get_or(sh, "LANG", "C") }
+    l == "C" || l == "POSIX"
+}
 
-priv fn yday(y: i64, m: i64, d: i64) -> i64 {
-    let before: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
-    let leap = y % 4 == 0 && y % 100 != 0 || y % 400 == 0
-    before[(m - 1).to_u64()] + d - 1 + if leap && m > 2 { 1 } else { 0 }
+priv fn grouped(d: str) -> str {
+    let o = ""
+    for i in 0..d.len() {
+        if i > 0 && (d.len() - i) % 3 == 0 { o.push(",") }
+        o.push(d[i..(i + 1)])
+    }
+    o
 }
 
 // ---- test ----
@@ -1208,6 +1188,11 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         }
         let was_ref = has_flag(sh, name, F_REF)
         if on & F_REF != 0 {
+            if val is .Some(v) && !v.is_empty() && !valid_name(v) && !v.ends_with("]") {
+                warn(sh, "$cmd: `$v': invalid variable name for name reference")
+                st = 1
+                continue
+            }
             if val is .Some(v) { if v == name && !in_fn {
                 warn(sh, "$cmd: $name: nameref variable self references not allowed")
                 st = 1
@@ -1228,6 +1213,11 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         }
         // Attributes that shape the value come first; readonly comes last.
         set_flags(mut sh, name, on & ~F_RO, off)
+        if kind == 'A' && sh.vars.get_view_str(name) is .Some(v0) && v0.val is .Arr(_) {
+            warn(sh, "$cmd: $name: cannot convert indexed to associative array")
+            st = 1
+            continue
+        }
         if kind != 0 {
             let cur_val = take_val(mut sh, name)
             let fresh = cur_val is .Unset
@@ -1252,6 +1242,9 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
 priv fn declare_value(mut sh: Sh, name: str, key: Option<str>, val: Option<str>, list: Option<Pend>, app: bool) needs { World } fails { Ctl } {
     if list is .Some(p) {
         set_items(mut sh, name, p.items, p.append)?
+    } else if val is .Some(v) && key.is_none() && v.starts_with("(") && v.ends_with(")") && sh.vars.get_view_str(name) is .Some(x) && !(x.val is .Str(_) | .Unset) {
+        // `declare -a "a=(1 2)"`: the text is an array literal after all.
+        let _ = eval_text(mut sh, "$name${if app { "+=" } else { "=" }}$v", sh.line)?
     } else if val is .Some(v) {
         if key is .Some(k) { set_elem(mut sh, name, k, v.clone(), app)? } else if app { append(mut sh, name, v)? } else { set(mut sh, name, v.clone())? }
     }
@@ -1275,6 +1268,11 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         if a.ends_with("]") && index_of(a, "[", 0) is .Some(b) {
             let n = a[..b].clone()
             let k = a[(b + 1)..(a.len() - 1)].clone()
+            if is_assoc(sh, n) && k.contains("$$") {
+                let q = new_parser(k.clone(), sh.line)
+                let ps = try { parts(mut q, M_HERE, true)? } catch { Syn.More { .. } => [], Syn.Bad { .. } => [] }
+                if !ps.is_empty() { k = expand_as(mut sh, ps, P_TEXT, false)? }
+            }
             if k == "@" || k == "*" {
                 if is_assoc(sh, n) { unset_elem(mut sh, n, k)? } else { let _ = unset_var(mut sh, n, false)? }
             } else {
@@ -1405,7 +1403,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                     exact = c == 'N'
                 },
                 'p' => { ask = move v },
-                't' => { wait = ((std.num.parse_f64(v) ?? 0.0) * 1000.0).to_i64() },
+                't' => { wait = (std.num.min(std.num.parse_f64(v) ?? 0.0, 1000000000.0) * 1000.0).to_i64() },
                 'u' => { fd = (whole(v) ?? 0).to_i32() },
                 _ => {},
             }
@@ -1433,7 +1431,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let at0: u64 = 0
     let esc = false
     let chars: u64 = 0
-    let end_ns = std.time.wall_ns() + wait * 1000000
+    let end_ns = std.time.wall_ns() + std.num.min(wait, 1000000000000) * 1000000
     while chars < max {
         if at0 >= have {
             if wait >= 0 {
@@ -1647,13 +1645,14 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         let order: Vec<str> = ["EXIT"]
         for n in 1..=31i32 { order.push(sig_name(n)) }
         order.append_move(["DEBUG", "ERR", "RETURN"])
+        for n in 1..=31i32 { if n != 9 && n != 17 && !sh.traps.contains_str(sig_name(n)) && deaf_to(mut sh, n) { sh.traps.insert(sig_name(n), "") } }
         for k in order {
             if !want.is_empty() {
                 let ok = false
                 for w in want { if (trap_key(w) ?? "") == k { ok = true } }
                 if !ok { continue }
             }
-            if sh.traps.lookup_str(k) is .Some(t) { puts(1, "trap -- ${quote_single(t)} ${trap_label(k)}\n") }
+            if (if sh.was.is_empty() { sh.traps.lookup_str(k) } else { sh.was.lookup_str(k) }) is .Some(t) { puts(1, "trap -- ${quote_single(t)} ${trap_label(k)}\n") }
         }
         return 0
     }
@@ -1665,6 +1664,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         from = i
     }
     let st: i32 = 0
+    sh.was.clear()
     for k in from..av.len() {
         let .Some(key) = trap_key(av[k]) else {
             warn(sh, "trap: ${av[k]}: invalid signal specification")
@@ -1672,9 +1672,18 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             continue
         }
         let n = sig_num(key)
+        if n > 0 && deaf_to(mut sh, n) { continue }
+        if key == "EXIT" && act != "-" && !act.is_empty() && !sh.o.interactive {
+            // A signal must not kill us before the trap has run.
+            for d in DEADLY {
+                if sh.traps.contains_str(sig_name(d)) || sh.deadly.contains(d) || deaf_to(mut sh, d) { continue }
+                catch_signal(mut sh, d)
+                sh.deadly.push(d)
+            }
+        }
         if act == "-" {
             let _ = sh.traps.shift_remove(key)
-            if n > 0 { if n == 2 && sh.o.interactive { catch_signal(mut sh, 2) } else { let _ = Sys.signal_raw(n, 0) } }
+            if n > 0 { if n == 2 && sh.o.interactive || sh.deadly.contains(n) { catch_signal(mut sh, n) } else { let _ = Sys.signal_raw(n, 0) } }
         } else {
             sh.traps.insert(key.clone(), act.clone())
             if n > 0 { if act.is_empty() { let _ = Sys.signal_raw(n, 1) } else { catch_signal(mut sh, n) } }
@@ -1683,20 +1692,36 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     st
 }
 
-/// Routes a signal to the shell's own pipe, opening the pipe the first time.
-priv fn catch_signal(mut sh: Sh, n: i32) needs { World } {
+/// Opens the shell's own signal pipe, at numbers scripts are unlikely to use.
+priv fn open_sigs(mut sh: Sh) needs { World } {
     if !sh.sigs {
         let p = FdPair { r: 0, w: 0 }
         if (Sys.pipe(mut p) ?? -1) < 0 { return }
+        // The numbers may lie above the soft limit; descriptors already open there keep working.
+        let lim = RLimit { cur: 0, max: 0 }
+        let _ = Sys.getrlimit(8, mut lim)
+        let old = lim
+        if lim.cur <= SIG_R.to_u64() {
+            lim.cur = std.num.min(lim.max, SIG_R.to_u64() + 1)
+            let _ = Sys.setrlimit(8, lim)
+        }
         let _ = Sys.dup2(p.r, SIG_R) ?? 0
         let _ = Sys.dup2(p.w, SIG_W) ?? 0
         let _ = Sys.close(p.r)
         let _ = Sys.close(p.w)
         cloexec(SIG_R)
         cloexec(SIG_W)
-        let _ = Sys.fcntl(SIG_R, 4, 4) ?? 0
-        sh.sigs = true
+        let ok = (Sys.fcntl(SIG_R, 4, 4) ?? -1) >= 0
+        let _ = Sys.setrlimit(8, old)
+        if !ok { warn(sh, "trap: too few file descriptors to catch signals") }
+        sh.sigs = ok
     }
+}
+
+/// Routes a signal to the shell's own pipe, opening the pipe the first time.
+priv fn catch_signal(mut sh: Sh, n: i32) needs { World } {
+    open_sigs(mut sh)
+    if !sh.sigs { return }
     let _ = Sys.signal(n, Sys.handler())
     let _ = Sys.siginterrupt(n, 1)
 }
@@ -1756,12 +1781,13 @@ priv fn b_type(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
 priv fn b_command(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let i: u64 = 1
     let mode: u8 = 0
+    let std_path = false
     while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
         if av[i] == "--" {
             i += 1
             break
         }
-        if av[i].byte(1) != 'p' { mode = av[i].byte(1) }
+        if av[i].byte(1) != 'p' { mode = av[i].byte(1) } else { std_path = true }
         if mode != 0 && mode != 'v' && mode != 'V' { return usage(sh, "command", "${av[i]}: invalid option") }
         i += 1
     }
@@ -1782,6 +1808,7 @@ priv fn b_command(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
         if name == "exec" { return do_exec(mut sh, Simple { asg: [], words: [], redirs: [], line: sh.line, txt: "" }, move rest)? }
         return builtin(mut sh, name, rest)?
     }
+    if std_path { if find_in(mut sh, name, "/usr/bin:/bin:/usr/sbin:/sbin", false) is .Some(p) { name = p.clone() } }
     external(mut sh, Simple { asg: [], words: [], redirs: [], line: sh.line, txt: "" }, name, rest, false)?
 }
 
@@ -1823,9 +1850,22 @@ priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
 priv fn b_hash(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let st: i32 = 0
     if av.len() == 1 { sh.hashed.for_each { _, p => puts(1, "$p\n") } }
-    for i in 1..av.len() {
-        if av[i] == "-r" { sh.hashed.clear() } else if !av[i].starts_with("-") && find_cmd(mut sh, av[i]).is_none() {
-            warn(sh, "hash: ${av[i]}: not found")
+    let i: u64 = 1
+    let mode: u8 = 0
+    while i < av.len() {
+        let a = av[i].clone()
+        i += 1
+        if a == "-r" { sh.hashed.clear() } else if a == "-t" || a == "-d" { mode = a.byte(1) } else if a == "-p" && i + 1 < av.len() {
+            sh.hashed.insert(av[i + 1].clone(), av[i].clone())
+            i += 2
+        } else if mode != 0 {
+            let had = if mode == 'd' { sh.hashed.shift_remove(a) } else { sh.hashed.lookup_str(a) }
+            if had is .Some(p) { if mode == 't' { puts(1, "$p\n") } } else {
+                warn(sh, "hash: $a: not found")
+                st = 1
+            }
+        } else if !a.starts_with("-") && !sh.builtins.contains(a) && find_cmd(mut sh, a).is_none() {
+            warn(sh, "hash: $a: not found")
             st = 1
         }
     }
@@ -1955,7 +1995,7 @@ priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
     0
 }
 
-priv fn b_ulimit(mut sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
+priv fn b_ulimit(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let hard = false
     let soft = false
     let c: u8 = 'f'
@@ -1995,6 +2035,8 @@ priv fn b_ulimit(mut sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
         sh.stack = r
         return 0
     }
+    // After this there may be no room for the signal pipe.
+    if w.0 == 8 && r.max <= SIG_R.to_u64() { open_sigs(mut sh) }
     if Sys.setrlimit(w.0, r) != 0 {
         warn(sh, "ulimit: cannot modify limit: Operation not permitted")
         return 1
@@ -2106,7 +2148,7 @@ priv fn b_jobs(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if filt == 'r' && s != "Running" || filt == 's' && s != "Stopped" { continue }
         puts(1, if only { "${sh.jobs[i].pgid}\n" } else { job_line(sh, i, long) })
     }
-    sh.jobs.retain { j => !job_done(j) }
+    retire(mut sh)
     0
 }
 
@@ -2125,20 +2167,34 @@ priv fn wait_job(mut sh: Sh, i: u64) -> i32 needs { World } fails { Ctl } {
         while sh.jobs[i].sts[k] < 0 {
             let pid = sh.jobs[i].pids[k]
             if wait_one(mut sh, pid) is .Some(raw) { sh.jobs[i].sts[k] = raw } else {
-                let before = sh.pending.len()
-                let b = Vec.zeroed_u8(1)
-                if (Sys.read(SIG_R, mut b) ?? 0) == 1 {
-                    let s = b[0].to_i32()
-                    sh.pending.push(s)
-                    let _ = before
-                    poll_signals(mut sh)?
-                    return -128 - s
-                }
+                if interrupted(mut sh)? is .Some(s) { return -128 - s }
             }
         }
         v = exit_of(sh.jobs[i].sts[k])
     }
     v
+}
+
+/// Runs the trap of a signal that arrived while waiting, and names it.
+priv fn interrupted(mut sh: Sh) -> Option<i32> needs { World } fails { Ctl } {
+    fetch_signals(mut sh)
+    if sh.pending.is_empty() { return .None }
+    let s = sh.pending[0]
+    poll_signals(mut sh)?
+    .Some(s)
+}
+
+/// `exit` with stopped jobs is refused once.
+priv fn held_back(mut sh: Sh) -> bool needs { World } {
+    if sh.nag > 0 { return false }
+    for j in sh.jobs {
+        if j.stopped {
+            puts(2, "There are stopped jobs.\n")
+            sh.nag = 2
+            return true
+        }
+    }
+    false
 }
 
 priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
@@ -2174,7 +2230,7 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 live = true
             }
             if !live { return 127 }
-            if sh.sigs { poll_signals(mut sh)? }
+            if interrupted(mut sh)? is .Some(s) { return 128 + s }
             std.time.sleep(std.time.millis(2))
         }
     }
@@ -2185,16 +2241,30 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             if v < 0 { return -v }
             let _ = sh.jobs.try_remove(0)
         }
+        // The last process substitution counts as a background job.
+        let last = sh.bgpid
+        if sh.orphans.contains(last) {
+            sh.orphans.retain { q => q != last }
+            let v = exit_of(wait_sh(mut sh, last, 0)?)
+            sh.gone.insert(last, v)
+        }
         return 0
     }
     let v: i32 = 0
     for a in args {
         if job_index(sh, a) is .Some(k) {
+            let pid = sh.jobs[k].pids[sh.jobs[k].pids.len() - 1]
             v = wait_job(mut sh, k)?
             if v < 0 { return -v }
+            if !var.is_empty() { set(mut sh, var, "$pid")? }
             // A second `wait` for the same process gives the same answer.
             for q in sh.jobs[k].pids { sh.gone.insert(q, v) }
             let _ = sh.jobs.try_remove(k)
+        } else if sh.orphans.contains((whole(a) ?? -1).to_i32()) {
+            let pid = (whole(a) ?? -1).to_i32()
+            v = exit_of(wait_sh(mut sh, pid, 0)?)
+            sh.orphans.retain { q => q != pid }
+            sh.gone.insert(pid, v)
         } else if (try sh.gone.get((whole(a) ?? -1).to_i32())).ok() is .Some(old) {
             v = old
         } else {
@@ -2264,6 +2334,7 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let st: i32 = 0
     for k in i..av.len() {
         let pid: i32 = 0
+        let wake = false
         if av[k].starts_with("%") {
             let .Some(j) = job_index(sh, av[k]) else {
                 warn(sh, "kill: ${av[k]}: no such job")
@@ -2271,6 +2342,7 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 continue
             }
             pid = if sh.o.monitor { -sh.jobs[j].pgid } else { sh.jobs[j].pids[0] }
+            wake = sh.jobs[j].stopped && (sig == 15 || sig == 1)
         } else if whole(av[k]) is .Some(n) { pid = n.to_i32() } else {
             warn(sh, "kill: `${av[k]}': not a pid or valid job spec")
             st = 1
@@ -2280,6 +2352,8 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             warn(sh, "kill: ($pid) - ${errno_text(code)}")
             st = 1
         } }
+        // A stopped job must run to notice that it has been told to end.
+        if wake { let _ = Sys.kill(pid, 19) ?? 0 }
     }
     st
 }

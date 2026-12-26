@@ -73,7 +73,34 @@ pub struct Sh {
     in_trap: bool
     sigs: bool
     pending: Vec<i32>
-    procs: Vec<i32>
+    procs: Vec<Proc>
+    /// Process substitutions whose descriptor is closed but which have not been waited for.
+    orphans: Vec<i32>
+    /// Originals of redirected descriptors, innermost last.
+    parks: Vec<FdSave>
+    /// Standard input of this subshell is a pipe.
+    fed: bool
+    /// Signals caught only so that the EXIT trap runs before they kill us.
+    deadly: Vec<i32>
+    /// Signals whose first disposition has been looked at, and those found ignored: they stay so.
+    touched: Vec<i32>
+    deaf: Vec<i32>
+    /// The parent's traps, for `trap -p` in a subshell.
+    was: Map<str, str>
+    /// Environment entries whose names are not identifiers, passed on untouched.
+    odd: Vec<str>
+    /// The last text evaluated had a syntax error.
+    broke: bool
+    /// Terminal modes to put back after a command died or stopped.
+    modes: Option<Term>
+    /// Counts down after "There are stopped jobs".
+    nag: u64
+    /// Where this program lives.
+    exe: str
+    /// How many command substitutions deep, for `set -x`.
+    nest: u64
+    /// Commands come from standard input.
+    reads: bool
     hist: Vec<str>
     t0: i64
     rnd: u32
@@ -108,6 +135,9 @@ pub struct Sh {
 priv fn flag_on(v: Var, f: u32) -> bool { v.flags & f != 0 }
 
 /// The exit status of an expansion error that ends the shell.
+/// An error that ends a script but only the current command at a prompt.
+priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive { .Discard(1) } else { .Exit(fatal(sh)) } }
+
 priv fn fatal(sh: Sh) -> i32 { if sh.from_c && !sh.o.errexit { 127 } else { 1 } }
 
 priv fn warn(sh: Sh, msg: str) needs { Sys } {
@@ -144,7 +174,7 @@ priv fn arr_set(mut a: Arr, k: i64, move v: str) {
     }
 }
 
-priv fn arr_next(a: Arr) -> i64 { if a.ks.is_empty() { 0 } else { a.ks[a.ks.len() - 1] + 1 } }
+priv fn arr_next(a: Arr) -> i64 { if a.ks.is_empty() { 0 } else { a.ks[a.ks.len() - 1].wrapping_add(1) } }
 
 priv fn arr_of(move vs: Vec<str>) -> Val {
     let ks: Vec<i64> = [i.to_i64() for i in 0..vs.len()]
@@ -201,7 +231,7 @@ priv fn get_elem_raw(sh: Sh, name: str, key: str) -> Option<str> {
         .Str(s) => if key == "0" { .Some(s.clone()) } else { .None },
         .Arr(a) => {
             let k = whole(key) ?? 0
-            let r = arr_find(a, if k < 0 { k + arr_next(a) } else { k })
+            let r = arr_find(a, if k < 0 { k.wrapping_add(arr_next(a)) } else { k })
             if r.1 { .Some(a.vs[r.0].clone()) } else { .None }
         },
         .Map(m) => m.get_cloned(key),
@@ -218,6 +248,7 @@ priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
             let f = "${us % 1000000}"
             .Some("${us / 1000000}.${"0".repeat(6 - f.len())}$f")
         },
+        "GROUPS" => if dynamic_list(sh, "GROUPS") is .Some(g) && !g.is_empty() { .Some(g[0].clone()) } else { .None },
         "BASHPID" => .Some("${Sys.getpid()}"),
         "BASH_SUBSHELL" => .Some("${sh.subshell}"),
         "BASH_COMMAND" => .Some(sh.cmd.clone()),
@@ -246,7 +277,7 @@ priv fn in_func(sh: Sh) -> bool {
 }
 
 /// The call-stack arrays exist only when asked for.
-priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> {
+priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
     let out: Vec<str> = []
     let n = sh.frames.len()
     match name {
@@ -268,7 +299,11 @@ priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> {
             out.push(sh.src.clone())
             for i in 0..n { out.push(sh.frames[n - 1 - i].src.clone()) }
         },
-        "GROUPS" => {},
+        "GROUPS" => {
+            let g: Vec<u32> = Vec.filled(64, 0)
+            let k = Sys.getgroups(64, mut g)
+            for i in 0..std.num.max(k, 0).to_u64() { out.push("${g[i]}") }
+        },
         _ => { return .None },
     }
     .Some(move out)
@@ -352,13 +387,17 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
         let _ = sh.vars.remove("RANDOM")
     } else if name == "OPTIND" {
         sh.getopt_at = 0
-    } else if name == "LC_ALL" || name == "LANG" || name == "LC_COLLATE" {
-        let l = get_or(sh, "LC_ALL", "")
-        if l.is_empty() { l = get_or(sh, "LC_COLLATE", "") }
-        if l.is_empty() { l = get_or(sh, "LANG", "") }
-        let _ = Sys.setlocale(1, cs(l))
+    } else if name == "LC_ALL" || name == "LANG" || name == "LC_COLLATE" || name == "LC_CTYPE" {
+        for c in [(1i32, "LC_COLLATE"), (2i32, "LC_CTYPE")] {
+            let l = get_or(sh, "LC_ALL", "")
+            if l.is_empty() { l = get_or(sh, c.1, "") }
+            if l.is_empty() { l = get_or(sh, "LANG", "C") }
+            let _ = Sys.setlocale(c.0, cs(l))
+        }
     } else if name == "PATH" {
         sh.hashed.clear()
+    } else if name == "GLOBIGNORE" && get_or(sh, name, "") != "" {
+        shopt_set(mut sh, "dotglob", true)
     }
 }
 
@@ -384,6 +423,7 @@ priv fn put_raw(mut sh: Sh, name: str, move v: str) {
             } else {
                 x.val = .Str(move nv)
             }
+            x.flags = x.flags & ~F_BLANK
             if all { x.flags = x.flags | F_EXPORT }
         }
     } else {
@@ -418,6 +458,10 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
     let assoc = is_assoc(sh, name)
     let k: i64 = 0
     if !assoc {
+        if key.trim().is_empty() {
+            warn(sh, "$name[$key]: bad array subscript")
+            fail .Discard(1)
+        }
         k = arith(mut sh, key)?
     } else if key.is_empty() {
         warn(sh, "$name[]: bad array subscript")
@@ -437,7 +481,7 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
         },
         .Arr(a) => {
             let b = move a
-            let i = if k < 0 { k + arr_next(b) } else { k }
+            let i = if k < 0 { k.wrapping_add(arr_next(b)) } else { k }
             if i >= 0 { arr_set(mut b, i, move x) }
             put_val(mut sh, name, .Arr(move b))
             if i < 0 {
@@ -496,15 +540,21 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
     }
     let next = arr_next(a)
     for it in items {
-        if it.key is .Some(k) { next = arith(mut sh, k)? }
-        if next < 0 { next += arr_next(a) }
+        if it.key is .Some(k) {
+            next = arith(mut sh, k)?
+            if next < 0 { next = next.wrapping_add(arr_next(a)) }
+        }
+        if next < 0 {
+            warn(sh, "$name[$next]: bad array subscript")
+            fail .Discard(1)
+        }
         let v = it.val.clone()
         if it.append {
             let r = arr_find(a, next)
             if r.1 { v = "${a.vs[r.0]}$v" }
         }
         arr_set(mut a, next, cooked(mut sh, name, move v)?)
-        next += 1
+        next = next.wrapping_add(1)
     }
     put_val(mut sh, name, .Arr(move a))
 }
@@ -521,6 +571,7 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
         warn(sh, "unset: $name: cannot unset: readonly variable")
         return false
     }
+    if name == "GLOBIGNORE" { shopt_set(mut sh, "dotglob", false) }
     let n = sh.frames.len()
     if n > 0 {
         for s in sh.frames[n - 1].saved {
@@ -558,7 +609,7 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) needs { World } fails { Ctl
         },
         .Arr(a) => {
             let b = move a
-            let r = arr_find(b, if k < 0 { k + arr_next(b) } else { k })
+            let r = arr_find(b, if k < 0 { k.wrapping_add(arr_next(b)) } else { k })
             if r.1 {
                 let _ = try b.ks.remove(r.0)
                 let _ = try b.vs.remove(r.0)
@@ -683,6 +734,7 @@ priv fn opt_flags(sh: Sh) -> str {
     for c in b"abefhkmnptuvxBCEHPT" { if opt_get(sh, opt_letter(c)) { s.push(std.text.from_scalar(c.to_u32())) } }
     if sh.o.interactive { s.push("i") }
     if sh.from_c { s.push("c") }
+    if sh.reads { s.push("s") }
     s
 }
 
