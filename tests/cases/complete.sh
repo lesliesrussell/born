@@ -24,3 +24,5 @@ touch aa ab 'a c' .hid; mkdir ad; for o in '-f a' '-d a' '-G a*' '-o dirnames -W
 compgen -V out -W 'p q'; echo "${out[@]}" ${#out[@]}
 ### words-not-globbed
 touch f1 f2; x='*'; compgen -W '$x'; compgen -W '*'; compgen -V 1x -W a; echo $?; compgen; echo $?; complete -W a t; compopt -onospace t; complete -p t; shopt -s nocasematch; compgen -X 'A*' -W 'ab cd'
+### words-with-globs-in-commands
+touch a1.txt a2.txt; f() { echo a*; }; compgen -W '$(echo a*.txt)'; compgen -W '$(ls *.txt) "q r" a*'; compgen -W '$(f)'; x='a*'; compgen -W '$x'; set -f; compgen -W '$(echo a*)'

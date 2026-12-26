@@ -117,6 +117,15 @@ priv fn simple_lit(w: Word) -> bool {
 
 priv fn lit_of(w: Word) -> str { match w.ps[0] { .Lit(s) | .Quo(s) => s.clone(), _ => "" } }
 
+// born-q7l
+/// Expansion and splitting, but no file names.
+priv fn expand_split(mut sh: Sh, w: Word, mut out: Vec<str>) needs { World } fails { Ctl } {
+    let a = new_acc(sh, true, P_PAT)
+    ex_parts(mut sh, w.ps, mut a, false, false)?
+    if a.some { finish(mut a) }
+    for f in a.out { out.push(f.text.clone()) }
+}
+
 /// Full expansion of one word onto the end of `out`.
 priv fn expand_fields(mut sh: Sh, w: Word, mut out: Vec<str>) needs { World } fails { Ctl } {
     if simple_lit(w) {
