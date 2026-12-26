@@ -841,7 +841,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         }
         if !sh.so.inherit_errexit { sh.o.errexit = false }
         sh.nest += 1
-        run_child(mut sh, body)
+        run_subst(mut sh, body)
     }
     let _ = Sys.close(p.w)
     let b = slurp(p.r)
@@ -880,7 +880,7 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
         let _ = Sys.close(mine)
         let _ = Sys.dup2(theirs, if input { 1 } else { 0 }) ?? 0
         let _ = Sys.close(theirs)
-        run_child(mut sh, body)
+        run_subst(mut sh, body)
     }
     let _ = Sys.close(theirs)
     let hi = Sys.fcntl(mine, 0, 60) ?? mine

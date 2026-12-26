@@ -494,6 +494,11 @@ priv fn pick(s: str, mut i: u64, line: str) -> str {
     let c = if i < s.len() { s.byte(i) } else { 0 }
     let ws2 = line.split_whitespace()
     let n = ws2.len()
+    if n == 0 && c != 0 {
+        // An entry with no words has none to pick.
+        ws2.push("")
+        n = 1
+    }
     if c == '$' || c == '^' || c == '*' {
         i += 1
         if c == '*' { return std.text.join(ws2.slice(std.num.min(1, n), n), " ") }
