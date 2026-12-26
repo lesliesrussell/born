@@ -108,6 +108,10 @@ pub struct Sh {
     exe: str
     /// How many command substitutions deep, for `set -x`.
     nest: u64
+    // born-ule
+    /// The last history entry is the command being run, and how many `fc`s deep that is.
+    hist_own: bool
+    fc_deep: u32
     // born-q7l
     /// Completion specifications by command name; `-D`, `-E` and `-I` are the special ones.
     comps: Map<str, Comp>

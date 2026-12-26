@@ -28,7 +28,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - **Semantics**: `set -euo pipefail`, `ERR`/`DEBUG`/`RETURN`/`EXIT` traps, dynamic scoping, `PIPESTATUS`,
   `BASH_REMATCH`, `FUNCNAME`, exported functions.
 - **Interactive**: line editing with emacs keys or, after `set -o vi`, vi's (counts, operators and motions,
-  `.`, `u`, `f`/`t`/`;`, `/` search, `v` to use `$EDITOR`), history (`~/.born_history`, Ctrl-R, `!!`), completion of
+  `.`, `u`, `f`/`t`/`;`, `/` search, `v` to use `$EDITOR`), history (`~/.born_history`, Ctrl-R, `!!`, `fc`), completion of
   commands, files and variables, programmable completion (`complete`, `compgen`, `compopt`; the completion
   scripts of git, docker, cargo and others work), job control, prompt escapes. Startup file: `~/.bornrc`.
 
@@ -39,7 +39,10 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
-- `bind` is accepted but does nothing; `fc` and `suspend` report an error. `read -e` is plain `read`.
+- `bind` is accepted but does nothing; `suspend` reports an error. `read -e` is plain `read`.
+- `fc` is born's own. It takes bash's options (`-l`, `-n`, `-r`, `-e`, `-s old=new`), with these differences: the
+  editor is `$FCEDIT`, `$VISUAL`, `$EDITOR` or `vi`; a number beyond the end of the history is an error; what you edited
+  becomes one history entry; and nothing runs if the editor fails or the file is left empty.
 - Completion differs in small ways: `@` does not split words, a redirection's target completes as a file,
   candidates are listed without a pager, and `complete` prints specifications in the order they were made.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
@@ -69,6 +72,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 | `src/builtins.blood` | Builtin commands |
 | `src/edit.blood` | Prompt, line editor, history |
 | `src/complete.blood` | Completion |
+| `src/fc.blood` | `fc` |
 | `src/vi.blood` | Vi keys |
 | `src/main.blood` | Startup |
 | `tests/run.sh` | The comparison with bash |

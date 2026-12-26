@@ -48,10 +48,8 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         // born-q7l
         "complete" => b_complete(mut sh, av),
         "compopt" => b_compopt(mut sh, av),
-        "fc" => {
-            warn(sh, "fc: not supported; see `history'")
-            1
-        },
+        // born-ule
+        "fc" => b_fc(mut sh, av)?,
         "suspend" => {
             warn(sh, "suspend: cannot suspend: no job control")
             1

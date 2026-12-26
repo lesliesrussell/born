@@ -250,8 +250,8 @@ priv fn vi_alone(mut e: Ed) -> bool needs { Sys } {
     true
 }
 
-/// Opens `$VISUAL`, `$EDITOR` or vi on `text`. Gives the new text, or nothing if the editor failed.
-priv fn edit_text(mut sh: Sh, text: str) -> Option<str> needs { World } {
+/// Opens `with`, or else `$VISUAL`, `$EDITOR` or vi, on `text`. Gives the new text, or nothing if the editor failed.
+priv fn edit_text(mut sh: Sh, text: str, with: str) -> Option<str> needs { World } {
     let t = cs("${std.sys.Env.var("TMPDIR") ?? "/tmp"}/born-edit.XXXXXX")
     let fd = Sys.mkstemp(mut t) ?? -1
     if fd < 0 {
@@ -261,7 +261,8 @@ priv fn edit_text(mut sh: Sh, text: str) -> Option<str> needs { World } {
     puts(fd, "$text\n")
     let _ = Sys.close(fd)
     let path = std.text.from_utf8_lossy(t.view_of()[0..std.bytes.find_byte(t.view_of(), 0, t.len(), 0)])
-    let ed = get_or(sh, "VISUAL", "")
+    let ed = with.clone()
+    if ed.is_empty() { ed = get_or(sh, "VISUAL", "") }
     if ed.is_empty() { ed = get_or(sh, "EDITOR", "") }
     if ed.is_empty() { ed = "vi" }
     let last = sh.last
@@ -321,7 +322,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             if did is .Editor {
                 let _ = Sys.tcsetattr(0, 1, saved)
                 puts(1, "\r\n")
-                if edit_text(mut sh, e.buf) is .Some(t) {
+                if edit_text(mut sh, e.buf, "") is .Some(t) {
                     e.buf = t.clone()
                     puts(1, "$t\r\n")
                     out = .Line(move t)
@@ -590,7 +591,7 @@ priv fn tell_jobs(mut sh: Sh) needs { World } {
 
 /// Read, run, repeat. Gives the exit status.
 priv fn repl(mut sh: Sh) -> i32 needs { World } {
-    let file = get_or(sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history")
+    let file = hist_file(sh)
     let fd = Sys.open(cs(file), O_CLOEXEC, 0) ?? -1
     if fd >= 0 {
         for l in std.text.from_utf8_lossy(slurp(fd)).lines() { sh.hist.push(l.clone()) }
@@ -667,18 +668,26 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         if !sh.hist.is_empty() && sh.hist[sh.hist.len() - 1] == entry && (how.contains("ignoredups") || how.contains("ignoreboth")) { skip = true }
         if !skip && sh.o.history {
             if how.contains("erasedups") { sh.hist.retain { h => h != entry } }
-            if whole(get_or(sh, "HISTSIZE", "")) is .Some(max) { while max > 0 && sh.hist.len() >= max.to_u64() { let _ = sh.hist.try_remove(0) } }
-            let one_line = entry.clone()
-            let h = Sys.open(cs(file), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1
-            if h >= 0 {
-                puts(h, "$one_line\n")
-                let _ = Sys.close(h)
-            }
-            sh.hist.push(move one_line)
+            remember(mut sh, entry)
         }
+        // born-ule
+        sh.hist_own = !skip && sh.o.history
         if guard(mut sh, whole_text) is .Some(code) { return leave(mut sh, code) }
     }
     0
+}
+
+priv fn hist_file(sh: Sh) -> str needs { World } { get_or(sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history") }
+
+/// Adds a command to the history and its file.
+priv fn remember(mut sh: Sh, text: str) needs { World } {
+    if whole(get_or(sh, "HISTSIZE", "")) is .Some(max) { while max > 0 && sh.hist.len() >= max.to_u64() { let _ = sh.hist.try_remove(0) } }
+    let h = Sys.open(cs(hist_file(sh)), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1
+    if h >= 0 {
+        puts(h, "$text\n")
+        let _ = Sys.close(h)
+    }
+    sh.hist.push(text.clone())
 }
 
 /// Runs text at the prompt. `.Some` means the shell should exit.

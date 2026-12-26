@@ -57,6 +57,12 @@ GROUPS = {
         'one two' + E + '0wiZ ' + E + 'w.', 'one two' + E + 'IX' + E + 'x', 'one two' + E + '0w2sX', 'one-x two' + E + '0wdE',
         'hé日本' + E + 'hrz', 'one two' + E + '7|x', 'ab' + E + '3iZ' + E, 'a b' + E + 'ctZ', 'one' + E + '[Dx', 'one\x17two',
         'one two' + E + 'raux', 'one two' + E + '0wCq' + E + 'x']]),
+    # born-ule
+    'fc': ('HISTCONTROL=\nF=$HOME/list\n', '\r', ['p one\rp two a\rp three\r' + k for k in [
+        'fc -l >$F; p "$(<$F)"', 'fc -ln -2 -1 >$F; p "$(<$F)"', 'fc -lr 1 2 >$F; p "$(<$F)"', 'fc -l 2 1 >$F; p "$(<$F)"',
+        'fc -l "p t" >$F; p "$(<$F)"', 'fc -s', 'fc -s two=2 a=b "p tw"', 'fc -s o=0 1\rfc -s', 'fc -s nosuch; p $?', 'fc -e - 1',
+        "fc -e 'sed -i \"\" s/one/EDIT/' 1", 'fc -e true 1 2', 'fc -e false 1; p $?', 'fc -z; p $?', 'fc -e; p $?',
+        "fc -s\rhistory >$F; p \"$(<$F)\"", 'r() { fc -s "$@"; }\rr three=3 "p th"', 'FCEDIT=true\rfc\rfc 1']]),
     'emacs': ('', '\r', ['p ' + k for k in [
         'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',
         'a b' + E + 'bX']]),
@@ -90,13 +96,20 @@ def session(shell, rc, keys):
                     except OSError:
                         return
 
+        def send(b):
+            try:
+                os.write(fd, b)
+            except OSError:
+                with open(home + '/out', 'a') as f:
+                    f.write('SHELL EXITED\n')
+
         until(lambda: b'P> ' in seen, 10)
-        os.write(fd, keys.encode())
+        send(keys.encode())
         until(lambda: False, .6)
         # Whatever is left on the line goes, then a marker shows that the shell still works.
-        os.write(fd, b'\x03')
+        send(b'\x03')
         until(lambda: False, .1)
-        os.write(fd, b'echo END >&9\r')
+        send(b'builtin echo END >&9\r')
 
         def ended():
             with open(home + '/out') as f:
@@ -122,7 +135,7 @@ def main():
             a, b = a.result(), b.result()
             if a != b or 'END' not in b:
                 failed += 1
-                print(f'--- {g} {k!r}\n  bash {a!r}\n  born {b!r}')
+                print(f'--- {g} {k!r}\n  bash {a[-400:]!r}\n  born {b[-400:]!r}')
     print(f'{len(jobs) - failed} passed, {failed} failed (terminal)')
     return 1 if failed or not jobs else 0
 

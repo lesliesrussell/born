@@ -1,0 +1,148 @@
+// born-ule
+/// `fc`: list, edit and run again what the history holds.
+namespace born
+
+priv const FC_USAGE: str = "fc: usage: fc [-e editor] [-lnr] [first] [last] or fc -s [old=new ...] [command]\n"
+
+/// The place in `h` that `spec` names: a number, a distance back from the end, or the start of a command.
+/// `.None` when nothing matches. `h` ends before the `fc` command itself.
+priv fn fc_find(h: Vec<str>, spec: str) -> Option<u64> {
+    let n = h.len()
+    if n == 0 { return .None }
+    if whole(spec) is .Some(k) {
+        if k < 0 { return .Some(std.num.max(n.to_i64() + k, 0).to_u64()) }
+        return if k == 0 || k.to_u64() > n { .None } else { .Some(k.to_u64() - 1) }
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        if h[i].starts_with(spec) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn fc_lost(sh: Sh, spec: str) -> i32 needs { World } {
+    warn(sh, if whole(spec).is_some() { "fc: $spec: history specification out of range" } else { "fc: no command found" })
+    1
+}
+
+/// Runs `text` in place of the `fc` command, in the history too.
+priv fn fc_run(mut sh: Sh, text: str) -> i32 needs { World } fails { Ctl } {
+    if sh.fc_deep >= 16 {
+        warn(sh, "fc: runs itself")
+        return 1
+    }
+    puts(2, "$text\n")
+    if sh.hist_own { let _ = sh.hist.try_pop() }
+    // The command now stands where `fc` stood, so an `fc` inside it does not see it either.
+    let was = sh.hist_own
+    sh.hist_own = was || sh.o.interactive && sh.o.history
+    let how = get_or(sh, "HISTCONTROL", "ignoreboth")
+    let twice = !sh.hist.is_empty() && sh.hist[sh.hist.len() - 1] == text && (how.contains("ignoredups") || how.contains("ignoreboth"))
+    if sh.hist_own && !twice { remember(mut sh, text) }
+    sh.fc_deep += 1
+    let r = try eval_text(mut sh, text, 1)
+    sh.fc_deep -= 1
+    sh.hist_own = false
+    r?
+}
+
+priv fn b_fc(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let list = false
+    let bare = false
+    let back = false
+    let again = false
+    let ed = ""
+    let i: u64 = 1
+    while i < av.len() {
+        let a = av[i].clone()
+        // `-3` is a place in the history, not an option.
+        if a.len() < 2 || a.byte(0) != '-' || is_digit(a.byte(1)) { break }
+        i += 1
+        if a == "--" { break }
+        let k: u64 = 1
+        while k < a.len() {
+            let c = a.byte(k)
+            k += 1
+            match c {
+                'l' => { list = true },
+                'n' => { bare = true },
+                'r' => { back = true },
+                's' => { again = true },
+                'e' => {
+                    ed = if k < a.len() { a[k..].clone() } else { av.get(i) ?? "" }
+                    if k >= a.len() { i += 1 }
+                    if ed.is_empty() {
+                        warn(sh, "fc: -e: option requires an argument")
+                        puts(2, FC_USAGE)
+                        return 2
+                    }
+                    k = a.len()
+                },
+                _ => {
+                    let _ = usage(sh, "fc", "-${std.text.from_scalar(c.to_u32())}: invalid option")
+                    puts(2, FC_USAGE)
+                    return 2
+                },
+            }
+        }
+    }
+    let rest = av.slice(std.num.min(i, av.len()), av.len())
+    // The `fc` being run is the last entry; it does not count.
+    let n = sh.hist.len() - (if sh.hist_own && !sh.hist.is_empty() { 1 } else { 0 })
+    let h = sh.hist.slice(0, n)
+    if again || ed == "-" {
+        let k: u64 = 0
+        while k < rest.len() && rest[k].contains("=") { k += 1 }
+        let spec = rest.get(k) ?? "-1"
+        let .Some(at0) = fc_find(h, spec) else { return fc_lost(sh, spec) }
+        let text = h[at0].clone()
+        for r in rest.slice(0, k) {
+            let e = index_of(r, "=", 0) ?? 0
+            if e > 0 { text = text.replace(r[..e].clone(), r[(e + 1)..].clone()) }
+        }
+        return fc_run(mut sh, text)?
+    }
+    if h.is_empty() {
+        if list { return 0 }
+        return fc_lost(sh, "")
+    }
+    let first = if rest.is_empty() { if list { if n > 16 { n - 16 } else { 0 } } else { n - 1 } } else {
+        let .Some(x) = fc_find(h, rest[0]) else { return fc_lost(sh, rest[0]) }
+        x
+    }
+    let last = if rest.len() > 1 {
+        let .Some(x) = fc_find(h, rest[1]) else { return fc_lost(sh, rest[1]) }
+        x
+    } else if list { n - 1 } else { first }
+    // A range given backwards comes out backwards.
+    if last < first {
+        let t = first
+        first = last
+        last = t
+        back = !back
+    }
+    let picked: Vec<u64> = [j for j in first..(last + 1)]
+    if back { picked = [first + last - j for j in picked] }
+    if list {
+        for j in picked { if !put(1, if bare { "\t ${h[j]}\n" } else { "${j + 1}\t ${h[j]}\n" }) { return 1 } }
+        return 0
+    }
+    if ed.is_empty() { ed = get_or(sh, "FCEDIT", "") }
+    let text = std.text.join([h[j].clone() for j in picked], "\n")
+    let .Some(t) = edit_text(mut sh, text, ed) else { return 1 }
+    if t.trim().is_empty() { return 0 }
+    fc_run(mut sh, t)?
+}
+
+test "fc places" {
+    let h: Vec<str> = ["echo one", "ls", "echo two"]
+    assert fc_find(h, "1") == .Some(0)
+    assert fc_find(h, "-1") == .Some(2)
+    assert fc_find(h, "-9") == .Some(0)
+    assert fc_find(h, "l") == .Some(1)
+    assert fc_find(h, "echo") == .Some(2)
+    assert fc_find(h, "4") == .None
+    assert fc_find(h, "0") == .None
+    assert fc_find(h, "zz") == .None
+}
