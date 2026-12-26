@@ -22,3 +22,5 @@ compgen -A shopt ext; compgen -A setopt no; compgen -A signal SIGT; compgen -k f
 touch aa ab 'a c' .hid; mkdir ad; for o in '-f a' '-d a' '-G a*' '-o dirnames -W zz a' '-o plusdirs -W ac a' '-o filenames -f a' '-f' '-f ./a'; do compgen $o | sort; echo; done
 ### into-array
 compgen -V out -W 'p q'; echo "${out[@]}" ${#out[@]}
+### words-not-globbed
+touch f1 f2; x='*'; compgen -W '$x'; compgen -W '*'; compgen -V 1x -W a; echo $?; compgen; echo $?; complete -W a t; compopt -onospace t; complete -p t; shopt -s nocasematch; compgen -X 'A*' -W 'ab cd'

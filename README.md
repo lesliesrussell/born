@@ -46,7 +46,8 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   becomes one history entry; and nothing runs if the editor fails or the file is left empty. The
   history file keeps the `fc` line as well as the command it ran.
 - Completion differs in small ways: `@` does not split words, a redirection's target completes as a file,
-  candidates are listed without a pager, and `complete` prints specifications in the order they were made.
+  candidates are listed without a pager, `complete` prints specifications in the order they were made, and
+  `-o fullquote` has no effect.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
   transpose in the line editor, and history modifiers such as `!!:s/a/b/` (`!!`, `!$`, `!*`, `!n`, `!text`,
   `!?text?`, `!!:2` and `^a^b^` work).

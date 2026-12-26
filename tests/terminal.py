@@ -38,15 +38,29 @@ WORDS = r'''f() { { printf '%q pt=%s cw=%s 1=%q 2=%q 3=%q' "$COMP_LINE" "$COMP_P
 complete -F f foo
 '''
 FILES = ['one file.txt', 'sub dir/in side', 'dir1/f1.txt', 'dir1/f2.log', 'x.txt', 'x.log', "q'uote", 'dol$lar',
-         'a(b)c', 'é1', '.hid', 'un=eq', 'co:lon']
+         'a(b)c', 'é1', '.hid', 'un=eq', 'co:lon', 'odd/wt\t`touch PWN`', 'odd/tick`touch PWN`', 'odd/d$\n$(touch PWN)z', 'odd/g!!z']
 
+CHECK = '\t\r[ -e PWN ] && p PWNED'
+SLOW = r'''_a() { while :; do :; done; }; complete -F _a a; _b() { sleep 20; }; complete -F _b b
+_c() { x=$(sleep 20); }; complete -F _c c
+'''
+
+# A case is the keys to type, or a pair of those and what born must record where bash is no model.
 GROUPS = {
+    # File names that hold commands stay file names.
+    'names': ('', '\r', [
+        ('p "$HOME/odd/w' + CHECK, '<HOME/odd/wt\t`touch PWN`>\nEND\n'), ('p "odd/w' + CHECK, '<odd/wt\t`touch PWN`>\nEND\n'),
+        ('p "odd/t' + CHECK, '<odd/tick`touch PWN`>\nEND\n'), ('p $HOME/odd/t' + CHECK, '<HOME/odd/tick`touch PWN`>\nEND\n'),
+        ('p "odd/d' + CHECK, '<odd/d$\n$(touch PWN)z>\nEND\n'), ('p "; touch PWN2; "\rp "odd/g' + CHECK, '<; touch PWN2; >\n<odd/g!!z>\nEND\n'),
+        "p 'odd/t" + CHECK, 'p odd/g' + CHECK]),
+    'stuck': (SLOW, '\r', ['a x\t\0\x03\0p alive', ('b x\t\0\x03\0p alive', '<alive>\nEND\n'), 'c x\t\0\x03\0p alive',
+        "COMP_WORDBREAKS=' '\ra >\t\0\x03\0p alive", "COMP_WORDBREAKS=' '\ra x>y\t\0\x03\0p alive"]),
     'tab': (COMPLETE, '\t\r', [
         'w al', 'w tw', 'w --l', 'wn al', 'wn be', 'ff x.t', 'ff sub', 'fn sub', 'fn dir1/f1', 'fn one\\ ', 'dd dir',
         'dd sub', 'cc ', 'dyn lo', 'def x.t', 'none x', 'px o', 'xx x', 'lp ', 'lp --color=', 'lp --color=r', 'nq ',
         'p one\\ ', 'p "one ', "p 'one ", 'p su', 'p sub\\ dir/', 'p "sub dir/', 'p q', 'p "q', 'p dol', 'p "dol', "p 'dol",
         'p a\\(', 'p é', 'p .h', 'p un=', 'p co:', 'p $MYVA', 'p ${MYVA', 'p "$MYVA', 'p ~/x.t', 'p $HOME/x.t',
-        'p dir1/f1 x.t', 'p --file=x.t', 'p nosuch', 'p "x.t"\x02', 'p x.tzz\x02\x02']),
+        'p dir1/f1 x.t', 'p --file=x.t', 'p "$HOME/one', 'p "$HOME/sub', 'p "$HOME/sub\t', 'p "sub', 'p "sub\t', 'p "sub dir"/', 'fn "sub\t', 'def "$HOME/one', 'p nosuch', 'p "x.t"\x02', 'p x.tzz\x02\x02']),
     'words': (WORDS, '\t', [
         'foo ', 'foo a b', 'foo --x=', 'foo --x=y', 'foo --x= ', 'foo a:b', 'foo "a b', 'foo "a b" c', "foo 'x", 'ls; foo q',
         'ls | foo q', 'x=1 foo q', '/bin/foo q', 'foo a\\ b', 'foo a  bb  cc\x1bb\x1bb', 'foo abc\x02\x02', 'foo "a:b',
@@ -135,13 +149,17 @@ def session(shell, rc, keys):
 
 def main():
     want = sys.argv[1] if len(sys.argv) > 1 else ''
-    jobs = [(g, k, rc, k + end) for g, (rc, end, ks) in GROUPS.items() for k in ks if want in g]
+    jobs = []
+    for g, (rc, end, cases) in GROUPS.items():
+        for c in cases if want in g else []:
+            keys, expected = c if isinstance(c, tuple) else (c, None)
+            jobs.append((g, keys, rc, keys + end, expected))
     failed = 0
     with ThreadPoolExecutor(int(os.environ.get('JOBS', 8))) as ex:
-        ref = [ex.submit(session, BASH, rc, keys) for _, _, rc, keys in jobs]
-        got = [ex.submit(session, BORN, rc, keys) for _, _, rc, keys in jobs]
-        for (g, k, _, _), a, b in zip(jobs, ref, got):
-            a, b = a.result(), b.result()
+        ref = [ex.submit(session, BASH, rc, keys) if want is None else want for _, _, rc, keys, want in jobs]
+        got = [ex.submit(session, BORN, rc, keys) for _, _, rc, keys, _ in jobs]
+        for (g, k, _, _, _), a, b in zip(jobs, ref, got):
+            a, b = a if isinstance(a, str) else a.result(), b.result()
             if a != b or 'END' not in b:
                 failed += 1
                 print(f'--- {g} {k!r}\n  bash {a[-400:]!r}\n  born {b[-400:]!r}')
