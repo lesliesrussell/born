@@ -95,8 +95,13 @@ priv fn child_init(mut sh: Sh) needs { World } {
 
 /// The rest of a forked child's life: run `c`, then exit with its status.
 priv fn run_child(mut sh: Sh, c: Cmd) needs { World } {
-    child_init(mut sh)
+    // A loop outside is out of reach. (`$(..)` is different: `break` there ends the substitution.)
     sh.loops = 0
+    run_subst(mut sh, c)
+}
+
+priv fn run_subst(mut sh: Sh, c: Cmd) needs { World } {
+    child_init(mut sh)
     let code = try { child_body(mut sh, c)? } catch {
         Ctl.Exit(n) => n,
         Ctl.Return(n) => n,
@@ -549,6 +554,10 @@ priv fn do_assign(mut sh: Sh, a: Assign) needs { World } fails { Ctl } {
             if sh.o.xtrace { trace(mut sh, "${a.name}${if a.append { "+=" } else { "=" }}${if v.is_empty() { "" } else { quote_needed(v) }}")? }
             if a.idx is .Some(k) {
                 let key = expand_str(mut sh, k)?
+                if k.ps.is_empty() {
+                    warn(sh, "${a.name}[]: bad array subscript")
+                    fail .Discard(1)
+                }
                 set_elem(mut sh, a.name, key, move v, a.append)?
             } else if a.append {
                 append(mut sh, a.name, v)?
@@ -996,6 +1005,13 @@ priv fn claim(mut sh: Sh, fd: i32) -> bool needs { Sys } {
     false
 }
 
+/// Is `fd` one of ours, which to the script is closed?
+priv fn ours(sh: Sh, fd: i32) -> bool {
+    if fd < 10 { return false }
+    for p in sh.parks { if p.old == fd { return true } }
+    fd == sh.tty
+}
+
 /// Saves `fd` before it is replaced. False when there is no room to save it.
 priv fn park(mut sh: Sh, fd: i32, mark: u64) -> bool needs { Sys } {
     for i in mark..sh.parks.len() { if sh.parks[i].fd == fd { return true } }
@@ -1089,7 +1105,7 @@ priv fn redirect_all(mut sh: Sh, rs: Vec<Redir>, mark: u64) -> bool needs { Worl
             let mv = t.ends_with("-")
             if whole(if mv { t[..(t.len() - 1)].clone() } else { t.clone() }) is .Some(n) {
                 let from = n.to_i32()
-                if (Sys.fcntl(from, 1, 0) ?? -1) < 0 {
+                if ours(sh, from) || (Sys.fcntl(from, 1, 0) ?? -1) < 0 {
                     warn(sh, "$t: Bad file descriptor")
                     return false
                 }

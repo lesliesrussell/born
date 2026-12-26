@@ -458,11 +458,7 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
     let assoc = is_assoc(sh, name)
     let k: i64 = 0
     if !assoc {
-        if key.trim().is_empty() {
-            warn(sh, "$name[$key]: bad array subscript")
-            fail .Discard(1)
-        }
-        k = arith(mut sh, key)?
+        k = if key.trim().is_empty() { 0 } else { arith(mut sh, key)? }
     } else if key.is_empty() {
         warn(sh, "$name[]: bad array subscript")
         fail .Discard(1)
