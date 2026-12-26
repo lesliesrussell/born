@@ -1157,9 +1157,7 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
                 st = 1
                 continue
             }
-            let raw = a[(e + 1)..c].clone()
-            // Text that names a command is left as it is; it must not run from here.
-            key = .Some(if raw.contains("$$(") || raw.contains("`") { move raw } else { open_key(mut sh, raw)? })
+            key = .Some(open_key(sh, a[(e + 1)..c].clone()))
             if c == e + 1 {
                 warn(sh, "$name[]: bad array subscript")
                 st = 1
@@ -1264,13 +1262,29 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
 }
 
 // born-1iy
-/// Expands `$` in a subscript that reached a builtin as text.
-priv fn open_key(mut sh: Sh, k: str) -> str needs { World } fails { Ctl } {
-    if !k.contains("$$") { return k.clone() }
-    let q = new_parser(k.clone(), sh.line)
-    let ps = try { parts(mut q, M_HERE, true)? } catch { Syn.More { .. } => [], Syn.Bad { .. } => [] }
-    if ps.is_empty() { return k.clone() }
-    expand_as(mut sh, ps, P_TEXT, false)?
+/// Puts in the values of `$name` and `${name}` in a subscript that reached a builtin as text.
+/// Nothing else is expanded: such text may come from anywhere, and must not run or assign anything.
+priv fn open_key(sh: Sh, k: str) -> str needs { World } {
+    let out = ""
+    let i: u64 = 0
+    while i < k.len() {
+        let next = step(k, i)
+        if k.byte(i) == '$' && next < k.len() {
+            let brace = k.byte(next) == '{'
+            let a = if brace { next + 1 } else { next }
+            let b = a
+            while b < k.len() && is_name(k.byte(b)) { b += 1 }
+            let name = k[a..b].clone()
+            if valid_name(name) && (!brace || b < k.len() && k.byte(b) == '}') {
+                out.push(get_or(sh, name, ""))
+                i = if brace { b + 1 } else { b }
+                continue
+            }
+        }
+        out.push(k[i..next])
+        i = next
+    }
+    out
 }
 
 /// Where the subscript that opens at `open` closes, given that `=`, `+=` or nothing follows; otherwise 0.
@@ -1339,7 +1353,7 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         if a.ends_with("]") && index_of(a, "[", 0) is .Some(b) {
             let n = a[..b].clone()
             let k = a[(b + 1)..(a.len() - 1)].clone()
-            if is_assoc(sh, n) { k = open_key(mut sh, k)? }
+            k = open_key(sh, k)
             if k == "@" || k == "*" {
                 if is_assoc(sh, n) { let _ = unset_elem(mut sh, n, k)? } else { let _ = unset_var(mut sh, n, false)? }
             } else if !k.is_empty() && !unset_elem(mut sh, n, k)? {

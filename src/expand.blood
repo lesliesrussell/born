@@ -637,12 +637,11 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         for x in g.vals { v.push(x.clone()) }
         let n = v.len().to_i64()
         let from = if off < 0 { off + n } else { off }
-        if from > n { return }
+        if from < 0 || from > n { return }
         if len < 0 {
             warn(sh, "${std.text.show(len).trim()}: substring expression < 0")
             fail .Discard(1)
         }
-        if from < 0 { return }
         let out: Vec<str> = []
         let i = from
         while i < n && i - from < len {
