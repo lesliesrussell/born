@@ -26,7 +26,8 @@ require the same output and exit status.
   `shopt`, `jobs`/`fg`/`bg`/`wait -n`, `pushd`/`popd` and the rest. `help` lists them.
 - **Semantics**: `set -euo pipefail`, `ERR`/`DEBUG`/`RETURN`/`EXIT` traps, dynamic scoping, `PIPESTATUS`,
   `BASH_REMATCH`, `FUNCNAME`, exported functions.
-- **Interactive**: line editing with emacs keys, history (`~/.born_history`, Ctrl-R, `!!`), completion of
+- **Interactive**: line editing with emacs keys or, after `set -o vi`, vi's (counts, operators and motions,
+  `.`, `u`, `f`/`t`/`;`, `/` search, `v` to use `$EDITOR`), history (`~/.born_history`, Ctrl-R, `!!`), completion of
   commands, files and variables, job control, prompt escapes. Startup file: `~/.bornrc`.
 
 ## What differs from bash
@@ -36,8 +37,8 @@ require the same output and exit status.
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
 - `declare -f` and `type` print a function as it was written, not reformatted.
-- `bind`, `complete` and `compopt` are accepted but do nothing; `fc` and `suspend` report an error. There is
-  no vi editing mode, and `read -e` is plain `read`.
+- `bind`, `complete` and `compopt` are accepted but do nothing; `fc` and `suspend` report an error. `read -e`
+  is plain `read`.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
   transpose in the line editor, and history modifiers such as `!!:s/a/b/` (`!!`, `!$`, `!*`, `!n`, `!text`,
   `!?text?`, `!!:2` and `^a^b^` work).
@@ -64,6 +65,7 @@ require the same output and exit status.
 | `src/exec.blood` | Running commands: redirections, pipelines, jobs, traps, `[[ ]]` |
 | `src/builtins.blood` | Builtin commands |
 | `src/edit.blood` | Prompt, line editor, history, completion |
+| `src/vi.blood` | Vi keys |
 | `src/main.blood` | Startup |
 | `tests/run.sh` | The comparison with bash |
 | `tests/cases/*.sh` | Snippets compared with bash; add one as `### name` followed by script |
