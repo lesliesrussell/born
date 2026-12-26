@@ -1,0 +1,844 @@
+// born-anb
+/// Word expansion: parameters, substitutions, splitting and globbing.
+namespace born
+
+struct Fld { text: str, pat: str, glob: bool }
+
+// What `Acc.pat` holds: nothing, a glob pattern, a replacement template, or a regex.
+const P_TEXT: u8 = 0
+const P_PAT: u8 = 1
+const P_TMPL: u8 = 2
+const P_REGEX: u8 = 3
+
+/// Fields being built. `some`: the current field exists even if it's empty.
+struct Acc { out: Vec<Fld>, text: str, pat: str, some: bool, glob: bool, split: bool, ws: bool, mode: u8, ifs: str }
+
+priv fn new_acc(sh: Sh, split: bool, mode: u8) -> Acc needs { World } {
+    Acc { out: [], text: "", pat: "", some: false, glob: false, split, ws: false, mode, ifs: get_or(sh, "IFS", " \t\n") }
+}
+
+priv fn finish(mut a: Acc) {
+    a.out.push(Fld { text: std.mem.take(mut a.text), pat: std.mem.take(mut a.pat), glob: a.glob })
+    a.some = false
+    a.glob = false
+}
+
+priv fn add_quoted(mut a: Acc, s: str) {
+    a.some = true
+    a.ws = false
+    a.text.push(s)
+    match a.mode {
+        P_PAT => a.pat.push(pat_quote(s)),
+        P_TMPL => a.pat.push(s.replace("\\", "\\\\").replace("&", "\\&")),
+        P_REGEX => a.pat.push(regex_quote(s)),
+        _ => {},
+    }
+}
+
+priv fn regex_quote(s: str) -> str {
+    let out = ""
+    let st: u64 = 0
+    for i in 0..s.len() {
+        match s.byte(i) {
+            '.' | '[' | ']' | '(' | ')' | '*' | '+' | '?' | '{' | '}' | '|' | '^' | '$' | '\\' => {
+                out.push(s[st..i])
+                out.push("\\")
+                st = i
+            },
+            _ => {},
+        }
+    }
+    out.push(s[st..])
+    out
+}
+
+/// Text that isn't quoted: its glob characters are live, but it isn't split.
+priv fn add_plain(mut a: Acc, s: str) {
+    if s.is_empty() { return }
+    a.some = true
+    a.ws = false
+    a.text.push(s)
+    if a.mode != P_TEXT { a.pat.push(s) }
+    if !a.glob { for i in 0..s.len() { match s.byte(i) { '*' | '?' | '[' | '(' => { a.glob = true }, _ => {} } } }
+}
+
+/// The result of an unquoted expansion: split on `IFS`.
+priv fn add_split(mut a: Acc, s: str) {
+    if !a.split || a.ifs.is_empty() {
+        add_plain(mut a, s)
+        return
+    }
+    let st: u64 = 0
+    let ifs = a.ifs.clone()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let sep = false
+        if c < 128 { for k in 0..ifs.len() { if ifs.byte(k) == c { sep = true } } }
+        if !sep {
+            i += 1
+            continue
+        }
+        if i > st { add_plain(mut a, s[st..i]) }
+        st = i + 1
+        i += 1
+        if c == ' ' || c == '\t' || c == '\n' {
+            if a.some {
+                finish(mut a)
+                a.ws = true
+            }
+        } else if a.some {
+            finish(mut a)
+            a.ws = false
+        } else if a.ws {
+            a.ws = false
+        } else {
+            finish(mut a)
+        }
+    }
+    if st < s.len() { add_plain(mut a, s[st..]) }
+}
+
+priv fn add_value(mut a: Acc, s: str, q: bool) { if q { add_quoted(mut a, s) } else { add_split(mut a, s) } }
+
+// ---- entry points ----
+
+priv fn simple_lit(w: Word) -> bool {
+    if w.ps.len() != 1 { return false }
+    match w.ps[0] {
+        .Lit(s) => {
+            for i in 0..s.len() { match s.byte(i) { '*' | '?' | '[' | '(' | '\\' => { return false }, _ => {} } }
+            true
+        },
+        .Quo(_) => true,
+        _ => false,
+    }
+}
+
+priv fn lit_of(w: Word) -> str { match w.ps[0] { .Lit(s) | .Quo(s) => s.clone(), _ => "" } }
+
+/// Full expansion of one word onto the end of `out`.
+priv fn expand_fields(mut sh: Sh, w: Word, mut out: Vec<str>) needs { World } fails { Ctl } {
+    if simple_lit(w) {
+        out.push(lit_of(w))
+        return
+    }
+    let a = new_acc(sh, true, P_PAT)
+    ex_parts(mut sh, w.ps, mut a, false, false)?
+    if a.some { finish(mut a) }
+    for f in a.out {
+        if f.glob && !sh.o.noglob && is_glob(f.pat, sh.so.extglob) {
+            let hits = glob(sh, f.pat)
+            if hits.is_empty() {
+                if sh.so.failglob {
+                    warn(sh, "no match: ${f.text}")
+                    fail .Discard(1)
+                }
+                if !sh.so.nullglob { out.push(f.text.clone()) }
+            } else {
+                out.append_move(move hits)
+            }
+        } else {
+            out.push(f.text.clone())
+        }
+    }
+}
+
+priv fn expand_as(mut sh: Sh, ps: Vec<Part>, mode: u8, q: bool) -> str needs { World } fails { Ctl } {
+    let a = new_acc(sh, false, mode)
+    ex_parts(mut sh, ps, mut a, q, false)?
+    if mode == P_TEXT { std.mem.take(mut a.text) } else { std.mem.take(mut a.pat) }
+}
+
+priv fn expand_str(mut sh: Sh, w: Word) -> str needs { World } fails { Ctl } {
+    if w.ps.is_empty() { return "" }
+    if w.ps.len() == 1 { if w.ps[0] is .Lit(s) | .Quo(s) { return s.clone() } }
+    expand_as(mut sh, w.ps, P_TEXT, false)?
+}
+
+priv fn expand_pat(mut sh: Sh, w: Word) -> str needs { World } fails { Ctl } { expand_as(mut sh, w.ps, P_PAT, false)? }
+
+priv fn expand_arith(mut sh: Sh, w: Word) -> i64 needs { World } fails { Ctl } {
+    let s = if w.ps.len() == 1 && w.ps[0] is .Lit(_) { lit_of(w) } else { expand_as(mut sh, w.ps, P_TEXT, true)? }
+    arith(mut sh, s)?
+}
+
+/// `q`: inside double quotes. `sl`: split literals too, as in `${x:-a b}`.
+priv fn ex_parts(mut sh: Sh, ps: Vec<Part>, mut a: Acc, q: bool, sl: bool) needs { World } fails { Ctl } {
+    for x in ps {
+        match x {
+            .Lit(s) => if q { add_quoted(mut a, s) } else if sl { add_split(mut a, s) } else { add_plain(mut a, s) },
+            .Quo(s) => add_quoted(mut a, s),
+            .Dq(inner) => {
+                // `"$@"` with no arguments is no field at all.
+                let only_at = inner.len() == 1 && inner[0] is .Param(p) && (p.name == "@" || p.idx is .At) && p.op != 'L'
+                if !only_at { add_quoted(mut a, "") }
+                ex_parts(mut sh, inner, mut a, true, false)?
+            },
+            .Param(p) => ex_param(mut sh, p, mut a, q)?,
+            .Cmd(body) => {
+                let s = capture(mut sh, body.view())?
+                add_value(mut a, s, q)
+            },
+            .Arith(inner) => {
+                let e = expand_as(mut sh, inner, P_TEXT, true)?
+                let v = arith(mut sh, e)?
+                add_value(mut a, "$v", q)
+            },
+            .Proc { input, body } => {
+                let s = proc_sub(mut sh, input, body.view())?
+                add_quoted(mut a, s)
+            },
+            .Tilde(user) => add_quoted(mut a, tilde_dir(sh, user)),
+            .Asg(asg) => {
+                let g = asg.view()
+                if g.val is .One(w) {
+                    let v = expand_str(mut sh, w)?
+                    add_quoted(mut a, "${g.name}=$v")
+                }
+            },
+        }
+    }
+}
+
+priv fn tilde_dir(sh: Sh, user: str) -> str needs { World } {
+    if user.is_empty() { return get_or(sh, "HOME", "~") }
+    if user == "+" { return get_or(sh, "PWD", "~+") }
+    if user == "-" { return get_or(sh, "OLDPWD", "~-") }
+    if user == "root" { return if is_dir("/var/root") { "/var/root" } else { "/root" } }
+    for d in ["/Users", "/home"] { if is_dir("$d/$user") { return "$d/$user" } }
+    "~$user"
+}
+
+// ---- parameters ----
+
+priv fn random(mut sh: Sh) -> i64 {
+    sh.rnd = sh.rnd.wrapping_mul(1103515245).wrapping_add(12345)
+    ((sh.rnd >> 16) & 32767).to_i64()
+}
+
+/// Any parameter by name: variables, positionals and the special ones.
+priv fn lookup(mut sh: Sh, name: str) -> Option<str> needs { World } {
+    if name.is_empty() { return .None }
+    let c = name.byte(0)
+    if is_name0(c) {
+        if c == 'R' && name == "RANDOM" && !sh.vars.contains_str(name) { return .Some("${random(mut sh)}") }
+        if c == 'S' && name == "SRANDOM" { return .Some("${random(mut sh) * 65536 + random(mut sh)}") }
+        if c == '_' && name == "_" { return .Some(sh.last_arg.clone()) }
+        return get(sh, name)
+    }
+    if is_digit(c) {
+        let n = (whole(name) ?? 0).to_u64()
+        if n == 0 { return .Some(sh.arg0.clone()) }
+        return sh.args.get_cloned(n - 1)
+    }
+    match c {
+        '?' => .Some("${sh.last}"),
+        '#' => .Some("${sh.args.len()}"),
+        '$' => .Some("${sh.pid}"),
+        '!' => if sh.bgpid == 0 { .None } else { .Some("${sh.bgpid}") },
+        '-' => .Some(opt_flags(sh)),
+        '@' | '*' => if sh.args.is_empty() { .None } else { .Some(std.text.join(sh.args, " ")) },
+        _ => .None,
+    }
+}
+
+/// `name[key]` with an already evaluated key.
+priv fn elem(sh: Sh, name: str, key: str) -> Option<str> needs { World } {
+    let t = deref(sh, name)
+    if sh.vars.contains_str(t) { return get_elem_raw(sh, t, key) }
+    if dynamic_list(sh, t) is .Some(l) {
+        let k = whole(key) ?? 0
+        let n = l.len().to_i64()
+        let i = if k < 0 { k + n } else { k }
+        return if i >= 0 && i < n { .Some(l[i.to_u64()].clone()) } else { .None }
+    }
+    if key == "0" { get(sh, t) } else { .None }
+}
+
+priv fn sub_key(mut sh: Sh, name: str, ps: Vec<Part>) -> str needs { World } fails { Ctl } {
+    let k = expand_as(mut sh, ps, P_TEXT, false)?
+    if is_assoc(sh, name) { k } else { "${arith(mut sh, k)?}" }
+}
+
+/// One parameter's value or values, before operators.
+struct Got { multi: bool, star: bool, set: bool, vals: Vec<str>, name: str, key: Option<str> }
+
+priv fn fetch(mut sh: Sh, name: str, idx: Idx) -> Got needs { World } fails { Ctl } {
+    if name == "@" || name == "*" { return Got { multi: true, star: name == "*", set: !sh.args.is_empty(), vals: sh.args.clone(), name: name.clone(), key: .None } }
+    match idx {
+        .At | .Star => {
+            let v = values(sh, name)
+            Got { multi: true, star: idx is .Star, set: !v.is_empty(), vals: move v, name: name.clone(), key: .None }
+        },
+        .Sub(ps) => {
+            let k = sub_key(mut sh, name, ps)?
+            let v = elem(sh, name, k)
+            Got { multi: false, star: false, set: v.is_some(), vals: [v ?? ""], name: name.clone(), key: .Some(move k) }
+        },
+        .No => {
+            let v = lookup(mut sh, name)
+            Got { multi: false, star: false, set: v.is_some(), vals: [v ?? ""], name: name.clone(), key: .None }
+        },
+    }
+}
+
+priv fn fetch_param(mut sh: Sh, p: Param) -> Got needs { World } fails { Ctl } {
+    if !p.ind { return fetch(mut sh, p.name, p.idx)? }
+    if has_flag(sh, p.name, F_REF) {
+        let t = deref(sh, p.name)
+        return Got { multi: false, star: false, set: true, vals: [t.clone()], name: move t, key: .None }
+    }
+    let g = fetch(mut sh, p.name, p.idx)?
+    let t = if g.vals.is_empty() { "" } else { g.vals[0].clone() }
+    if t.is_empty() {
+        if p.op == 0 || !g.set && !(p.op == '-' || p.op == '+' || p.op == '=' || p.op == '?') {
+            warn(sh, "${p.name}: invalid indirect expansion")
+            fail .Discard(1)
+        }
+        return Got { multi: false, star: false, set: false, vals: [""], name: move t, key: .None }
+    }
+    if t.ends_with("]") && index_of(t, "[", 0) is .Some(b) {
+        let inner = t[(b + 1)..(t.len() - 1)].clone()
+        let idx: Idx = if inner == "@" { .At } else if inner == "*" { .Star } else { .Sub([.Lit(move inner)]) }
+        return fetch(mut sh, t[..b].clone(), idx)?
+    }
+    let c = t.byte(0)
+    if !valid_name(t) && !(t.len() == 1 && !is_name(c)) && whole(t).is_none() {
+        warn(sh, "$t: invalid variable name")
+        fail .Discard(1)
+    }
+    fetch(mut sh, t, .No)?
+}
+
+priv fn ifs0(a: Acc) -> str { if a.ifs.is_empty() { "" } else { a.ifs[..step(a.ifs, 0)].clone() } }
+
+priv fn emit(mut a: Acc, g: Got, vals: Vec<str>, q: bool) {
+    if !g.multi {
+        add_value(mut a, vals[0], q)
+        return
+    }
+    if q && g.star || !a.split {
+        let sep = if g.star { ifs0(a) } else { " " }
+        if vals.is_empty() { return }
+        add_value(mut a, std.text.join(vals, sep), q)
+        return
+    }
+    for i in 0..vals.len() {
+        if i > 0 && a.some {
+            finish(mut a)
+            a.ws = false
+        }
+        add_value(mut a, vals[i], q)
+    }
+}
+
+priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fails { Ctl } {
+    if p.op == 0 && !p.ind && p.idx is .No && p.name != "@" && p.name != "*" {
+        // Plain `$name`.
+        if lookup(mut sh, p.name) is .Some(v) {
+            add_value(mut a, v, q)
+        } else if sh.o.nounset {
+            unbound(sh, p.name)?
+        }
+        return
+    }
+    if p.op == 'B' {
+        warn(sh, "$${${p.name}}: bad substitution")
+        fail .Discard(1)
+    }
+    if p.op == 'N' {
+        let names = [n.clone() for n in sh.vars.keys_view() if n.starts_with(p.name)]
+        names.sort()
+        emit(mut a, Got { multi: true, star: !p.dbl, set: true, vals: [], name: "", key: .None }, names, q)
+        return
+    }
+    if p.op == 'K' {
+        emit(mut a, Got { multi: true, star: p.idx is .Star, set: true, vals: [], name: "", key: .None }, keys(sh, p.name), q)
+        return
+    }
+    let g = fetch_param(mut sh, p)?
+    match p.op {
+        'L' => {
+            if !g.set && !g.multi && sh.o.nounset { unbound(sh, p.name)? }
+            let n = if g.multi { g.vals.len() } else { g.vals[0].char_count() }
+            add_value(mut a, "$n", q)
+            return
+        },
+        '-' | '=' | '?' | '+' => {
+            let has = g.set && !(p.colon && if g.multi { g.vals.is_empty() || g.vals.len() == 1 && g.vals[0].is_empty() } else { g.vals[0].is_empty() })
+            if p.op == '+' {
+                if has { ex_parts(mut sh, p.arg, mut a, q, true)? }
+                return
+            }
+            if has {
+                emit(mut a, g, g.vals, q)
+                return
+            }
+            if p.op == '-' {
+                ex_parts(mut sh, p.arg, mut a, q, true)?
+                return
+            }
+            let v = expand_as(mut sh, p.arg, P_TEXT, q)?
+            if p.op == '?' {
+                warn(sh, "${p.name}: ${if v.is_empty() { if p.colon { "parameter null or not set" } else { "parameter not set" } } else { v.clone() }}")
+                fail .Exit(fatal(sh))
+            }
+            if !valid_name(g.name) {
+                warn(sh, "$$${g.name}: cannot assign in this way")
+                fail .Discard(1)
+            }
+            if g.key is .Some(k) { set_elem(mut sh, g.name, k, v.clone(), false)? } else { set(mut sh, g.name, v.clone())? }
+            add_value(mut a, v, q)
+            return
+        },
+        _ => {},
+    }
+    if !g.set && !g.multi && sh.o.nounset { unbound(sh, p.name)? }
+    if p.op == 0 {
+        emit(mut a, g, g.vals, q)
+        return
+    }
+    if p.op == 's' {
+        substring(mut sh, p, g, mut a, q)?
+        return
+    }
+    if p.op == '@' {
+        transform(mut sh, p, g, mut a, q)?
+        return
+    }
+    if !g.set { return }
+    let pat = expand_as(mut sh, p.arg, P_PAT, false)?
+    let tmpl = if p.op == '/' { expand_as(mut sh, p.arg2, P_TMPL, false)? } else { "" }
+    let out: Vec<str> = []
+    for v in g.vals {
+        out.push(match p.op {
+            '#' => strip_front(v, pat, p.dbl, false),
+            '%' => strip_back(v, pat, p.dbl),
+            '^' | ',' => recase(v, pat, p.op == '^', p.dbl),
+            _ => replace_pat(v, pat, tmpl, p.dbl, p.anchor, sh.so.nocasematch),
+        })
+    }
+    emit(mut a, g, out, q)
+}
+
+priv fn unbound(sh: Sh, name: str) needs { Sys } fails { Ctl } {
+    warn(sh, "${if is_digit(name.byte(0)) { "$$$name" } else { name.clone() }}: unbound variable")
+    fail .Exit(fatal(sh))
+}
+
+priv fn pat_is_plain(p: str) -> bool {
+    let i: u64 = 0
+    while i < p.len() {
+        match p.byte(i) {
+            '\\' => { i += 1 },
+            '*' | '?' | '[' | '(' => { return false },
+            _ => {},
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn strip_front(s: str, p: str, long: bool, fold: bool) -> str {
+    if p.is_empty() { return s.clone() }
+    if pat_is_plain(p) {
+        let t = pat_plain(p)
+        return if s.starts_with(t) { s[t.len()..].clone() } else { s.clone() }
+    }
+    let k = if long { s.len() } else { 0 }
+    while true {
+        if s.is_char_boundary(k) && match_at(p, 0, s, 0, k, fold) { return s[k..].clone() }
+        if long { if k == 0 { break } } else if k >= s.len() { break }
+        k = if long { k - 1 } else { k + 1 }
+    }
+    s.clone()
+}
+
+priv fn strip_back(s: str, p: str, long: bool) -> str {
+    if p.is_empty() { return s.clone() }
+    if pat_is_plain(p) {
+        let t = pat_plain(p)
+        return if s.ends_with(t) { s[..(s.len() - t.len())].clone() } else { s.clone() }
+    }
+    let k = if long { 0 } else { s.len() }
+    while true {
+        if s.is_char_boundary(k) && match_at(p, 0, s, k, s.len(), false) { return s[..k].clone() }
+        if long { if k >= s.len() { break } } else if k == 0 { break }
+        k = if long { k + 1 } else { k - 1 }
+    }
+    s.clone()
+}
+
+priv fn recase(s: str, pat: str, up: bool, all: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let e = step(s, i)
+        let c = s[i..e].clone()
+        if (all || i == 0) && (pat.is_empty() || matches(pat, c, false)) { out.push(if up { c.upper() } else { c.lower() }) } else { out.push(c) }
+        i = e
+    }
+    out
+}
+
+/// Fills a template: `&` is the matched text.
+priv fn fill(t: str, hit: str, mut out: str) {
+    let st: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == '\\' && i + 1 < t.len() && (t.byte(i + 1) == '\\' || t.byte(i + 1) == '&') {
+            out.push(t[st..i])
+            st = i + 1
+            i += 1
+        } else if c == '&' {
+            out.push(t[st..i])
+            out.push(hit)
+            st = i + 1
+        }
+        i += 1
+    }
+    out.push(t[st..])
+}
+
+priv fn replace_pat(s: str, pat: str, tmpl: str, all: bool, anchor: u8, fold: bool) -> str {
+    let out = ""
+    if pat.is_empty() {
+        if anchor == '#' { fill(tmpl, "", mut out) }
+        out.push(s)
+        if anchor == '%' { fill(tmpl, "", mut out) }
+        return out
+    }
+    let plain = pat_is_plain(pat) && !fold
+    let needle = if plain { pat_plain(pat) } else { "" }
+    let i: u64 = 0
+    let st: u64 = 0
+    while i <= s.len() {
+        let e: Option<u64> = .None
+        if plain {
+            if anchor == 0 {
+                let f = s.find_from(needle, i) ?? std.u64.MAX
+                if f == std.u64.MAX { break }
+                i = f
+                e = .Some(f + needle.len())
+            } else {
+                if anchor == '%' {
+                    if !s.ends_with(needle) { break }
+                    i = s.len() - needle.len()
+                } else if !s.starts_with(needle) {
+                    break
+                }
+                e = .Some(i + needle.len())
+            }
+        } else {
+            let k = s.len()
+            while true {
+                if s.is_char_boundary(k) && match_at(pat, 0, s, i, k, fold) {
+                    e = .Some(k)
+                    break
+                }
+                if k == i || anchor == '%' { break }
+                k -= 1
+            }
+        }
+        if e is .Some(k) && (k > i || i == 0 && s.is_empty()) {
+            out.push(s[st..i])
+            fill(tmpl, s[i..k].clone(), mut out)
+            st = k
+            i = k
+            if !all || s.is_empty() { break }
+        } else {
+            if anchor == '#' || i >= s.len() { break }
+            i = step(s, i)
+        }
+    }
+    if st < s.len() { out.push(s[st..]) }
+    out
+}
+
+priv fn char_at(s: str, n: u64) -> u64 {
+    if s.is_ascii() { return std.num.min(n, s.len()) }
+    let i: u64 = 0
+    for _ in 0..n {
+        if i >= s.len() { break }
+        i = step(s, i)
+    }
+    i
+}
+
+priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { World } fails { Ctl } {
+    let e1 = expand_as(mut sh, p.arg, P_TEXT, true)?
+    let off = arith(mut sh, e1)?
+    let len: i64 = std.i64.MAX
+    if p.has2 {
+        let e2 = expand_as(mut sh, p.arg2, P_TEXT, true)?
+        len = arith(mut sh, e2)?
+    }
+    if g.multi {
+        let v: Vec<str> = []
+        let at0 = g.name == "@" || g.name == "*"
+        if at0 { v.push(sh.arg0.clone()) }
+        for x in g.vals { v.push(x.clone()) }
+        let n = v.len().to_i64()
+        let from = if off < 0 { off + n } else { off }
+        if !at0 && !is_assoc(sh, g.name) && sh.vars.get_view_str(deref(sh, g.name)) is .Some(var) && var.val is .Arr(arr) {
+            // Sparse arrays count from the subscript, not the position.
+            let lo = if off < 0 { off + arr_next(arr) } else { off }
+            from = arr_find(arr, lo).0.to_i64()
+            if lo < 0 { return }
+        }
+        if len < 0 {
+            warn(sh, "${std.text.show(len).trim()}: substring expression < 0")
+            fail .Discard(1)
+        }
+        if from < 0 { return }
+        let out: Vec<str> = []
+        let i = from
+        while i < n && i - from < len {
+            out.push(v[i.to_u64()].clone())
+            i += 1
+        }
+        emit(mut a, g, out, q)
+        return
+    }
+    let s = g.vals[0].clone()
+    let n = s.char_count().to_i64()
+    let from = if off < 0 { off + n } else { off }
+    if from < 0 || from > n {
+        if q { add_quoted(mut a, "") }
+        return
+    }
+    let to = if len < 0 { n + len } else if len > n - from { n } else { from + len }
+    if to < from {
+        warn(sh, "$len: substring expression < 0")
+        fail .Discard(1)
+    }
+    add_value(mut a, s[char_at(s, from.to_u64())..char_at(s, to.to_u64())].clone(), q)
+}
+
+priv fn attrs(sh: Sh, name: str) -> str {
+    let s = ""
+    let .Some(v) = sh.vars.get_view_str(name) else { return s }
+    if v.val is .Arr(_) { s.push("a") }
+    if v.val is .Map(_) { s.push("A") }
+    if v.flags & F_INT != 0 { s.push("i") }
+    if v.flags & F_REF != 0 { s.push("n") }
+    if v.flags & F_RO != 0 { s.push("r") }
+    if v.flags & F_TRACE != 0 { s.push("t") }
+    if v.flags & F_EXPORT != 0 { s.push("x") }
+    if v.flags & F_LOWER != 0 { s.push("l") }
+    if v.flags & F_UPPER != 0 { s.push("u") }
+    s
+}
+
+priv fn transform(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { World } fails { Ctl } {
+    let t = deref(sh, g.name)
+    if p.anchor == 'a' {
+        let f = attrs(sh, t)
+        if sh.vars.contains_str(t) { emit(mut a, g, [f.clone() for _ in g.vals], q) }
+        return
+    }
+    if !g.set { return }
+    if p.anchor == 'A' {
+        if g.multi && g.name != "@" && g.name != "*" {
+            add_value(mut a, declare_line(sh, t), q)
+        } else {
+            let f = attrs(sh, t)
+            let v = quote_single(g.vals[0])
+            add_value(mut a, if f.is_empty() { "$t=$v" } else { "declare -$f $t=$v" }, q)
+        }
+        return
+    }
+    if (p.anchor == 'K' || p.anchor == 'k') && g.multi {
+        let ks = keys(sh, t)
+        let flat: Vec<str> = []
+        for i in 0..ks.len() {
+            flat.push(ks[i].clone())
+            flat.push(if p.anchor == 'K' { quote_double(g.vals[i]) } else { g.vals[i].clone() })
+        }
+        if p.anchor == 'K' { add_value(mut a, std.text.join(flat, " "), q) } else { emit(mut a, g, flat, q) }
+        return
+    }
+    let out: Vec<str> = []
+    for v in g.vals {
+        let stop = false
+        out.push(match p.anchor {
+            'Q' | 'K' | 'k' => quote_single(v),
+            'E' => unescape(v, .Ansi, mut stop),
+            'P' => prompt(mut sh, v)?,
+            'U' => v.upper(),
+            'u' => recase(v, "", true, false),
+            'L' => v.lower(),
+            _ => {
+                warn(sh, "$${${p.name}@${std.text.from_scalar(p.anchor.to_u32())}}: bad substitution")
+                fail .Discard(1)
+            },
+        })
+    }
+    emit(mut a, g, out, q)
+}
+
+// ---- quoting ----
+
+priv fn has_ctl(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return true } }
+    false
+}
+
+priv fn quote_ansi(s: str) -> str {
+    let o = "$$'"
+    for c in s.chars() {
+        match c {
+            '\n' => o.push("\\n"),
+            '\t' => o.push("\\t"),
+            '\r' => o.push("\\r"),
+            7 => o.push("\\a"),
+            8 => o.push("\\b"),
+            11 => o.push("\\v"),
+            12 => o.push("\\f"),
+            27 => o.push("\\E"),
+            '\'' => o.push("\\'"),
+            '\\' => o.push("\\\\"),
+            _ => if c < 32 || c == 127 { o.push("\\${octal(c.to_u64(), 3)}") } else { o.push(std.text.from_scalar(c)) },
+        }
+    }
+    o.push("'")
+    o
+}
+
+priv fn octal(v0: u64, width: u64) -> str {
+    let s = ""
+    let v = v0
+    while v > 0 {
+        s = "${v & 7}$s"
+        v = v >> 3
+    }
+    "${"0".repeat(if s.len() < width { width - s.len() } else { 0 })}$s"
+}
+
+priv fn quote_single(s: str) -> str {
+    if has_ctl(s) { return quote_ansi(s) }
+    "'${s.replace("'", "'\\''")}'"
+}
+
+priv fn quote_double(s: str) -> str {
+    if has_ctl(s) { return quote_ansi(s) }
+    "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "\\$$").replace("`", "\\`")}\""
+}
+
+priv fn special(s: str) -> bool {
+    if s.is_empty() || s.byte(0) == '~' || s.byte(0) == '#' { return true }
+    for i in 0..s.len() {
+        match s.byte(i) {
+            ' ' | '\t' | '\n' | '\'' | '"' | '\\' | '|' | '&' | ';' | '(' | ')' | '<' | '>' | '!' | '{' | '}' | '*' | '[' | '?' | ']' | '^' | '$' | '`' => { return true },
+            _ => {},
+        }
+    }
+    has_ctl(s)
+}
+
+priv fn quote_needed(s: str) -> str { if special(s) { quote_single(s) } else { s.clone() } }
+
+/// `printf %q`.
+priv fn quote_back(s: str) -> str {
+    if s.is_empty() { return "''" }
+    if has_ctl(s) { return quote_ansi(s) }
+    let o = ""
+    let st: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let hit = match c {
+            ' ' | '\'' | '"' | '\\' | '|' | '&' | ';' | '(' | ')' | '<' | '>' | '!' | '{' | '}' | '*' | '[' | '?' | ']' | '^' | '$' | '`' | ',' => true,
+            '~' | '#' => i == 0,
+            _ => false,
+        }
+        if hit {
+            o.push(s[st..i])
+            o.push("\\")
+            st = i
+        }
+    }
+    o.push(s[st..])
+    o
+}
+
+// ---- substitutions ----
+
+/// `$(..)`: the output without its trailing newlines.
+priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
+    if body is .Simple(s) && s.words.is_empty() && s.asg.is_empty() && s.redirs.len() == 1 && s.redirs[0].op == .In {
+        let path = expand_str(mut sh, s.redirs[0].w)?
+        let fd = Sys.open(cs(path), 0, 0) ?? -1
+        if fd < 0 {
+            warn(sh, "$path: No such file or directory")
+            sh.subst = 1
+            return ""
+        }
+        let b = slurp(fd)
+        let _ = Sys.close(fd)
+        sh.subst = 0
+        return text_of(b)
+    }
+    let p = FdPair { r: 0, w: 0 }
+    if (Sys.pipe(mut p) ?? -1) < 0 {
+        warn(sh, "cannot make pipe for command substitution")
+        fail .Discard(1)
+    }
+    let pid = Sys.fork()
+    if pid < 0 { fork_failed(sh)? }
+    if pid == 0 {
+        let _ = Sys.close(p.r)
+        if p.w != 1 {
+            let _ = Sys.dup2(p.w, 1) ?? 0
+            let _ = Sys.close(p.w)
+        }
+        if !sh.so.inherit_errexit { sh.o.errexit = false }
+        run_child(mut sh, body)
+    }
+    let _ = Sys.close(p.w)
+    let b = slurp(p.r)
+    let _ = Sys.close(p.r)
+    sh.subst = exit_of(wait_raw(pid, 0))
+    sh.last = sh.subst
+    text_of(b)
+}
+
+priv fn text_of(b: std.bytes.Bytes) -> str {
+    let n = b.len()
+    while n > 0 && b.byte(n - 1) == '\n' { n -= 1 }
+    let t = b.view_range(0, n)
+    if std.bytes.find_byte(t, 0, n, 0) < n {
+        let c = std.bytes.Bytes.new()
+        for x in t { if x != 0 { c.push_byte(x) } }
+        return c.into_str_lossy()
+    }
+    std.text.from_utf8_lossy(t)
+}
+
+priv fn fork_failed(sh: Sh) needs { Sys } fails { Ctl } {
+    warn(sh, "fork: Resource temporarily unavailable")
+    fail .Exit(254)
+}
+
+/// `<(..)` and `>(..)`: a `/dev/fd` path that lives until the command ends.
+priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fails { Ctl } {
+    let p = FdPair { r: 0, w: 0 }
+    let _ = Sys.pipe(mut p) ?? 0
+    let mine = if input { p.r } else { p.w }
+    let theirs = if input { p.w } else { p.r }
+    let pid = Sys.fork()
+    if pid < 0 { fork_failed(sh)? }
+    if pid == 0 {
+        let _ = Sys.close(mine)
+        let _ = Sys.dup2(theirs, if input { 1 } else { 0 }) ?? 0
+        let _ = Sys.close(theirs)
+        run_child(mut sh, body)
+    }
+    let _ = Sys.close(theirs)
+    let hi = Sys.fcntl(mine, 0, 60) ?? mine
+    if hi != mine { let _ = Sys.close(mine) }
+    sh.procs.push(hi)
+    sh.bgpid = pid
+    "/dev/fd/$hi"
+}

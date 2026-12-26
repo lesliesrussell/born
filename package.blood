@@ -1,0 +1,17 @@
+// born-anb
+Package {
+    name: "born"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "born.main"
+    caps: [.Fs, .Env, .Clock]
+    ffi: Ffi {
+        symbols: [
+            "fork", "execve", "waitpid", "pipe", "dup", "dup2", "close", "open", "read", "write", "lseek", "_exit"
+            "getpid", "getppid", "getuid", "geteuid", "getgid", "getegid", "getpgrp", "setpgid", "tcsetpgrp", "tcgetpgrp"
+            "kill", "signal", "siginterrupt", "poll", "fcntl", "getcwd", "chdir", "access", "stat", "lstat", "isatty"
+            "umask", "mkstemp", "unlink", "tcgetattr", "tcsetattr", "cfmakeraw", "ioctl", "regcomp", "regexec"
+            "regfree", "snprintf", "strtod", "getrlimit", "setrlimit", "getrusage", "mkfifo", "strcoll", "memset", "setlocale", "born_on_signal"
+        ]
+    }
+}

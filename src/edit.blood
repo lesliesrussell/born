@@ -1,0 +1,571 @@
+// born-anb
+/// The interactive side: prompts, line editing, history and completion.
+namespace born
+
+/// Expands a prompt string. `\[` and `\]` become bytes 1 and 2 while `keep` is set.
+priv fn prompt_text(mut sh: Sh, s: str, keep: bool) -> str needs { World } fails { Ctl } {
+    if !s.contains("\\") && !s.contains("$$") && !s.contains("`") { return s.clone() }
+    let o = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '\\' || i + 1 >= s.len() {
+            let e = step(s, i)
+            o.push(s[i..e])
+            i = e
+            continue
+        }
+        let c = s.byte(i + 1)
+        i = step(s, i + 1)
+        let now = std.time.wall_ns() / 1000000000
+        let lit = match c {
+            'u' => get_or(sh, "USER", if Sys.geteuid() == 0 { "root" } else { "user" }),
+            'h' => {
+                let h = std.sys.Env.hostname() ?? "localhost"
+                h[..(h.find(".") ?? h.len())].clone()
+            },
+            'H' => std.sys.Env.hostname() ?? "localhost",
+            'w' => short_home(get_or(sh, "PWD", ""), get_or(sh, "HOME", "")),
+            'W' => {
+                let d = short_home(get_or(sh, "PWD", ""), get_or(sh, "HOME", ""))
+                if d == "/" || d == "~" { d } else { d[((d.rfind("/") ?? 0) + if d.contains("/") { 1 } else { 0 })..].clone() }
+            },
+            '$' => if Sys.geteuid() == 0 { "#" } else { "$$" },
+            'n' => "\n",
+            'r' => "\r",
+            'a' => "\x07",
+            'e' => "\x1b",
+            's' => "born",
+            'v' => "5.3",
+            'V' => "5.3.0",
+            'j' => "${sh.jobs.len()}",
+            'l' => "tty",
+            '!' | '#' => "${sh.hist.len() + 1}",
+            't' => strftime("%H:%M:%S", now),
+            'T' => strftime("%I:%M:%S", now),
+            '@' => strftime("%I:%M %p", now),
+            'A' => strftime("%H:%M", now),
+            'd' => strftime("%a %b %d", now),
+            '[' => if keep { "\x01" } else { "" },
+            ']' => if keep { "\x02" } else { "" },
+            '\\' => "\\",
+            'D' => {
+                let e = s.find_from("}", i) ?? s.len()
+                let f = if e > i { s[(i + 1)..e].clone() } else { "" }
+                i = std.num.min(e + 1, s.len())
+                strftime(if f.is_empty() { "%X" } else { f }, now)
+            },
+            '0' | '1' | '2' | '3' => {
+                let stop = false
+                let e = i
+                while e < s.len() && e < i + 2 && is_digit(s.byte(e)) { e += 1 }
+                let t = unescape(s[(i - 2)..e].clone(), .Ansi, mut stop)
+                i = e
+                t
+            },
+            _ => "\\${std.text.from_scalar(c.to_u32())}",
+        }
+        // What an escape produced is text, not something to expand again.
+        o.push(lit.replace("\\", "\\\\").replace("$$", "\\$$").replace("`", "\\`"))
+    }
+    let p = new_parser(move o, sh.line)
+    let ps = try { parts(mut p, M_HERE, true)? } catch { Syn.More { .. } => [], Syn.Bad { .. } => [] }
+    let last = sh.last
+    let r = expand_as(mut sh, ps, P_TEXT, true)?
+    sh.last = last
+    r
+}
+
+priv fn prompt(mut sh: Sh, s: str) -> str needs { World } fails { Ctl } { prompt_text(mut sh, s, false)? }
+
+// ---- the editor ----
+
+struct Ed { buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str }
+
+enum Got1 { Line { s: str }, Eof, Cancel }
+
+/// How many columns `s` takes, skipping escape sequences and `\[..\]` spans.
+priv fn shown_width(s: str) -> u64 {
+    let w: u64 = 0
+    let i: u64 = 0
+    let hide = false
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 1 { hide = true } else if c == 2 { hide = false } else if c == 27 && i + 1 < s.len() && s.byte(i + 1) == '[' {
+            i += 2
+            while i < s.len() && !(s.byte(i) >= '@' && s.byte(i) <= '~') { i += 1 }
+        } else if !hide {
+            let e = s.next_grapheme(i)
+            if c >= 32 { w += s[i..e].clone().str_width() }
+            i = e
+            continue
+        }
+        i += 1
+    }
+    w
+}
+
+priv fn draw(mut e: Ed) needs { Sys } {
+    let ws2 = WinSize { rows: 0, cols: 0, xp: 0, yp: 0 }
+    let _ = Sys.winsize(0, 0x40087468, mut ws2)
+    e.cols = if ws2.cols == 0 { 80 } else { ws2.cols.to_u64() }
+    let o = "\r"
+    if e.row > 0 { o.push("\x1b[${e.row}A") }
+    o.push("\x1b[J")
+    o.push(e.ps.replace("\x01", "").replace("\x02", "").replace("\n", "\r\n"))
+    o.push(e.buf.replace("\n", "\r\n"))
+    let last = e.ps[(if e.ps.contains("\n") { (e.ps.rfind("\n") ?? 0) + 1 } else { 0 })..].clone()
+    let head = shown_width(last)
+    let at_end = spot(e, head, e.buf.len())
+    let here = spot(e, head, e.cur)
+    // A full last column leaves the cursor pending; force the wrap.
+    if at_end.1 == 0 && at_end.0 > 0 && !e.buf.ends_with("\n") { o.push("\r\n") }
+    if at_end.0 > here.0 { o.push("\x1b[${at_end.0 - here.0}A") }
+    o.push("\r")
+    if here.1 > 0 { o.push("\x1b[${here.1}C") }
+    e.row = here.0
+    puts(1, o)
+}
+
+/// Row and column of byte `to`, counted from the prompt's last line.
+priv fn spot(e: Ed, head: u64, to: u64) -> (u64, u64) {
+    let row = head / e.cols
+    let col = head % e.cols
+    let i: u64 = 0
+    while i < to {
+        if e.buf.byte(i) == '\n' {
+            row += 1
+            col = 0
+            i += 1
+            continue
+        }
+        let n = e.buf.next_grapheme(i)
+        let w = e.buf[i..n].clone().str_width()
+        if col + w > e.cols {
+            row += 1
+            col = 0
+        }
+        col += w
+        if col == e.cols {
+            row += 1
+            col = 0
+        }
+        i = n
+    }
+    (row, col)
+}
+
+priv fn key() -> i32 needs { Sys } {
+    let b = Vec.zeroed_u8(1)
+    let n = try { Sys.read(0, mut b)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { -1 } }
+    if n == -4 { return -2 }
+    if n <= 0 { return -1 }
+    b[0].to_i32()
+}
+
+priv fn insert(mut e: Ed, s: str) {
+    e.buf = "${e.buf[..e.cur]}$s${e.buf[e.cur..]}"
+    e.cur += s.len()
+}
+
+priv fn erase(mut e: Ed, a: u64, b: u64) {
+    e.buf = "${e.buf[..a]}${e.buf[b..]}"
+    e.cur = a
+}
+
+priv fn word_left(e: Ed) -> u64 {
+    let i = e.cur
+    while i > 0 && !is_name(e.buf.byte(i - 1)) && e.buf.byte(i - 1) < 128 { i -= 1 }
+    while i > 0 && (is_name(e.buf.byte(i - 1)) || e.buf.byte(i - 1) >= 128) { i -= 1 }
+    i
+}
+
+priv fn word_right(e: Ed) -> u64 {
+    let i = e.cur
+    let n = e.buf.len()
+    while i < n && !is_name(e.buf.byte(i)) && e.buf.byte(i) < 128 { i += 1 }
+    while i < n && (is_name(e.buf.byte(i)) || e.buf.byte(i) >= 128) { i += 1 }
+    i
+}
+
+priv fn browse(sh: Sh, mut e: Ed, up: bool) {
+    let n = sh.hist.len()
+    if up { if e.hi == 0 { return } } else if e.hi >= n { return }
+    if e.hi == n { e.draft = e.buf.clone() }
+    e.hi = if up { e.hi - 1 } else { e.hi + 1 }
+    e.buf = if e.hi == n { e.draft.clone() } else { sh.hist[e.hi].clone() }
+    e.cur = e.buf.len()
+}
+
+/// Reads one edited line with the terminal in raw mode.
+priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
+    let saved = Term { w: [0; 9] }
+    if Sys.tcgetattr(0, mut saved) != 0 { return .Eof }
+    let t = saved
+    Sys.cfmakeraw(mut t)
+    let _ = Sys.tcsetattr(0, 1, t)
+    let e = Ed { buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: "", tabs: 0, hi: sh.hist.len(), draft: "" }
+    draw(mut e)
+    let out: Got1 = .Eof
+    while true {
+        let k = key()
+        if k == -2 { continue }
+        if k == -1 { break }
+        if k != 9 { e.tabs = 0 }
+        match k {
+            13 | 10 => {
+                e.cur = e.buf.len()
+                draw(mut e)
+                puts(1, "\r\n")
+                out = .Line(e.buf.clone())
+                break
+            },
+            3 => {
+                puts(1, "^C\r\n")
+                out = .Cancel
+                break
+            },
+            4 => {
+                if e.buf.is_empty() {
+                    puts(1, "\r\n")
+                    break
+                }
+                if e.cur < e.buf.len() { erase(mut e, e.cur, e.buf.next_grapheme(e.cur)) }
+            },
+            1 => { e.cur = 0 },
+            5 => { e.cur = e.buf.len() },
+            2 => { if e.cur > 0 { e.cur = e.buf.prev_grapheme(e.cur) } },
+            6 => { if e.cur < e.buf.len() { e.cur = e.buf.next_grapheme(e.cur) } },
+            8 | 127 => { if e.cur > 0 { erase(mut e, e.buf.prev_grapheme(e.cur), e.cur) } },
+            11 => {
+                e.kill = e.buf[e.cur..].clone()
+                erase(mut e, e.cur, e.buf.len())
+            },
+            21 => {
+                e.kill = e.buf[..e.cur].clone()
+                erase(mut e, 0, e.cur)
+            },
+            23 => {
+                let a = e.cur
+                while a > 0 && e.buf.byte(a - 1) == ' ' { a -= 1 }
+                while a > 0 && e.buf.byte(a - 1) != ' ' { a -= 1 }
+                e.kill = e.buf[a..e.cur].clone()
+                erase(mut e, a, e.cur)
+            },
+            25 => insert(mut e, e.kill.clone()),
+            12 => {
+                puts(1, "\x1b[H\x1b[2J")
+                e.row = 0
+            },
+            16 => browse(sh, mut e, true),
+            14 => browse(sh, mut e, false),
+            18 => search(sh, mut e),
+            9 => complete(mut sh, mut e),
+            27 => {
+                let a = key()
+                if a == '[' || a == 'O' {
+                    let c = key()
+                    let num: i32 = 0
+                    while c >= '0' && c <= '9' || c == ';' {
+                        num = if c == ';' { 0 } else { num * 10 + c - '0' }
+                        c = key()
+                    }
+                    match c {
+                        'A' => browse(sh, mut e, true),
+                        'B' => browse(sh, mut e, false),
+                        'C' => { e.cur = if num > 1 { word_right(e) } else if e.cur < e.buf.len() { e.buf.next_grapheme(e.cur) } else { e.cur } },
+                        'D' => { e.cur = if num > 1 { word_left(e) } else if e.cur > 0 { e.buf.prev_grapheme(e.cur) } else { 0 } },
+                        'H' => { e.cur = 0 },
+                        'F' => { e.cur = e.buf.len() },
+                        '~' => match num {
+                            1 | 7 => { e.cur = 0 },
+                            4 | 8 => { e.cur = e.buf.len() },
+                            3 => { if e.cur < e.buf.len() { erase(mut e, e.cur, e.buf.next_grapheme(e.cur)) } },
+                            _ => {},
+                        },
+                        _ => {},
+                    }
+                } else if a == 'b' {
+                    e.cur = word_left(e)
+                } else if a == 'f' {
+                    e.cur = word_right(e)
+                } else if a == 'd' {
+                    let b = word_right(e)
+                    e.kill = e.buf[e.cur..b].clone()
+                    erase(mut e, e.cur, b)
+                } else if a == 127 || a == 8 {
+                    let b = word_left(e)
+                    e.kill = e.buf[b..e.cur].clone()
+                    erase(mut e, b, e.cur)
+                } else if a == '.' && !sh.hist.is_empty() {
+                    insert(mut e, sh.last_arg.clone())
+                }
+            },
+            _ => {
+                if k < 32 { continue }
+                let b: Vec<u8> = [k.to_u8()]
+                while b.len() < std.text.scalar_len(b[0]) {
+                    let m = key()
+                    if m < 0 { break }
+                    b.push(m.to_u8())
+                }
+                insert(mut e, std.text.from_utf8_lossy(b))
+            },
+        }
+        draw(mut e)
+    }
+    let _ = Sys.tcsetattr(0, 1, saved)
+    out
+}
+
+/// Ctrl-R: incremental search back through history.
+priv fn search(sh: Sh, mut e: Ed) needs { Sys } {
+    let q = ""
+    let at0 = sh.hist.len()
+    let ps = e.ps.clone()
+    while true {
+        e.ps = "(reverse-i-search)`$q': "
+        draw(mut e)
+        let k = key()
+        if k == 18 {
+            let i = at0
+            while i > 0 {
+                i -= 1
+                if sh.hist[i].contains(q) {
+                    at0 = i
+                    e.buf = sh.hist[i].clone()
+                    break
+                }
+            }
+        } else if k == 127 || k == 8 {
+            if !q.is_empty() { q = q[..q.prev_grapheme(q.len())].clone() }
+        } else if k >= 32 && k < 127 {
+            q.push_byte(k.to_u8())
+            let i = std.num.min(at0 + 1, sh.hist.len())
+            while i > 0 {
+                i -= 1
+                if sh.hist[i].contains(q) {
+                    at0 = i
+                    e.buf = sh.hist[i].clone()
+                    break
+                }
+            }
+        } else {
+            if k == 7 || k == 3 { e.buf = "" }
+            break
+        }
+        e.cur = e.buf.len()
+    }
+    e.cur = e.buf.len()
+    e.ps = move ps
+}
+
+priv fn complete(mut sh: Sh, mut e: Ed) needs { World } {
+    let a = e.cur
+    while a > 0 {
+        let c = e.buf.byte(a - 1)
+        if (is_meta(c) || c == '=' || c == ':' || c == '"' || c == '\'' || c == '`') && !(a > 1 && e.buf.byte(a - 2) == '\\') { break }
+        a -= 1
+    }
+    let w = e.buf[a..e.cur].clone()
+    let before = e.buf[..a].trim()
+    let first = before.is_empty() || before.ends_with("|") || before.ends_with(";") || before.ends_with("&") || before.ends_with("(")
+    let hits: Vec<str> = []
+    if w.starts_with("$$") {
+        for n in sh.vars.keys_view() { if n.starts_with(w[1..].clone()) { hits.push("$$$n") } }
+    } else if first && !w.contains("/") {
+        for n in commands(sh) { if n.starts_with(w) { hits.push(n.clone()) } }
+    } else {
+        let plain = pat_plain(w)
+        let home = plain.starts_with("~/")
+        if home { plain = "${get_or(sh, "HOME", "")}${plain[1..]}" }
+        for n in glob(sh, "${pat_quote(plain)}*") {
+            let shown = if home { "~${n[get_or(sh, "HOME", "").len()..]}" } else { n.clone() }
+            let q = if home { shown } else { quote_back(shown) }
+            hits.push(if is_dir(n) { "$q/" } else { q })
+        }
+    }
+    hits.sort()
+    if hits.is_empty() {
+        puts(1, "\x07")
+        return
+    }
+    let common = hits[0].clone()
+    for h in hits { while !h.starts_with(common) { common = common[..common.prev_grapheme(common.len())].clone() } }
+    if common.len() > w.len() || hits.len() == 1 {
+        if common.len() >= w.len() {
+            erase(mut e, a, e.cur)
+            insert(mut e, common)
+            if hits.len() == 1 && !common.ends_with("/") { insert(mut e, " ") }
+        }
+        return
+    }
+    e.tabs += 1
+    if e.tabs < 2 {
+        puts(1, "\x07")
+        return
+    }
+    let wide: u64 = 0
+    for h in hits { wide = std.num.max(wide, h.len() + 2) }
+    let per = std.num.max(e.cols / wide, 1)
+    let o = "\r\n"
+    for i in 0..std.num.min(hits.len(), 200) {
+        let h = hits[i].clone()
+        let name = if h.contains("/") && !h.ends_with("/") { h[((h.rfind("/") ?? 0) + 1)..].clone() } else { h.clone() }
+        o.push("$name${" ".repeat(wide - std.num.min(name.len(), wide))}")
+        if i % per == per - 1 { o.push("\r\n") }
+    }
+    o.push("\r\n")
+    puts(1, o)
+    e.row = 0
+}
+
+/// `!!`, `!$`, `!n`, `!-n` and `!text`.
+priv fn bang(sh: Sh, s: str) -> Option<str> {
+    if !s.contains("!") || sh.hist.is_empty() { return .None }
+    let o = ""
+    let i: u64 = 0
+    let n = sh.hist.len()
+    let q = false
+    let hit = false
+    while i < s.len() {
+        let c = s.byte(i)
+        let d = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if c == '\'' { q = !q }
+        if c == '\\' && d != 0 {
+            let e = step(s, i + 1)
+            o.push(s[i..e])
+            i = e
+            continue
+        }
+        if c != '!' || q || d == 0 || d == ' ' || d == '=' || d == '(' || d == '"' || i > 0 && (s.byte(i - 1) == '$' || s.byte(i - 1) == '{' || s.byte(i - 1) == '[') {
+            let e = step(s, i)
+            o.push(s[i..e])
+            i = e
+            continue
+        }
+        if d == '!' {
+            o.push(sh.hist[n - 1])
+            i += 2
+        } else if d == '$' {
+            let ws2 = sh.hist[n - 1].split_whitespace()
+            o.push(ws2.get(ws2.len() - 1) ?? "")
+            i += 2
+        } else {
+            let e = i + 1
+            while e < s.len() && !is_meta(s.byte(e)) { e += 1 }
+            let w = s[(i + 1)..e].clone()
+            let k: Option<u64> = .None
+            if whole(w) is .Some(x) {
+                let j = if x < 0 { n.to_i64() + x } else { x - 1 }
+                if j >= 0 && j.to_u64() < n { k = .Some(j.to_u64()) }
+            } else {
+                for j in 0..n { if sh.hist[j].starts_with(w) { k = .Some(j) } }
+            }
+            if k is .Some(j) { o.push(sh.hist[j]) } else { o.push(s[i..e]) }
+            i = e
+        }
+        hit = true
+    }
+    if hit { .Some(move o) } else { .None }
+}
+
+/// Reports background jobs that ended since the last prompt.
+priv fn tell_jobs(mut sh: Sh) needs { World } {
+    reap(mut sh)
+    for i in 0..sh.jobs.len() { if job_done(sh.jobs[i]) && !sh.jobs[i].told { puts(2, job_line(sh, i, false)) } }
+    sh.jobs.retain { j => !job_done(j) }
+}
+
+/// Read, run, repeat. Gives the exit status.
+priv fn repl(mut sh: Sh) -> i32 needs { World } {
+    let file = get_or(sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history")
+    let fd = Sys.open(cs(file), O_CLOEXEC, 0) ?? -1
+    if fd >= 0 {
+        for l in std.text.from_utf8_lossy(slurp(fd)).lines() { sh.hist.push(l.clone()) }
+        let _ = Sys.close(fd)
+    }
+    let text = ""
+    while true {
+        if text.is_empty() {
+            tell_jobs(mut sh)
+            if get(sh, "PROMPT_COMMAND") is .Some(pc) { let _ = guard(mut sh, pc) }
+        }
+        let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, if text.is_empty() { "\\s-\\v\\$$ " } else { "> " })
+        let shown = try { prompt_text(mut sh, ps, true)? } catch { Ctl.Exit(_) => "$$ ", Ctl.Return(_) => "$$ ", Ctl.Discard(_) => "$$ ", Ctl.Break(_) => "$$ ", Ctl.Continue(_) => "$$ " }
+        match edit_line(mut sh, shown) {
+            .Eof => {
+                if text.is_empty() {
+                    if sh.o.ignoreeof {
+                        puts(2, "Use \"exit\" to leave the shell.\n")
+                        continue
+                    }
+                    puts(2, "exit\n")
+                    return leave(mut sh, sh.last)
+                }
+                warn(sh, "syntax error: unexpected end of file")
+                text = ""
+                continue
+            },
+            .Cancel => {
+                text = ""
+                sh.last = 130
+                continue
+            },
+            .Line(l0) => {
+                let l = l0.clone()
+                if bang(sh, l) is .Some(x) {
+                    l = x.clone()
+                    puts(2, "$l\n")
+                }
+                text = if text.is_empty() { l } else { "$text\n$l" }
+            },
+        }
+        if text.trim().is_empty() {
+            text = ""
+            continue
+        }
+        if needs_more(sh, text) { continue }
+        let whole_text = std.mem.take(mut text)
+        if !whole_text.starts_with(" ") && (sh.hist.is_empty() || sh.hist[sh.hist.len() - 1] != whole_text) {
+            let one_line = whole_text.replace("\n", "; ")
+            let h = Sys.open(cs(file), 1 | O_APPEND | O_CREAT | O_CLOEXEC, 384) ?? -1
+            if h >= 0 {
+                puts(h, "$one_line\n")
+                let _ = Sys.close(h)
+            }
+            sh.hist.push(move one_line)
+        }
+        if guard(mut sh, whole_text) is .Some(code) { return leave(mut sh, code) }
+    }
+    0
+}
+
+/// Runs text at the prompt. `.Some` means the shell should exit.
+priv fn guard(mut sh: Sh, text: str) -> Option<i32> needs { World } {
+    try {
+        let _ = eval_text(mut sh, text, 1)?
+        .None
+    } catch {
+        Ctl.Exit(n) => .Some(n),
+        Ctl.Return(_) => .None,
+        Ctl.Discard(n) => {
+            sh.last = n
+            .None
+        },
+        Ctl.Break(_) => .None,
+        Ctl.Continue(_) => .None,
+    }
+}
+
+/// Does `text` stop in the middle of a construct?
+priv fn needs_more(sh: Sh, text: str) -> bool {
+    if text.ends_with("\\") && !text.ends_with("\\\\") { return true }
+    let p = new_parser(text.clone(), 1)
+    p.ext = sh.so.extglob
+    p.aliases = sh.aliases.clone()
+    while true {
+        let r = try { next_line(mut p)?.is_none() } catch { Syn.More { .. } => return true, Syn.Bad { .. } => return false }
+        if r { return false }
+    }
+    false
+}

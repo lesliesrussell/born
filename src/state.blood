@@ -1,0 +1,715 @@
+// born-anb
+/// The shell's state: variables, options, functions, jobs.
+namespace born
+
+/// Non-local exits. `Discard` abandons the current top-level command, as an expansion error does.
+@derive(Copy)
+pub enum Ctl { Break { n: u64 }, Continue { n: u64 }, Return { code: i32 }, Exit { code: i32 }, Discard { code: i32 } }
+
+const F_EXPORT: u32 = 1
+const F_RO: u32 = 2
+const F_INT: u32 = 4
+const F_LOWER: u32 = 8
+const F_UPPER: u32 = 16
+const F_REF: u32 = 32
+const F_TRACE: u32 = 64
+/// An array declared but never assigned.
+const F_BLANK: u32 = 128
+
+/// An indexed array: ascending subscripts beside their values.
+pub struct Arr { ks: Vec<i64>, vs: Vec<str> }
+pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<str, str> } }
+pub struct Var { val: Val, flags: u32 }
+
+pub struct Saved { name: str, old: Option<Var> }
+pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool }
+pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
+
+@derive(Copy)
+pub struct Opts {
+    errexit: bool, nounset: bool, xtrace: bool, verbose: bool, noexec: bool, noglob: bool, noclobber: bool, allexport: bool
+    monitor: bool, pipefail: bool, notify: bool, hashall: bool, braceexpand: bool, posix: bool, errtrace: bool, functrace: bool
+    physical: bool, privileged: bool, ignoreeof: bool, history: bool, emacs: bool, vi: bool, keyword: bool, onecmd: bool
+    interactive: bool, histexpand: bool
+}
+
+@derive(Copy)
+pub struct Shopts { extglob: bool, nullglob: bool, dotglob: bool, failglob: bool, globstar: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit_errexit: bool }
+
+/// `sts` holds raw wait statuses, -1 while a process runs.
+pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool }
+
+pub struct Pend { name: str, items: Vec<PendEl>, append: bool }
+pub struct PendEl { key: Option<str>, append: bool, val: str }
+
+pub struct Sh {
+    vars: Map<str, Var>
+    funcs: Map<str, Func>
+    aliases: Map<str, str>
+    builtins: Set<str>
+    disabled: Set<str>
+    hashed: Map<str, str>
+    args: Vec<str>
+    arg0: str
+    src: str
+    last: i32
+    subst: i32
+    pipest: Vec<i32>
+    bgpid: i32
+    pid: i32
+    me: i32
+    frames: Vec<Frame>
+    o: Opts
+    so: Shopts
+    shopts: Map<str, bool>
+    line: u64
+    noerr: bool
+    tail: bool
+    loops: u64
+    sourced: u64
+    jobs: Vec<Job>
+    traps: Map<str, str>
+    in_trap: bool
+    sigs: bool
+    pending: Vec<i32>
+    procs: Vec<i32>
+    hist: Vec<str>
+    t0: i64
+    rnd: u32
+    dirs: Vec<str>
+    pend: Vec<Pend>
+    subshell: u64
+    getopt_at: u64
+    gens: u64
+    tty: i32
+    pgid: i32
+    from_c: bool
+    last_arg: str
+    last_txt: str
+    /// Which construct an arithmetic error is reported against, as `name: `.
+    who: str
+    /// Exit statuses of background jobs already waited for.
+    gone: Map<i32, i32>
+    /// `jobs` was inherited over a fork: listable, but not ours to wait for.
+    borrowed: bool
+    /// `set` replaced the positional parameters since this was last cleared.
+    /// The stack limit this process was given. Ours is raised; children get this one.
+    stack: RLimit
+    /// Below this address the stack is nearly used up.
+    floor: u64
+    args_set: bool
+    /// Text of the running command, kept while a trap might want `$BASH_COMMAND`.
+    cmd: str
+}
+
+priv fn flag_on(v: Var, f: u32) -> bool { v.flags & f != 0 }
+
+/// The exit status of an expansion error that ends the shell.
+priv fn fatal(sh: Sh) -> i32 { if sh.from_c { 127 } else { 1 } }
+
+priv fn warn(sh: Sh, msg: str) needs { Sys } {
+    let n = if sh.o.interactive { "" } else { "line ${sh.line}: " }
+    puts(2, "${sh.arg0}: $n$msg\n")
+}
+
+// ---- arrays ----
+
+priv fn arr_find(a: Arr, k: i64) -> (u64, bool) {
+    let n = a.ks.len()
+    if n == 0 || a.ks[n - 1] < k { return (n, false) }
+    // Dense arrays, the usual case, hit on the first probe.
+    if k >= 0 && k.to_u64() < n && a.ks[k.to_u64()] == k { return (k.to_u64(), true) }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if a.ks[mid] < k { lo = mid + 1 } else { hi = mid }
+    }
+    (lo, lo < n && a.ks[lo] == k)
+}
+
+priv fn arr_set(mut a: Arr, k: i64, move v: str) {
+    let r = arr_find(a, k)
+    if r.1 {
+        a.vs[r.0] = move v
+    } else if r.0 == a.ks.len() {
+        a.ks.push(k)
+        a.vs.push(move v)
+    } else {
+        let _ = try a.ks.insert(r.0, k)
+        let _ = try a.vs.insert(r.0, move v)
+    }
+}
+
+priv fn arr_next(a: Arr) -> i64 { if a.ks.is_empty() { 0 } else { a.ks[a.ks.len() - 1] + 1 } }
+
+priv fn arr_of(move vs: Vec<str>) -> Val {
+    let ks: Vec<i64> = [i.to_i64() for i in 0..vs.len()]
+    .Arr(Arr { ks: move ks, vs: move vs })
+}
+
+// ---- reading ----
+
+/// Follows namerefs to the variable's real name (which may carry a subscript).
+priv fn deref(sh: Sh, name: str) -> str {
+    let n = name.clone()
+    for _ in 0..16 {
+        let .Some(v) = sh.vars.get_view_str(n) else { return n }
+        if !flag_on(v, F_REF) { return n }
+        let next = if v.val is .Str(t) { t.clone() } else { "" }
+        if next.is_empty() || next == n { return n }
+        n = move next
+    }
+    n
+}
+
+/// A scalar's value, or element 0 of an array.
+priv fn get(sh: Sh, name: str) -> Option<str> needs { World } {
+    if sh.vars.get_view_str(name) is .Some(v) {
+        if flag_on(v, F_REF) {
+            let t = deref(sh, name)
+            if t == name { return if v.val is .Str(s) { .Some(s.clone()) } else { .None } }
+            if t.contains("[") {
+                let b = t.find("[") ?? 0
+                return get_elem_raw(sh, t[..b].clone(), t[(b + 1)..(t.len() - 1)].clone())
+            }
+            return get(sh, t)
+        }
+        return match v.val {
+            .Unset => .None,
+            .Str(s) => .Some(s.clone()),
+            .Arr(a) => {
+                let r = arr_find(a, 0)
+                if r.1 { .Some(a.vs[r.0].clone()) } else { .None }
+            },
+            .Map(m) => m.get_cloned("0"),
+        }
+    }
+    if name.is_empty() { return .None }
+    dynamic(sh, name)
+}
+
+priv fn get_or(sh: Sh, name: str, d: str) -> str needs { World } { get(sh, name) ?? d.clone() }
+
+priv fn get_elem_raw(sh: Sh, name: str, key: str) -> Option<str> {
+    let .Some(v) = sh.vars.get_view_str(name) else { return .None }
+    match v.val {
+        .Unset => .None,
+        .Str(s) => if key == "0" { .Some(s.clone()) } else { .None },
+        .Arr(a) => {
+            let k = whole(key) ?? 0
+            let r = arr_find(a, if k < 0 { k + arr_next(a) } else { k })
+            if r.1 { .Some(a.vs[r.0].clone()) } else { .None }
+        },
+        .Map(m) => m.get_cloned(key),
+    }
+}
+
+priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
+    match name {
+        "LINENO" => .Some("${sh.line}"),
+        "SECONDS" => .Some("${std.time.wall_ns() / 1000000000 - sh.t0}"),
+        "EPOCHSECONDS" => .Some("${std.time.wall_ns() / 1000000000}"),
+        "EPOCHREALTIME" => {
+            let us = std.time.wall_ns() / 1000
+            let f = "${us % 1000000}"
+            .Some("${us / 1000000}.${"0".repeat(6 - f.len())}$f")
+        },
+        "BASHPID" => .Some("${Sys.getpid()}"),
+        "BASH_SUBSHELL" => .Some("${sh.subshell}"),
+        "BASH_COMMAND" => .Some(sh.cmd.clone()),
+        "FUNCNAME" => if in_func(sh) { .Some(sh.frames[sh.frames.len() - 1].name.clone()) } else { .None },
+        "BASH_SOURCE" => .Some(sh.src.clone()),
+        "BASH_LINENO" => if sh.frames.is_empty() { .Some("0") } else { .Some("${sh.frames[sh.frames.len() - 1].line}") },
+        "PIPESTATUS" => if sh.pipest.is_empty() { .Some("0") } else { .Some("${sh.pipest[0]}") },
+        "DIRSTACK" => .Some(cwd()),
+        "BASHOPTS" => {
+            let on: Vec<str> = []
+            sh.shopts.for_each { k, v => if v { on.push(k.clone()) } }
+            on.sort()
+            .Some(std.text.join(on, ":"))
+        },
+        "SHELLOPTS" => {
+            let on = [n.clone() for n in opt_names() if opt_get(sh, n)]
+            .Some(std.text.join(on, ":"))
+        },
+        _ => .None,
+    }
+}
+
+priv fn in_func(sh: Sh) -> bool {
+    for f in sh.frames { if f.is_fn { return true } }
+    false
+}
+
+/// The call-stack arrays exist only when asked for.
+priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let n = sh.frames.len()
+    match name {
+        "PIPESTATUS" => {
+            for s in sh.pipest { out.push("$s") }
+            if out.is_empty() { out.push("0") }
+        },
+        "FUNCNAME" => {
+            if !in_func(sh) { return .Some(move out) }
+            for i in 0..n { out.push(sh.frames[n - 1 - i].name.clone()) }
+            if !sh.from_c { out.push("main") }
+        },
+        "BASH_LINENO" => {
+            for i in 0..n { out.push("${sh.frames[n - 1 - i].line}") }
+            if !sh.from_c { out.push("0") }
+        },
+        "BASH_SOURCE" => {
+            if sh.from_c && n == 0 { return .Some(move out) }
+            out.push(sh.src.clone())
+            for i in 0..n { out.push(sh.frames[n - 1 - i].src.clone()) }
+        },
+        "GROUPS" => {},
+        _ => { return .None },
+    }
+    .Some(move out)
+}
+
+/// Every value of an array (or the scalar as a one-element list).
+priv fn values(sh: Sh, name: str) -> Vec<str> needs { World } {
+    let t = deref(sh, name)
+    if sh.vars.get_view_str(t) is .Some(v) {
+        return match v.val {
+            .Unset => [],
+            .Str(s) => [s.clone()],
+            .Arr(a) => a.vs.clone(),
+            .Map(m) => m.values(),
+        }
+    }
+    if dynamic_list(sh, t) is .Some(l) { return l.clone() }
+    if get(sh, t) is .Some(s) { [s.clone()] } else { [] }
+}
+
+priv fn keys(sh: Sh, name: str) -> Vec<str> needs { World } {
+    let t = deref(sh, name)
+    if sh.vars.get_view_str(t) is .Some(v) {
+        return match v.val {
+            .Unset => [],
+            .Str(_) => ["0"],
+            .Arr(a) => ["$k" for k in a.ks],
+            .Map(m) => m.keys(),
+        }
+    }
+    ["$i" for i in 0..values(sh, t).len()]
+}
+
+priv fn is_assoc(sh: Sh, name: str) -> bool {
+    let t = deref(sh, name)
+    if sh.vars.get_view_str(t) is .Some(v) { v.val is .Map(_) } else { false }
+}
+
+priv fn has_flag(sh: Sh, name: str, f: u32) -> bool {
+    if sh.vars.get_view_str(name) is .Some(v) { v.flags & f != 0 } else { false }
+}
+
+// ---- writing ----
+
+priv fn check_ro(sh: Sh, name: str) needs { Sys } fails { Ctl } {
+    if has_flag(sh, name, F_RO) {
+        warn(sh, "$name: readonly variable")
+        fail .Discard(1)
+    }
+}
+
+/// Applies the integer and case attributes.
+priv fn cooked(mut sh: Sh, name: str, move v: str) -> str needs { World } fails { Ctl } {
+    let f: u32 = if sh.vars.get_view_str(name) is .Some(x) { x.flags } else { 0 }
+    if f & (F_INT | F_LOWER | F_UPPER) == 0 { return v }
+    if f & F_INT != 0 { return "${arith(mut sh, v)?}" }
+    if f & F_LOWER != 0 { return v.lower() }
+    v.upper()
+}
+
+priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
+    let name = if has_flag(sh, name0, F_REF) { deref(sh, name0) } else { name0.clone() }
+    if name.contains("[") && name.ends_with("]") {
+        let b = name.find("[") ?? 0
+        set_elem(mut sh, name[..b].clone(), name[(b + 1)..(name.len() - 1)].clone(), move v, false)?
+        return
+    }
+    check_ro(sh, name)?
+    let x = cooked(mut sh, name, move v)?
+    put_raw(mut sh, name, move x)
+    if name == "SECONDS" {
+        sh.t0 = std.time.wall_ns() / 1000000000 - (whole(get_or(sh, "SECONDS", "0")) ?? 0)
+        let _ = sh.vars.remove("SECONDS")
+    } else if name == "RANDOM" {
+        sh.rnd = (whole(get_or(sh, "RANDOM", "0")) ?? 0).to_u32()
+        let _ = sh.vars.remove("RANDOM")
+    } else if name == "OPTIND" {
+        sh.getopt_at = 0
+    } else if name == "LC_ALL" || name == "LANG" || name == "LC_COLLATE" {
+        let l = get_or(sh, "LC_ALL", "")
+        if l.is_empty() { l = get_or(sh, "LC_COLLATE", "") }
+        if l.is_empty() { l = get_or(sh, "LANG", "") }
+        let _ = Sys.setlocale(1, cs(l))
+    } else if name == "PATH" {
+        sh.hashed.clear()
+    }
+}
+
+/// Stores without attribute processing or readonly checks.
+priv fn put_raw(mut sh: Sh, name: str, move v: str) {
+    let all = sh.o.allexport
+    if sh.vars.index_of_str_opt(name) is .Some(i) {
+        let slot: Option<str> = .Some(move v)
+        sh.vars.with_value_mut(i) { x =>
+            let nv = std.mem.replace(mut slot, .None) ?? ""
+            if x.val is .Arr(_) {
+                if x.val is .Arr(a) {
+                    let b = a.clone()
+                    arr_set(mut b, 0, move nv)
+                    x.val = .Arr(move b)
+                }
+            } else if x.val is .Map(_) {
+                if x.val is .Map(m) {
+                    let b = m.clone()
+                    b.insert("0", move nv)
+                    x.val = .Map(move b)
+                }
+            } else {
+                x.val = .Str(move nv)
+            }
+            if all { x.flags = x.flags | F_EXPORT }
+        }
+    } else {
+        sh.vars.insert(name.clone(), Var { val: .Str(move v), flags: if all { F_EXPORT } else { 0 } })
+    }
+}
+
+priv fn take_val(mut sh: Sh, name: str) -> Val {
+    let out: Val = .Unset
+    if sh.vars.index_of_str_opt(name) is .Some(i) {
+        sh.vars.with_value_mut(i) { x => out = std.mem.replace(mut x.val, .Unset) }
+    }
+    out
+}
+
+priv fn put_val(mut sh: Sh, name: str, move v: Val) {
+    let slot: Option<Val> = .Some(move v)
+    if sh.vars.index_of_str_opt(name) is .Some(i) {
+        sh.vars.with_value_mut(i) { x =>
+            x.val = std.mem.replace(mut slot, .None) ?? .Unset
+            x.flags = x.flags & ~F_BLANK
+        }
+    } else {
+        sh.vars.insert(name.clone(), Var { val: std.mem.replace(mut slot, .None) ?? .Unset, flags: 0 })
+    }
+}
+
+/// `name[key]=v`. The subscript of an indexed array is an arithmetic expression.
+priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) needs { World } fails { Ctl } {
+    let name = deref(sh, name0)
+    check_ro(sh, name)?
+    let assoc = is_assoc(sh, name)
+    let k: i64 = 0
+    if !assoc {
+        k = arith(mut sh, key)?
+    } else if key.is_empty() {
+        warn(sh, "$name[]: bad array subscript")
+        fail .Discard(1)
+    }
+    let nv = move v
+    if append {
+        let old = get_elem_raw(sh, name, if assoc { key.clone() } else { "$k" }) ?? ""
+        nv = if has_flag(sh, name, F_INT) { "${arith(mut sh, old)? + arith(mut sh, nv)?}" } else { "$old$nv" }
+    }
+    let x = cooked(mut sh, name, move nv)?
+    match move take_val(mut sh, name) {
+        .Map(m) => {
+            let b = move m
+            b.insert(key.clone(), move x)
+            put_val(mut sh, name, .Map(move b))
+        },
+        .Arr(a) => {
+            let b = move a
+            let i = if k < 0 { k + arr_next(b) } else { k }
+            if i >= 0 { arr_set(mut b, i, move x) }
+            put_val(mut sh, name, .Arr(move b))
+            if i < 0 {
+                warn(sh, "$name[$key]: bad array subscript")
+                fail .Discard(1)
+            }
+        },
+        .Str(s) => {
+            let b = Arr { ks: [0], vs: [s.clone()] }
+            arr_set(mut b, if k < 0 { k + 1 } else { k }, move x)
+            put_val(mut sh, name, .Arr(move b))
+        },
+        .Unset => {
+            if k < 0 {
+                warn(sh, "$name[$key]: bad array subscript")
+                fail .Discard(1)
+            }
+            put_val(mut sh, name, .Arr(Arr { ks: [k], vs: [move x] }))
+        },
+    }
+}
+
+priv fn set_list(mut sh: Sh, name0: str, move vs: Vec<str>) needs { World } fails { Ctl } {
+    let name = deref(sh, name0)
+    check_ro(sh, name)?
+    put_val(mut sh, name, arr_of(move vs))
+}
+
+/// `name=(..)` and `name+=(..)`.
+priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) needs { World } fails { Ctl } {
+    let name = deref(sh, name0)
+    check_ro(sh, name)?
+    if is_assoc(sh, name) {
+        if !append { put_val(mut sh, name, .Map(std.OrderedMap.new())) }
+        let i: u64 = 0
+        while i < items.len() {
+            if items[i].key is .Some(k) {
+                set_elem(mut sh, name, k, items[i].val.clone(), items[i].append)?
+                i += 1
+            } else {
+                // Bare words pair up as key, value.
+                let v = if i + 1 < items.len() { items[i + 1].val.clone() } else { "" }
+                set_elem(mut sh, name, items[i].val, move v, false)?
+                i += 2
+            }
+        }
+        return
+    }
+    let a = Arr { ks: [], vs: [] }
+    if append {
+        match move take_val(mut sh, name) {
+            .Arr(old) => { a = move old },
+            .Str(s) => { a = Arr { ks: [0], vs: [s.clone()] } },
+            _ => {},
+        }
+    }
+    let next = arr_next(a)
+    for it in items {
+        if it.key is .Some(k) { next = arith(mut sh, k)? }
+        if next < 0 { next += arr_next(a) }
+        let v = it.val.clone()
+        if it.append {
+            let r = arr_find(a, next)
+            if r.1 { v = "${a.vs[r.0]}$v" }
+        }
+        arr_set(mut a, next, cooked(mut sh, name, move v)?)
+        next += 1
+    }
+    put_val(mut sh, name, .Arr(move a))
+}
+
+priv fn set_flags(mut sh: Sh, name: str, on: u32, off: u32) {
+    if !sh.vars.contains_str(name) { sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 }) }
+    if sh.vars.index_of_str_opt(name) is .Some(i) { sh.vars.with_value_mut(i) { x => x.flags = (x.flags | on) & ~off } }
+}
+
+/// Removes a variable. In a function, a local stays declared but unset.
+priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World } fails { Ctl } {
+    let name = if nameref { name0.clone() } else { deref(sh, name0) }
+    if has_flag(sh, name, F_RO) {
+        warn(sh, "unset: $name: cannot unset: readonly variable")
+        return false
+    }
+    let n = sh.frames.len()
+    if n > 0 {
+        for s in sh.frames[n - 1].saved {
+            if s.name == name {
+                sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 })
+                return true
+            }
+        }
+    }
+    // A caller's local: unsetting it uncovers whatever it was hiding.
+    let f = n
+    while f > 0 {
+        f -= 1
+        for k in 0..sh.frames[f].saved.len() {
+            if sh.frames[f].saved[k].name == name {
+                if sh.frames[f].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
+                return true
+            }
+        }
+    }
+    let _ = sh.vars.shift_remove(name)
+    if name == "PATH" { sh.hashed.clear() }
+    true
+}
+
+priv fn unset_elem(mut sh: Sh, name0: str, key: str) needs { World } fails { Ctl } {
+    let name = deref(sh, name0)
+    check_ro(sh, name)?
+    let k: i64 = if is_assoc(sh, name) { 0 } else { arith(mut sh, key)? }
+    match move take_val(mut sh, name) {
+        .Map(m) => {
+            let b = move m
+            let _ = b.remove(key)
+            put_val(mut sh, name, .Map(move b))
+        },
+        .Arr(a) => {
+            let b = move a
+            let r = arr_find(b, if k < 0 { k + arr_next(b) } else { k })
+            if r.1 {
+                let _ = try b.ks.remove(r.0)
+                let _ = try b.vs.remove(r.0)
+            }
+            put_val(mut sh, name, .Arr(move b))
+        },
+        other => put_val(mut sh, name, move other),
+    }
+}
+
+// ---- scopes ----
+
+/// Remembers a variable so the end of the innermost function (or prefix assignment) restores it.
+priv fn save_var(mut sh: Sh, name: str) -> bool {
+    let n = sh.frames.len()
+    if n == 0 { return false }
+    for s in sh.frames[n - 1].saved { if s.name == name { return false } }
+    let old = sh.vars.lookup_str(name)
+    sh.frames[n - 1].saved.push(Saved { name: name.clone(), old: move old })
+    true
+}
+
+priv fn restore(mut sh: Sh, move saved: Vec<Saved>) {
+    saved.reverse()
+    for s in move saved {
+        if s.name == "PATH" { sh.hashed.clear() }
+        if s.old is .Some(v) {
+            sh.vars.insert(s.name.clone(), v.clone())
+        } else {
+            let _ = sh.vars.shift_remove(s.name)
+        }
+    }
+}
+
+// ---- options ----
+
+priv fn opt_names() -> Vec<str> {
+    [
+        "allexport", "braceexpand", "emacs", "errexit", "errtrace", "functrace", "hashall", "histexpand", "history", "ignoreeof"
+        "interactive-comments", "keyword", "monitor", "noclobber", "noexec", "noglob", "nolog", "notify", "nounset", "onecmd"
+        "physical", "pipefail", "posix", "privileged", "verbose", "vi", "xtrace"
+    ]
+}
+
+priv fn opt_get(sh: Sh, n: str) -> bool {
+    match n {
+        "allexport" => sh.o.allexport,
+        "braceexpand" => sh.o.braceexpand,
+        "emacs" => sh.o.emacs,
+        "errexit" => sh.o.errexit,
+        "errtrace" => sh.o.errtrace,
+        "functrace" => sh.o.functrace,
+        "hashall" => sh.o.hashall,
+        "histexpand" => sh.o.histexpand,
+        "history" => sh.o.history,
+        "ignoreeof" => sh.o.ignoreeof,
+        "interactive-comments" => true,
+        "keyword" => sh.o.keyword,
+        "monitor" => sh.o.monitor,
+        "noclobber" => sh.o.noclobber,
+        "noexec" => sh.o.noexec,
+        "noglob" => sh.o.noglob,
+        "notify" => sh.o.notify,
+        "nounset" => sh.o.nounset,
+        "onecmd" => sh.o.onecmd,
+        "physical" => sh.o.physical,
+        "pipefail" => sh.o.pipefail,
+        "posix" => sh.o.posix,
+        "privileged" => sh.o.privileged,
+        "verbose" => sh.o.verbose,
+        "vi" => sh.o.vi,
+        "xtrace" => sh.o.xtrace,
+        _ => false,
+    }
+}
+
+priv fn opt_set(mut sh: Sh, n: str, v: bool) -> bool {
+    match n {
+        "allexport" => { sh.o.allexport = v },
+        "braceexpand" => { sh.o.braceexpand = v },
+        "emacs" => { sh.o.emacs = v },
+        "errexit" => { sh.o.errexit = v },
+        "errtrace" => { sh.o.errtrace = v },
+        "functrace" => { sh.o.functrace = v },
+        "hashall" => { sh.o.hashall = v },
+        "histexpand" => { sh.o.histexpand = v },
+        "history" => { sh.o.history = v },
+        "ignoreeof" => { sh.o.ignoreeof = v },
+        "interactive-comments" | "nolog" => {},
+        "keyword" => { sh.o.keyword = v },
+        "monitor" => { sh.o.monitor = v },
+        "noclobber" => { sh.o.noclobber = v },
+        "noexec" => { sh.o.noexec = v },
+        "noglob" => { sh.o.noglob = v },
+        "notify" => { sh.o.notify = v },
+        "nounset" => { sh.o.nounset = v },
+        "onecmd" => { sh.o.onecmd = v },
+        "physical" => { sh.o.physical = v },
+        "pipefail" => { sh.o.pipefail = v },
+        "posix" => { sh.o.posix = v },
+        "privileged" => { sh.o.privileged = v },
+        "verbose" => { sh.o.verbose = v },
+        "vi" => { sh.o.vi = v },
+        "xtrace" => { sh.o.xtrace = v },
+        _ => { return false },
+    }
+    true
+}
+
+priv fn opt_letter(c: u8) -> str {
+    match c {
+        'a' => "allexport", 'B' => "braceexpand", 'e' => "errexit", 'E' => "errtrace", 'T' => "functrace", 'h' => "hashall",
+        'H' => "histexpand", 'k' => "keyword", 'm' => "monitor", 'C' => "noclobber", 'n' => "noexec", 'f' => "noglob",
+        'b' => "notify", 'u' => "nounset", 't' => "onecmd", 'P' => "physical", 'p' => "privileged", 'v' => "verbose",
+        'x' => "xtrace", _ => "",
+    }
+}
+
+/// `$-`.
+priv fn opt_flags(sh: Sh) -> str {
+    let s = ""
+    for c in b"abefhkmnptuvxBCEHPT" { if opt_get(sh, opt_letter(c)) { s.push(std.text.from_scalar(c.to_u32())) } }
+    if sh.o.interactive { s.push("i") }
+    if sh.from_c { s.push("c") }
+    s
+}
+
+priv fn default_shopts() -> Map<str, bool> {
+    let m: Map<str, bool> = Map.new()
+    for n in [
+        "autocd", "assoc_expand_once", "cdable_vars", "cdspell", "checkhash", "checkjobs", "checkwinsize", "cmdhist", "compat31"
+        "compat32", "compat40", "compat41", "compat42", "compat43", "compat44", "complete_fullquote", "direxpand", "dirspell"
+        "dotglob", "execfail", "expand_aliases", "extdebug", "extglob", "extquote", "failglob", "force_fignore", "globasciiranges"
+        "globskipdots", "globstar", "gnu_errfmt", "histappend", "histreedit", "histverify", "hostcomplete", "huponexit"
+        "inherit_errexit", "interactive_comments", "lastpipe", "lithist", "localvar_inherit", "localvar_unset", "login_shell"
+        "mailwarn", "no_empty_cmd_completion", "nocaseglob", "nocasematch", "noexpand_translation", "nullglob"
+        "patsub_replacement", "progcomp", "progcomp_alias", "promptvars", "restricted_shell", "shift_verbose", "sourcepath"
+        "varredir_close", "xpg_echo"
+    ] { m.insert(n.clone(), false) }
+    for n in [
+        "checkwinsize", "cmdhist", "complete_fullquote", "extquote", "force_fignore", "globasciiranges", "globskipdots"
+        "hostcomplete", "interactive_comments", "patsub_replacement", "progcomp", "promptvars", "sourcepath"
+    ] { m.insert(n.clone(), true) }
+    m
+}
+
+priv fn shopt_set(mut sh: Sh, n: str, v: bool) {
+    sh.shopts.insert(n.clone(), v)
+    match n {
+        "extglob" => { sh.so.extglob = v },
+        "nullglob" => { sh.so.nullglob = v },
+        "dotglob" => { sh.so.dotglob = v },
+        "failglob" => { sh.so.failglob = v },
+        "globstar" => { sh.so.globstar = v },
+        "nocaseglob" => { sh.so.nocaseglob = v },
+        "nocasematch" => { sh.so.nocasematch = v },
+        "expand_aliases" => { sh.so.aliases = v },
+        "lastpipe" => { sh.so.lastpipe = v },
+        "inherit_errexit" => { sh.so.inherit_errexit = v },
+        _ => {},
+    }
+}

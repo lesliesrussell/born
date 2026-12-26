@@ -1,0 +1,107 @@
+# born-anb
+### if
+if true; then echo t; fi; if false; then echo a; elif true; then echo b; else echo c; fi; if ! false; then echo neg; fi; if false; then :; fi; echo $?
+if [ 1 -eq 1 ] && [ 2 -gt 1 ]; then
+  echo both
+fi
+### loops
+for i in 1 2 3; do echo $i; done; for i in; do echo never; done; for x do echo "arg:$x"; done
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); [ $i = 2 ] && continue; echo $i; done; until [ $i -eq 0 ]; do i=$((i-1)); done; echo $i
+for i in 1 2 3; do for j in a b; do [ $j = b ] && continue 2; [ $i = 3 ] && break 2; echo $i$j; done; done; echo end
+while read -r l; do echo "l:$l"; done <<< $'one\ntwo'; for i in {1..3}; do echo $i; done | while read x; do echo "p$x"; done
+while true; do break; done; echo $?; for f in a; do false; done; echo $?
+### case
+for x in apple banana cherry 42 "" "a b"; do case $x in a*) echo A;; b*|c*) echo BC;; [0-9]*) echo num;; "") echo empty;; *) echo other;; esac; done
+case x in x) echo 1;& y) echo 2;; z) echo 3;; esac; case x in x) echo 1;;& [xy]) echo 2;; *) echo 3;; esac; case a in (a) echo paren;; esac; case z in a) ;; esac; echo $?
+v='*'; case abc in "$v") echo lit;; $v) echo glob;; esac
+### functions
+f() { echo "f $# $1"; return 5; }; f a b; echo $?; function g { echo g; }; g; function h() { echo h; }; h
+fact() { if [ $1 -le 1 ]; then echo 1; else echo $(( $1 * $(fact $(( $1 - 1 ))) )); fi; }; fact 10
+outer() { local v=1; inner; echo "outer $v"; }; inner() { echo "inner $v"; v=2; }; v=0; outer; echo $v
+rec() { [ $1 -eq 0 ] && return; echo $1; rec $(($1-1)); echo back$1; }; rec 3; sub() ( cd /; x=9; echo sub ); sub; echo "[$x]"; unset -f f; type f 2>/dev/null; echo $?
+### redefine
+f() { echo one; f() { echo two; }; }; f; f; f
+### subshell
+x=1; (x=2; echo $x); echo $x; (exit 4); echo $?; { x=3; echo $x; }; echo $x; (echo a; echo b) | cat; { echo c; echo d; } > f; cat f; echo $(x=5; echo $x) $x $BASH_SUBSHELL $(echo $BASH_SUBSHELL)
+### andor
+true && echo a || echo b; false && echo a || echo b; false || false || echo c; true && true && echo d; ! true; echo $?; ! false; echo $?; true || echo no; false && echo no; echo $?
+### pipes
+echo hello | tr a-z A-Z | rev; false | true; echo $? ${PIPESTATUS[@]}; true | false; echo $? "${PIPESTATUS[*]}"; set -o pipefail; false | true; echo $?; exit 3 | true; echo $?; set +o pipefail
+printf '3\n1\n2\n' | sort | head -2; echo x |& cat; { echo out; echo err >&2; } |& sort; seq 1 1000 | tail -1; yes | head -2
+### redirect
+echo a > f; echo b >> f; cat f; cat < f > g; cat g; echo e >&2 2>/dev/null; ls nonexist 2>&1 | wc -l | tr -d ' '; { echo o; echo e >&2; } > h 2>&1; cat h; echo x &> i; cat i; echo y &>> i; cat i
+exec 3> j; echo three >&3; exec 3>&-; cat j; exec 4< j; read l <&4; echo $l; exec 4<&-; cat <f - <<< in; echo z 2>&1 >/dev/null; : > f; wc -c < f | tr -d ' '
+set -C; echo q > f 2>/dev/null; echo $?; echo q >| f; cat f; set +C; while read a; do echo "[$a]"; done < j; exec {fd}>k; echo k >&$fd; exec {fd}>&-; cat k; [ $fd -ge 10 ] && echo ok
+echo hi > nodir/x; echo $?; cat < missing; echo $?
+### errexit
+(set -e; false; echo no); echo $?; (set -e; false || true; echo yes); (set -e; if false; then :; fi; echo yes); (set -e; ! true; echo yes); (set -e; f() { false; echo in; }; f && echo k; echo end); (set -e; x=$(false); echo no); echo $?
+(set -e; (exit 3); echo no); echo $?; (set -e; false | true; echo yes); (set -eo pipefail; false | true; echo no); echo $?; (set -e; f() { false; echo no; }; f; echo no2); echo $?; (set -e; while false; do :; done; echo w); (set -e; true && false; echo no); echo $?; (set -e; local_test=1; [ 1 = 2 ] || echo or)
+### nounset
+(set -u; echo $undefd; echo no); echo $?; (set -u; echo ${undefd:-ok} ${undefd-ok2}; echo "$@" | wc -l | tr -d ' '; a=(); echo "${a[@]}" done)
+### traps
+(trap 'echo bye' EXIT; echo hi); (trap 'echo bye $?' EXIT; exit 3); echo $?; (trap 'echo err' ERR; false; echo after); trap 'echo usr' USR1; kill -USR1 $$; echo next; trap - USR1; trap 'echo x' INT; trap; trap - INT; trap
+(trap 'echo term; exit 9' TERM; kill -TERM $BASHPID; echo no); echo $?; (trap '' TERM; kill -TERM $BASHPID; echo survived); trap 'echo final' 0
+f() { trap 'echo ret' RETURN; echo inf; }; f
+### signal-status
+sh -c 'kill -9 $$'; echo $?; sh -c 'kill -TERM $$'; echo $?; (kill -KILL $BASHPID); echo $?
+### background
+sleep 0.05 & wait; echo $?; (exit 5) & wait $!; echo $?; { sleep 0.05; echo bg; } & echo fg; wait; f() { sleep 0.02; return 7; }; f & p=$!; wait $p; echo $?; (exit 1) & a=$!; (exit 2) & b=$!; wait $a; echo $?; wait $b; echo $?; wait 99999; echo $?
+(sleep 0.1; exit 4) & (exit 3) & wait -n; echo $?; wait -n; echo $?; wait -n; echo $?
+### eval
+eval 'echo a; x=5'; echo $x; eval "f() { echo dyn; }"; f; cmd='echo "q  q"'; eval $cmd; eval "$cmd"; eval ''; echo $?; eval 'false'; echo $?; eval "echo \$x"
+### cond
+[[ a == a ]] && echo 1; [[ abc == a* ]] && echo 2; [[ abc == "a*" ]] || echo 3; [[ -z "" && -n x ]] && echo 4; [[ a < b ]] && echo 5; [[ 10 -gt 9 ]] && echo 6; [[ ! a == b ]] && echo 7; [[ ( a == b || a == a ) && 1 -eq 1 ]] && echo 8; x="a b"; [[ $x == "a b" ]] && echo 9; [[ -f nofile ]] || echo 10; [[ $nope ]] || echo 11; [[ x+1 -eq 1 ]]; echo $?
+[[ foo123 =~ ^([a-z]+)([0-9]+)$ ]] && echo "${BASH_REMATCH[0]} ${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${#BASH_REMATCH[@]}"; re='^a.c$'; [[ abc =~ $re ]] && echo m; [[ abc =~ "a.c" ]] || echo lit; [[ "a b" =~ a\ b ]] && echo sp; [[ x =~ y ]]; echo $? "${#BASH_REMATCH[@]}"; [[ a.b =~ a\.b ]] && echo dot; [[ ab =~ (a)(x)?b ]] && echo "${#BASH_REMATCH[@]}[${BASH_REMATCH[2]}]"
+shopt -s nocasematch; [[ ABC == abc ]] && echo nc; case FOO in foo) echo ncc;; esac
+### test-builtin
+[ a = a ]; echo $?; [ a = b ]; echo $?; [ -n "" ]; echo $?; [ -z ]; echo $?; [ "" ]; echo $?; [ x ]; echo $?; [ 1 -lt 2 -a 3 -gt 2 ]; echo $?; [ 1 -gt 2 -o 1 = 1 ]; echo $?; [ ! x ]; echo $?; [ \( a = a \) ]; echo $?; test -d /; echo $?; [ -e /nope ]; echo $?; [ a -eq 1 ] 2>/dev/null; echo $?; [ = = = ]; echo $?; [ -f = -f ]; echo $?; [ 1 2 ] 2>/dev/null; echo $?; [ "a b" = "a b" ]; echo $?
+touch old; sleep 0.02; touch new; [ new -nt old ]; echo $?; [ old -ot new ]; echo $?; [ old -ef old ]; echo $?; ln -s old lnk; [ -L lnk ]; echo $?; [ -h old ]; echo $?; [ -s old ]; echo $?; [ -r old -a -w old ]; echo $?; [ -x old ]; echo $?; [ -v PATH ]; echo $?; [ -v nah ]; echo $?; [ -o errexit ]; echo $?
+### syntax-misc
+echo a;echo b;  echo c # comment
+echo a#b '#'c; echo \
+continued; if true
+then echo multi
+fi; { echo x;}; ( echo y ); true &&
+echo cont; true |
+cat; for i in a b
+do
+echo $i
+done
+f()
+{
+echo newline fn
+}
+f; !(true) 2>/dev/null; echo ${x:-}end; time_x=1; echo $time_x; echo if then else; echo }; echo {; a=if; echo $a
+### syntax-error
+echo before
+if then
+echo never
+### eval-syntax-error
+eval 'if'; echo $?; eval 'echo ok'; eval ')' ; echo $?; echo go
+### readonly
+readonly r=1; (r=2; echo no); echo $?; r=5
+echo next $r; unset r; echo $?; readonly -p | grep -c ' r='
+### exit-codes
+nosuchcmd_x; echo $?; touch nx; ./nx; echo $?; /; echo $?; (exit 256); echo $?; (exit -1); echo $?; f() { return 300; }; f; echo $?
+exit 42
+### recursion-deep
+f() { if (( $1 > 0 )); then f $(($1-1)); else echo bottom; fi; }; f 800
+### select
+PS3='? '; select x in one two three; do echo "got $x $REPLY"; [ "$REPLY" = 3 ] && break; done <<< $'1\n9\n3' 2>/dev/null
+### coproc
+coproc CP { while read l; do echo "co:$l"; done; }; echo hey >&${CP[1]}; read r <&${CP[0]}; echo $r; eval "exec ${CP[1]}>&-"; wait $CP_PID; echo $?
+### procsub
+cat <(echo a) <(echo b); diff <(echo x) <(echo x) && echo same; while read l; do echo "r$l"; done < <(printf '1\n2\n'); echo tee > >(cat); sleep 0.1; paste <(seq 3) <(seq 4 6)
+### alias
+shopt -s expand_aliases
+alias ll='echo listing' hi=ll
+ll a; hi b
+alias e='echo '
+e ll; unalias ll; alias | sort; \e x 2>/dev/null; echo $?
+### script-self
+printf 'echo "args $# $1 $0"; exit 6\n' > s.sh; chmod +x s.sh; ./s.sh x y; echo $?; . ./s2.sh 2>/dev/null; echo $?; echo 'v=sourced; echo "in $1"; return 4; echo no' > lib.sh; . ./lib.sh arg; echo $? $v $1; source lib.sh; echo $?
+printf '#!/bin/sh\necho shebang $1\n' > t; chmod +x t; ./t ok; PATH=.:$PATH; t path
+### exec
+(exec echo replaced; echo no); (exec 2>/dev/null; ls nonexist; echo $?); (exec > out; echo tofile); cat out; (exec nosuch_x; echo no) ; echo $?
+### time
+{ time true; } 2>&1 | grep -c real; TIMEFORMAT=%R; { time sleep 0.01; } 2>&1 | grep -c '^0\.0'

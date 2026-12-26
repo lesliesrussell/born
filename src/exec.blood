@@ -1,0 +1,1462 @@
+// born-anb
+/// Runs the syntax tree.
+namespace born
+
+/// A redirected descriptor and where its original was parked (-1: it was closed).
+@derive(Copy)
+struct FdSave { fd: i32, old: i32 }
+
+// ---- children ----
+
+priv fn exit_of(raw: i32) -> i32 {
+    let lo = raw & 127
+    if lo == 0 { (raw >> 8) & 255 } else if lo == 127 { 128 + ((raw >> 8) & 255) } else { 128 + lo }
+}
+
+/// Waits for one child, ignoring interruptions. A vanished child counts as 127.
+priv fn wait_raw(pid: i32, opts: i32) -> i32 needs { Sys } {
+    let st = WaitStatus { v: 0 }
+    while true {
+        let r = try { Sys.waitpid(pid, mut st, opts)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { -1 } }
+        if r == -4 { continue }
+        if r < 0 { return 127 << 8 }
+        if r > 0 { return st.v }
+        return -1
+    }
+    0
+}
+
+priv fn child_init(mut sh: Sh) needs { World } {
+    sh.subshell += 1
+    sh.borrowed = true
+    sh.hist.clear()
+    if sh.o.interactive { for s in [2i32, 3, 15, 18, 20, 21, 22] { let _ = Sys.signal_raw(s, 0) } }
+    sh.o.interactive = false
+    sh.o.monitor = false
+    let keep: Map<str, str> = Map.new()
+    sh.traps.for_each { k, v =>
+        if v.is_empty() || (k == "DEBUG" || k == "RETURN") && sh.o.functrace || k == "ERR" && sh.o.errtrace {
+            keep.insert(k.clone(), v.clone())
+        } else {
+            let n = sig_num(k)
+            if n > 0 { let _ = Sys.signal_raw(n, 0) }
+        }
+    }
+    sh.traps = move keep
+    sh.sigs = false
+    sh.pending.clear()
+    sh.in_trap = false
+}
+
+/// The rest of a forked child's life: run `c`, then exit with its status.
+priv fn run_child(mut sh: Sh, c: Cmd) needs { World } {
+    child_init(mut sh)
+    let code = try { child_body(mut sh, c)? } catch {
+        Ctl.Exit(n) => n,
+        Ctl.Return(n) => n,
+        Ctl.Discard(n) => n,
+        Ctl.Break(_) => 0,
+        Ctl.Continue(_) => 0,
+    }
+    Sys.exit_now(leave(mut sh, code))
+}
+
+priv fn child_body(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
+    match c {
+        .Sub { body: b, line: _ } => child_body(mut sh, b.view())?,
+        .Simple(_) => {
+            sh.tail = true
+            exec(mut sh, c)?
+        },
+        _ => exec(mut sh, c)?,
+    }
+}
+
+/// Runs the EXIT trap, once, and gives the final status.
+priv fn leave(mut sh: Sh, code: i32) -> i32 needs { World } {
+    sh.last = code
+    if sh.traps.lookup_str("EXIT") is .Some(t) {
+        let _ = sh.traps.remove("EXIT")
+        if !t.is_empty() {
+            return try {
+                let _ = eval_text(mut sh, t, 1)?
+                code
+            } catch {
+                Ctl.Exit(n) => n,
+                Ctl.Return(_) => code,
+                Ctl.Discard(_) => code,
+                Ctl.Break(_) => code,
+                Ctl.Continue(_) => code,
+            }
+        }
+    }
+    code
+}
+
+// ---- signals ----
+
+priv const SIGS: [str; 31] = [
+    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "EMT", "FPE", "KILL", "BUS", "SEGV", "SYS", "PIPE", "ALRM", "TERM", "URG", "STOP", "TSTP"
+    "CONT", "CHLD", "TTIN", "TTOU", "IO", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "INFO", "USR1", "USR2"
+]
+
+priv fn sig_name(n: i32) -> str { if n >= 1 && n <= 31 { SIGS[(n - 1).to_u64()].clone() } else { "$n" } }
+
+/// A signal by number or name, with or without `SIG`. -1 when unknown.
+priv fn sig_num(s: str) -> i32 {
+    if whole(s) is .Some(n) { return if n >= 0 && n < 32 { n.to_i32() } else { -1 } }
+    let t = s.upper()
+    if t.starts_with("SIG") { t = t[3..].clone() }
+    if t == "EXIT" { return 0 }
+    for i in 0..31u64 { if SIGS[i] == t { return i.to_i32() + 1 } }
+    -1
+}
+
+/// Runs the traps of signals that arrived since the last look.
+priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
+    if !sh.sigs { return }
+    let b = Vec.zeroed_u8(32)
+    let n = Sys.read(SIG_R, mut b) ?? 0
+    for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { sh.pending.push(b[i].to_i32()) }
+    while sh.pending.try_remove(0) is .Some(s) {
+        if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
+            run_trap(mut sh, t)?
+        } else if s == 2 && sh.o.interactive {
+            fail .Discard(130)
+        }
+    }
+}
+
+priv fn run_trap(mut sh: Sh, text: str) needs { World } fails { Ctl } {
+    if text.is_empty() { return }
+    let last = sh.last
+    let ps = sh.pipest.clone()
+    let line = sh.line
+    let r = try eval_text(mut sh, text, line)
+    sh.last = last
+    sh.pipest = move ps
+    sh.line = line
+    let _ = r?
+}
+
+priv fn hook(mut sh: Sh, name: str) needs { World } fails { Ctl } {
+    if sh.in_trap || sh.traps.is_empty() { return }
+    if sh.traps.lookup_str(name) is .Some(t) {
+        if in_func(sh) && !(if name == "ERR" { sh.o.errtrace } else { sh.o.functrace }) && name != "RETURN" { return }
+        sh.in_trap = true
+        let r = try run_trap(mut sh, t)
+        sh.in_trap = false
+        r?
+    }
+}
+
+// ---- dispatch ----
+
+/// Runs `c` where a failure is being tested, so `set -e` stays out of it.
+priv fn tested(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
+    let old = sh.noerr
+    sh.noerr = true
+    let r = try exec(mut sh, c)
+    sh.noerr = old
+    r?
+}
+
+/// Reacts to a command that failed untested: the ERR trap, then `set -e`.
+priv fn checked(mut sh: Sh, st: i32) -> i32 needs { World } fails { Ctl } {
+    sh.last = st
+    if st != 0 && !sh.noerr {
+        hook(mut sh, "ERR")?
+        if sh.o.errexit { fail .Exit(st) }
+    }
+    st
+}
+
+priv fn exec(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
+    if stack_at() < sh.floor {
+        warn(sh, "maximum nesting level exceeded")
+        fail .Exit(2)
+    }
+    exec_cmd(mut sh, c)?
+}
+
+/// The command as `$BASH_COMMAND` shows it, for the shapes that matter there.
+priv fn cmd_text(c: Cmd) -> str { if c is .Simple(s) { s.txt.clone() } else { "..." } }
+
+priv fn cond_text(e: Cond) -> str {
+    match e {
+        .Not(x) => "! ${cond_text(x.view())}",
+        .And { l, r } => "${cond_text(l.view())} && ${cond_text(r.view())}",
+        .Or { l, r } => "${cond_text(l.view())} || ${cond_text(r.view())}",
+        .Un { op, w } => "-${std.text.from_scalar(op.to_u32())} ${raw_words([w.clone()])}",
+        .Bin { op, l, r } => "${raw_words([l.clone()])} $op ${raw_words([r.clone()])}",
+    }
+}
+
+priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
+    let st: i32 = match c {
+        .Nop => 0,
+        .Simple(s) => {
+            let v = exec_simple(mut sh, s)?
+            sh.pipest.clear()
+            sh.pipest.push(v)
+            checked(mut sh, v)?
+        },
+        .List(items) => {
+            let v: i32 = 0
+            for it in items {
+                if it.bg { v = start_bg(mut sh, it.c, it.txt)? } else {
+                    if sh.o.monitor && !it.txt.is_empty() { sh.last_txt = it.txt.clone() }
+                    v = exec(mut sh, it.c)?
+                }
+                sh.last = v
+            }
+            v
+        },
+        .AndOr(items) => {
+            let v: i32 = 0
+            for i in 0..items.len() {
+                if i > 0 && items[i].and != (v == 0) { continue }
+                v = if i + 1 == items.len() { exec(mut sh, items[i].c)? } else { tested(mut sh, items[i].c)? }
+                sh.last = v
+            }
+            v
+        },
+        .Pipe { cmds, neg, timed } => exec_pipe(mut sh, cmds, neg, timed)?,
+        .If { arms, els } => {
+            let v: i32 = 0
+            let done = false
+            for a in arms {
+                if tested(mut sh, a.cond)? == 0 {
+                    v = exec(mut sh, a.body)?
+                    done = true
+                    break
+                }
+            }
+            if !done && !els.is_empty() { v = exec(mut sh, els[0])? }
+            v
+        },
+        .Loop { until, cond, body } => {
+            let v: i32 = 0
+            sh.loops += 1
+            while true {
+                let r = try tested(mut sh, cond.view())
+                if r is .Ok(t) {
+                    if (t == 0) == until { break }
+                    r = try exec(mut sh, body.view())
+                }
+                if !loop_step(mut sh, r, mut v)? { break }
+            }
+            sh.loops -= 1
+            v
+        },
+        .For { name, words, has_in, body, line } => {
+            sh.line = line
+            let list: Vec<str> = []
+            if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = sh.args.clone() }
+            let v: i32 = 0
+            sh.loops += 1
+            for x in move list {
+                if sh.o.xtrace { trace(mut sh, "for $name in ${raw_words(words)}")? }
+                if !sh.traps.is_empty() {
+                    if !sh.in_trap { sh.cmd = "for $name in ${raw_words(words)}" }
+                    hook(mut sh, "DEBUG")?
+                }
+                if has_flag(sh, name, F_RO) {
+                    warn(sh, "$name: readonly variable")
+                    v = 1
+                    break
+                }
+                if has_flag(sh, name, F_REF) { put_raw_ref(mut sh, name, x) } else { set(mut sh, name, x.clone())? }
+                let r = try exec(mut sh, body.view())
+                if !loop_step(mut sh, r, mut v)? { break }
+            }
+            sh.loops -= 1
+            v
+        },
+        .ForA { init, cond, step, body, line } => {
+            sh.line = line
+            if expand_arith_as(mut sh, "((", init)? is .None { return checked(mut sh, 1)? }
+            let v: i32 = 0
+            sh.loops += 1
+            while true {
+                if !cond.ps.is_empty() {
+                    let .Some(t) = expand_arith_as(mut sh, "((", cond)? else {
+                        v = 1
+                        break
+                    }
+                    if t == 0 { break }
+                }
+                let r = try exec(mut sh, body.view())
+                if !loop_step(mut sh, r, mut v)? { break }
+                if expand_arith_as(mut sh, "((", step)? is .None {
+                    v = 1
+                    break
+                }
+            }
+            sh.loops -= 1
+            v
+        },
+        .Select { name, words, has_in, body } => exec_select(mut sh, name, words, has_in, body.view())?,
+        .Case { w, arms, line } => {
+            sh.line = line
+            if !sh.traps.is_empty() {
+                if !sh.in_trap { sh.cmd = "case ${raw_words([w.clone()])} in " }
+                hook(mut sh, "DEBUG")?
+            }
+            let s = expand_str(mut sh, w)?
+            if sh.o.xtrace { trace(mut sh, "case ${quote_needed(s)} in")? }
+            let v: i32 = 0
+            let fall = false
+            for a in arms {
+                let hit = fall
+                if !hit {
+                    for p in a.pats {
+                        if matches(expand_pat(mut sh, p)?, s, sh.so.nocasematch) {
+                            hit = true
+                            break
+                        }
+                    }
+                }
+                if !hit { continue }
+                v = exec(mut sh, a.body)?
+                if a.term == 0 { break }
+                fall = a.term == 1
+            }
+            v
+        },
+        .Group(b) => exec(mut sh, b.view())?,
+        .Sub { body: b, line } => {
+            let pid = Sys.fork()
+            if pid < 0 { fork_failed(sh)? }
+            if pid == 0 {
+                if sh.o.monitor { let _ = Sys.setpgid(0, 0) }
+                run_child(mut sh, b.view())
+            }
+            let v = wait_fg(mut sh, pid, [pid], "( ... )")?
+            sh.line = line
+            if !sh.traps.is_empty() && !sh.in_trap { sh.cmd = "( ${cmd_text(b.view())} )" }
+            checked(mut sh, v)?
+        },
+        .Func { name, body, src } => {
+            sh.gens += 1
+            sh.funcs.insert(name.clone(), Func { master: body.get(), free: [], gen: sh.gens, src: src.clone(), exported: false, file: sh.src.clone() })
+            0
+        },
+        .Test { e, line } => {
+            sh.line = line
+            if !sh.traps.is_empty() {
+                if !sh.in_trap { sh.cmd = "[[ ${cond_text(e)} ]]" }
+                hook(mut sh, "DEBUG")?
+            }
+            let v = cond(mut sh, e)?
+            sh.pipest = [v]
+            checked(mut sh, v)?
+        },
+        .ArithC { w, line } => {
+            sh.line = line
+            if !sh.traps.is_empty() {
+                if !sh.in_trap { sh.cmd = "((${raw_words([w.clone()])}))" }
+                hook(mut sh, "DEBUG")?
+            }
+            if sh.o.xtrace { trace(mut sh, "(( ${raw_words([w.clone()])} ))")? }
+            let v: i32 = if (expand_arith_as(mut sh, "((", w)? ?? 0) != 0 { 0 } else { 1 }
+            checked(mut sh, v)?
+        },
+        .Coproc { name, body } => start_coproc(mut sh, name, body.view())?,
+        .With { c: inner, redirs } => {
+            let saves: Vec<FdSave> = []
+            let mark = sh.procs.len()
+            if !redirect(mut sh, redirs, mut saves)? {
+                undo(saves)
+                checked(mut sh, 1)?
+            } else {
+                let r = try exec(mut sh, inner.view())
+                undo(saves)
+                drop_procs(mut sh, mark)
+                r?
+            }
+        },
+    }
+    sh.last = st
+    st
+}
+
+/// Digests one pass of a loop body. False means the loop is over.
+priv fn loop_step(mut sh: Sh, r: Result<i32, Ctl>, mut v: i32) -> bool fails { Ctl } {
+    match r {
+        .Ok(n) => {
+            v = n
+            true
+        },
+        .Err(e) => match e {
+            .Break(n) => {
+                v = 0
+                sh.last = 0
+                if n > 1 {
+                    sh.loops -= 1
+                    fail .Break(n - 1)
+                }
+                false
+            },
+            .Continue(n) => {
+                v = 0
+                sh.last = 0
+                if n > 1 {
+                    sh.loops -= 1
+                    fail .Continue(n - 1)
+                }
+                true
+            },
+            _ => {
+                sh.loops -= 1
+                fail e
+            },
+        },
+    }
+}
+
+/// A nameref used as a loop variable is re-aimed, not written through.
+priv fn expand_arith_as(mut sh: Sh, who: str, w: Word) -> Option<i64> needs { World } fails { Ctl } {
+    let s = expand_as(mut sh, w.ps, P_TEXT, true)?
+    arith_as(mut sh, who, s)?
+}
+
+priv fn put_raw_ref(mut sh: Sh, name: str, x: str) { put_val(mut sh, name, .Str(x.clone())) }
+
+priv fn drop_procs(mut sh: Sh, mark: u64) needs { Sys } {
+    while sh.procs.len() > mark { if sh.procs.try_pop() is .Some(fd) { let _ = Sys.close(fd) } }
+}
+
+// ---- simple commands ----
+
+priv fn eval_elems(mut sh: Sh, items: Vec<Elem>) -> Vec<PendEl> needs { World } fails { Ctl } {
+    let out: Vec<PendEl> = []
+    for it in items {
+        if it.key is .Some(k) {
+            let key = expand_str(mut sh, k)?
+            let val = expand_str(mut sh, it.val)?
+            out.push(PendEl { key: .Some(move key), append: it.append, val: move val })
+        } else {
+            let fs: Vec<str> = []
+            expand_fields(mut sh, it.val, mut fs)?
+            for f in move fs { out.push(PendEl { key: .None, append: false, val: move f }) }
+        }
+    }
+    out
+}
+
+priv fn do_assign(mut sh: Sh, a: Assign) needs { World } fails { Ctl } {
+    match a.val {
+        .One(w) => {
+            let v = expand_str(mut sh, w)?
+            if sh.o.xtrace { trace(mut sh, "${a.name}${if a.append { "+=" } else { "=" }}${if v.is_empty() { "" } else { quote_needed(v) }}")? }
+            if a.idx is .Some(k) {
+                let key = expand_str(mut sh, k)?
+                set_elem(mut sh, a.name, key, move v, a.append)?
+            } else if a.append {
+                append(mut sh, a.name, v)?
+            } else {
+                set(mut sh, a.name, move v)?
+            }
+        },
+        .Many(items) => {
+            let e = eval_elems(mut sh, items)?
+            if sh.o.xtrace { trace(mut sh, "${a.name}=(${std.text.join([quote_needed(x.val) for x in e], " ")})")? }
+            if a.idx is .Some(_) {
+                warn(sh, "${a.name}: cannot assign list to array member")
+                fail .Discard(1)
+            }
+            set_items(mut sh, a.name, e, a.append)?
+        },
+    }
+}
+
+priv fn append(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
+    if has_flag(sh, deref(sh, name), F_INT) {
+        let old = get_or(sh, name, "0")
+        let n = arith(mut sh, old)?.wrapping_add(arith(mut sh, v)?)
+        set(mut sh, name, "$n")?
+        return
+    }
+    // The common loop `s+=x` grows the string where it lies.
+    let plain = false
+    let grown = v.clone()
+    if !sh.o.allexport && sh.vars.index_of_str_opt(name) is .Some(i) {
+        sh.vars.with_value_mut(i) { x =>
+            if x.flags & (F_RO | F_REF | F_LOWER | F_UPPER) == 0 && x.val is .Str(_) {
+                match move std.mem.replace(mut x.val, .Unset) {
+                    .Str(s) => {
+                        let t = move s
+                        t.push(grown)
+                        x.val = .Str(move t)
+                    },
+                    other => { x.val = move other },
+                }
+                plain = true
+            }
+        }
+    }
+    if plain && name != "PATH" { return }
+    if plain {
+        sh.hashed.clear()
+        return
+    }
+    let old = get_or(sh, name, "")
+    set(mut sh, name, "$old$v")?
+}
+
+priv fn trace(mut sh: Sh, s: str) needs { World } fails { Ctl } {
+    let ps4 = get_or(sh, "PS4", "+ ")
+    let on = sh.o.xtrace
+    sh.o.xtrace = false
+    let r = try prompt(mut sh, ps4)
+    sh.o.xtrace = on
+    puts(2, "${r?}$s\n")
+}
+
+priv fn raw_words(ws: Vec<Word>) -> str {
+    let out = ""
+    for w in ws {
+        if !out.is_empty() { out.push(" ") }
+        for x in w.ps {
+            match x {
+                .Lit(s) => out.push(s),
+                .Quo(s) => out.push(quote_needed(s)),
+                .Param(p) => out.push("$$${p.name}"),
+                .Dq(_) => out.push("\"...\""),
+                _ => out.push("..."),
+            }
+        }
+    }
+    out
+}
+
+priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } {
+    sh.line = s.line
+    let tail = sh.tail
+    sh.tail = false
+    if sh.sigs { poll_signals(mut sh)? }
+    if !sh.traps.is_empty() {
+        if !sh.in_trap { sh.cmd = s.txt.clone() }
+        hook(mut sh, "DEBUG")?
+    }
+    let mark = sh.procs.len()
+    sh.subst = 0
+    let argv: Vec<str> = Vec.with_capacity(s.words.len())
+    for w in s.words {
+        if w.ps.len() == 1 && w.ps[0] is .Asg(b) {
+            decl_word(mut sh, b.view(), mut argv)?
+        } else {
+            expand_fields(mut sh, w, mut argv)?
+        }
+    }
+    if argv.is_empty() {
+        let saves: Vec<FdSave> = []
+        let ok = redirect(mut sh, s.redirs, mut saves)?
+        undo(saves)
+        for a in s.asg { do_assign(mut sh, a)? }
+        drop_procs(mut sh, mark)
+        return if ok { sh.subst } else { 1 }
+    }
+    if sh.o.xtrace {
+        for a in s.asg { if a.val is .One(w) { trace(mut sh, "${a.name}=${quote_needed(expand_str(mut sh, w)?)}")? } }
+        trace(mut sh, std.text.join([quote_needed(x) for x in argv], " "))?
+    }
+    let name = argv[0].clone()
+    let last = argv[argv.len() - 1].clone()
+    let is_fn = sh.funcs.contains_str(name)
+    let st: i32 = 0
+    if is_fn || sh.builtins.contains(name) && !sh.disabled.contains(name) {
+        if name == "exec" && !is_fn { return do_exec(mut sh, s, move argv)? }
+        let saves: Vec<FdSave> = []
+        if !redirect(mut sh, s.redirs, mut saves)? {
+            undo(saves)
+            drop_procs(mut sh, mark)
+            return 1
+        }
+        let old: Vec<Saved> = []
+        let traced = sh.o.xtrace
+        sh.o.xtrace = false
+        for a in s.asg {
+            old.push(Saved { name: a.name.clone(), old: sh.vars.lookup_str(a.name) })
+            let r = try do_assign(mut sh, a)
+            if r is .Err(e) {
+                if e is .Discard(_) { continue }
+                sh.o.xtrace = traced
+                undo(saves)
+                restore(mut sh, move old)
+                let _ = r?
+                return 1
+            }
+            set_flags(mut sh, a.name, F_EXPORT, 0)
+        }
+        sh.o.xtrace = traced
+        let r = if is_fn { try call_func(mut sh, name, argv) } else { try builtin(mut sh, name, argv) }
+        undo(saves)
+        drop_procs(mut sh, mark)
+        if !old.is_empty() { restore(mut sh, move old) }
+        st = r?
+    } else {
+        st = external(mut sh, s, name, argv, tail)?
+        drop_procs(mut sh, mark)
+        if sh.sigs { poll_signals(mut sh)? }
+    }
+    sh.last_arg = move last
+    st
+}
+
+/// `name=value` after `declare`, `local` and friends. Arrays travel in `sh.pend`.
+priv fn decl_word(mut sh: Sh, a: Assign, mut argv: Vec<str>) needs { World } fails { Ctl } {
+    match a.val {
+        .One(w) => {
+            let v = expand_str(mut sh, w)?
+            let op = if a.append { "+=" } else { "=" }
+            if a.idx is .Some(k) { argv.push("${a.name}[${expand_str(mut sh, k)?}]$op$v") } else { argv.push("${a.name}$op$v") }
+        },
+        .Many(items) => {
+            let e = eval_elems(mut sh, items)?
+            sh.pend.push(Pend { name: a.name.clone(), items: move e, append: a.append })
+            argv.push(a.name.clone())
+        },
+    }
+}
+
+priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let nest = whole(get_or(sh, "FUNCNEST", "0")) ?? 0
+    if nest > 0 && sh.frames.len() >= nest.to_u64() {
+        warn(sh, "$name: maximum function nesting level exceeded ($nest)")
+        fail .Discard(1)
+    }
+    // Each depth of recursion borrows a private copy of the body and hands it back.
+    let body: Option<Cmd> = .None
+    let gen: u64 = 0
+    if sh.funcs.index_of_str_opt(name) is .Some(i) {
+        sh.funcs.with_value_mut(i) { f =>
+            gen = f.gen
+            body = f.free.try_pop()
+            if body.is_none() { body = .Some(f.master.clone()) }
+        }
+    }
+    let own = std.mem.replace(mut body, .None) ?? .Nop
+    let args = std.mem.replace(mut sh.args, argv.slice(1, argv.len()))
+    let loops = sh.loops
+    sh.loops = 0
+    let line = sh.line
+    let from = sh.src.clone()
+    if sh.funcs.get_view_str(name) is .Some(f) { if f.file != sh.src { sh.src = f.file.clone() } }
+    sh.frames.push(Frame { name: name.clone(), saved: [], line, src: from.clone(), opts: .None, is_fn: true })
+    // Without functrace a RETURN trap belongs to the scope that set it.
+    let outer: Option<str> = if sh.o.functrace || sh.traps.is_empty() { .None } else { sh.traps.shift_remove("RETURN") }
+    let r = try exec(mut sh, own)
+    if r is .Err(e) { if e is .Return(n) { sh.last = n } }
+    let hr = if sh.traps.is_empty() { Result<(), Ctl>.Ok(()) } else { try hook(mut sh, "RETURN") }
+    if outer is .Some(t) { if !sh.traps.contains_str("RETURN") { sh.traps.insert("RETURN", t.clone()) } }
+    sh.src = move from
+    sh.line = line
+    if sh.frames.try_pop() is .Some(f) {
+        if f.opts is .Some(o) { sh.o = o }
+        restore(mut sh, f.saved.clone())
+    }
+    sh.args = move args
+    sh.loops = loops
+    if sh.funcs.index_of_str_opt(name) is .Some(i) {
+        let slot: Option<Cmd> = .Some(move own)
+        sh.funcs.with_value_mut(i) { f => if f.gen == gen { if std.mem.replace(mut slot, .None) is .Some(c) { f.free.push(c.clone()) } } }
+    }
+    hr?
+    match r {
+        .Ok(n) => n,
+        .Err(e) => match e {
+            .Return(n) => n,
+            _ => { fail e },
+        },
+    }
+}
+
+priv fn find_cmd(mut sh: Sh, name: str) -> Option<str> needs { World } { find_in(mut sh, name, get_or(sh, "PATH", ""), true) }
+
+priv fn find_in(mut sh: Sh, name: str, path: str, cache: bool) -> Option<str> needs { World } {
+    if name.contains("/") { return .Some(name.clone()) }
+    if cache && sh.hashed.lookup_str(name) is .Some(p) { if Sys.access(cs(p), 1) == 0 { return .Some(p.clone()) } }
+    let bad: Option<str> = .None
+    for d in path.split(":") {
+        let p = if d.is_empty() { "./$name" } else if d.ends_with("/") { "$d$name" } else { "$d/$name" }
+        if is_exec_file(p) {
+            if cache { sh.hashed.insert(name.clone(), p.clone()) }
+            return .Some(move p)
+        }
+        if bad.is_none() && file_info(p, true) is .Some(st) && st.mode & 0xF000 == 0x8000 { bad = .Some(move p) }
+    }
+    bad
+}
+
+priv fn environment(sh: Sh) -> Vec<str> {
+    let out: Vec<str> = []
+    sh.vars.for_each { k, v => if v.flags & F_EXPORT != 0 { if v.val is .Str(s) { out.push("$k=$s") } } }
+    sh.funcs.for_each { k, f => if f.exported { out.push("BASH_FUNC_$k%%=() ${f.src}") } }
+    out
+}
+
+priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -> i32 needs { World } fails { Ctl } {
+    let path: Option<str> = .None
+    let own_path = false
+    for a in s.asg { if a.name == "PATH" { own_path = true } }
+    if own_path {
+        for a in s.asg { if a.name == "PATH" && a.val is .One(w) { path = find_in(mut sh, name, expand_str(mut sh, w)?, false) } }
+    } else {
+        path = find_cmd(mut sh, name)
+    }
+    if path.is_none() && sh.funcs.contains_str("command_not_found_handle") {
+        let av: Vec<str> = ["command_not_found_handle"]
+        for x in argv { av.push(x.clone()) }
+        return call_func(mut sh, "command_not_found_handle", av)?
+    }
+    if tail && !sh.traps.contains_str("EXIT") {
+        exec_child(mut sh, s, path, argv)
+        return 0
+    }
+    let pid = Sys.fork()
+    if pid < 0 { fork_failed(sh)? }
+    if pid == 0 {
+        if sh.o.monitor {
+            let _ = Sys.setpgid(0, 0)
+            if sh.tty >= 0 {
+                let _ = Sys.signal_raw(22, 1)
+                let _ = Sys.tcsetpgrp(sh.tty, Sys.getpid())
+            }
+        }
+        child_init(mut sh)
+        exec_child(mut sh, s, path, argv)
+    }
+    let txt = if sh.o.monitor { std.text.join(argv, " ") } else { "" }
+    wait_fg(mut sh, pid, [pid], txt)?
+}
+
+/// In the child: assignments, redirections, then the new program. Never returns.
+priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) needs { World } {
+    let saves: Vec<FdSave> = []
+    let ok = try {
+        let good = redirect(mut sh, s.redirs, mut saves)?
+        sh.o.xtrace = false
+        if good {
+            for a in s.asg {
+                let r = try do_assign(mut sh, a)
+                if r is .Err(e) { if !(e is .Discard(_)) { fail e } } else { set_flags(mut sh, a.name, F_EXPORT, 0) }
+            }
+        }
+        good
+    } catch { Ctl.Exit(_) => false, Ctl.Return(_) => false, Ctl.Discard(_) => false, Ctl.Break(_) => false, Ctl.Continue(_) => false }
+    if !ok { Sys.exit_now(1) }
+    let .Some(p) = path else {
+        warn(sh, "${argv[0]}: command not found")
+        Sys.exit_now(127)
+        return
+    }
+    if sh.sigs { let _ = Sys.close(SIG_W) }
+    Sys.exit_now(launch(mut sh, p, argv))
+}
+
+/// `execve`, falling back to running the file as a script. Returns only on failure.
+priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
+    if sh.stack.max > 0 { let _ = Sys.setrlimit(3, sh.stack) }
+    let e = exec_file(path, argv, environment(sh))
+    if e == 8 {
+        let fd = Sys.open(cs(path), 0, 0) ?? -1
+        if fd >= 0 {
+            let b = slurp(fd)
+            let _ = Sys.close(fd)
+            sh.arg0 = path.clone()
+            sh.src = path.clone()
+            sh.args = argv.slice(1, argv.len())
+            sh.funcs.clear()
+            sh.frames.clear()
+            return run_top(mut sh, std.text.from_utf8_lossy(b))
+        }
+    }
+    if e == 2 && !path.contains("/") {
+        warn(sh, "$path: command not found")
+        return 127
+    }
+    if is_dir(path) {
+        warn(sh, "$path: Is a directory")
+        return 126
+    }
+    warn(sh, "$path: ${errno_text(e)}")
+    if e == 2 { 127 } else { 126 }
+}
+
+priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let saves: Vec<FdSave> = []
+    if !redirect(mut sh, s.redirs, mut saves)? {
+        undo(saves)
+        if sh.o.interactive { return 1 }
+        fail .Exit(1)
+    }
+    for v in saves { if v.old >= 0 { let _ = Sys.close(v.old) } }
+    for a in s.asg { do_assign(mut sh, a)? }
+    let i: u64 = 1
+    let zero: Option<str> = .None
+    let clean = false
+    while i < argv.len() && argv[i].starts_with("-") && argv[i].len() > 1 {
+        if argv[i] == "--" {
+            i += 1
+            break
+        }
+        if argv[i] == "-a" && i + 1 < argv.len() {
+            zero = argv.get_cloned(i + 1)
+            i += 1
+        } else if argv[i] == "-c" {
+            clean = true
+        } else if argv[i] == "-l" {
+            zero = .Some("-${argv.get(i + 1) ?? ""}")
+        } else {
+            warn(sh, "exec: ${argv[i]}: invalid option")
+            return 2
+        }
+        i += 1
+    }
+    if i >= argv.len() { return 0 }
+    let av = argv.slice(i, argv.len())
+    let .Some(p) = find_cmd(mut sh, av[0]) else {
+        warn(sh, "exec: ${av[0]}: not found")
+        fail .Exit(127)
+    }
+    if zero is .Some(z) { av[0] = z.clone() }
+    if clean { sh.vars.for_each_mut { _, v => v.flags = v.flags & ~F_EXPORT } }
+    if sh.o.interactive { for k in [2i32, 3, 15, 18, 20, 21, 22] { let _ = Sys.signal_raw(k, 0) } }
+    fail .Exit(launch(mut sh, p, av))
+}
+
+// ---- redirections ----
+
+priv fn undo(saves: Vec<FdSave>) needs { Sys } {
+    let i = saves.len()
+    while i > 0 {
+        i -= 1
+        let s = saves[i]
+        if s.old >= 0 {
+            let _ = Sys.dup2(s.old, s.fd) ?? 0
+            let _ = Sys.close(s.old)
+        } else if s.old == -1 {
+            let _ = Sys.close(s.fd)
+        }
+    }
+}
+
+priv fn park(fd: i32, mut saves: Vec<FdSave>) needs { Sys } {
+    for s in saves { if s.fd == fd { return } }
+    saves.push(FdSave { fd, old: Sys.fcntl(fd, 67, 200) ?? -1 })
+}
+
+/// Puts `from` on `to`, consuming `from`.
+priv fn place(from: i32, to: i32) needs { Sys } {
+    if from == to { return }
+    let _ = Sys.dup2(from, to) ?? 0
+    let _ = Sys.close(from)
+}
+
+/// Applies redirections left to right. False (after a message) when one fails.
+priv fn redirect(mut sh: Sh, rs: Vec<Redir>, mut saves: Vec<FdSave>) -> bool needs { World } fails { Ctl } {
+    for r in rs {
+        let input = r.op == .In || r.op == .InOut || r.op == .DupIn || r.op == .Here || r.op == .HereStr
+        let fd: i32 = if r.fd >= 0 { r.fd } else if input { 0 } else { 1 }
+        if r.op == .Here || r.op == .HereStr {
+            let body = expand_str(mut sh, r.w)?
+            if r.op == .HereStr { body.push("\n") }
+            let h = here_fd(body)
+            if h < 0 {
+                warn(sh, "cannot create temp file for here-document")
+                return false
+            }
+            if !r.var.is_empty() { set(mut sh, r.var, "${fd_high(h)}")? } else {
+                park(fd, mut saves)
+                place(h, fd)
+            }
+            continue
+        }
+        let fs: Vec<str> = []
+        expand_fields(mut sh, r.w, mut fs)?
+        if fs.len() != 1 {
+            warn(sh, "${raw_words([r.w.clone()])}: ambiguous redirect")
+            return false
+        }
+        let t = move fs[0].clone()
+        if r.op == .DupIn || r.op == .DupOut {
+            if !r.var.is_empty() && t == "-" {
+                let n = (whole(get_or(sh, r.var, "")) ?? -1).to_i32()
+                if n >= 0 { let _ = Sys.close(n) }
+                continue
+            }
+            if t == "-" {
+                park(fd, mut saves)
+                let _ = Sys.close(fd)
+                continue
+            }
+            let mv = t.ends_with("-")
+            if whole(if mv { t[..(t.len() - 1)].clone() } else { t.clone() }) is .Some(n) {
+                let from = n.to_i32()
+                if (Sys.fcntl(from, 1, 0) ?? -1) < 0 {
+                    warn(sh, "$t: Bad file descriptor")
+                    return false
+                }
+                if !r.var.is_empty() {
+                    set(mut sh, r.var, "${Sys.fcntl(from, 0, 10) ?? -1}")?
+                    continue
+                }
+                if from != fd {
+                    park(fd, mut saves)
+                    let _ = Sys.dup2(from, fd) ?? 0
+                    if mv { let _ = Sys.close(from) }
+                }
+                continue
+            }
+            if r.op == .DupIn || r.fd >= 0 && r.fd != 1 {
+                warn(sh, "$t: ambiguous redirect")
+                return false
+            }
+        }
+        let flags: i32 = match r.op {
+            .In => 0,
+            .InOut => 2 | O_CREAT,
+            .App | .BothApp => 1 | O_CREAT | O_APPEND,
+            _ => 1 | O_CREAT | O_TRUNC,
+        }
+        if r.op == .Out && sh.o.noclobber && file_info(t, true) is .Some(st) && st.mode & 0xF000 == 0x8000 {
+            warn(sh, "$t: cannot overwrite existing file")
+            return false
+        }
+        let e: i32 = 0
+        let n = try { Sys.open(cs(t), flags, 438)? } catch { std.os.Errno { code } => {
+            e = code
+            -1
+        } }
+        if n < 0 {
+            warn(sh, "$t: ${errno_text(e)}")
+            return false
+        }
+        if !r.var.is_empty() {
+            let hi = Sys.fcntl(n, 0, 10) ?? -1
+            let _ = Sys.close(n)
+            set(mut sh, r.var, "$hi")?
+            continue
+        }
+        // `open` may land on the very descriptor being replaced when that one was closed.
+        if n != fd { park(fd, mut saves) } else { saves.push(FdSave { fd, old: -1 }) }
+        place(n, fd)
+        if r.op == .Both || r.op == .BothApp || r.op == .DupOut {
+            park(2, mut saves)
+            let _ = Sys.dup2(fd, 2) ?? 0
+        }
+    }
+    true
+}
+
+/// A descriptor from which `body` can be read: a pipe when it fits, an unlinked file otherwise.
+priv fn here_fd(body: str) -> i32 needs { World } {
+    if body.len() <= 4096 {
+        let p = FdPair { r: -1, w: -1 }
+        let _ = Sys.pipe(mut p) ?? -1
+        puts(p.w, body)
+        let _ = Sys.close(p.w)
+        return p.r
+    }
+    let t = cs("${std.sys.Env.var("TMPDIR") ?? "/tmp"}/born.XXXXXX")
+    let fd = Sys.mkstemp(mut t) ?? -1
+    if fd < 0 { return -1 }
+    let _ = Sys.unlink(t)
+    puts(fd, body)
+    let _ = Sys.lseek(fd, 0, 0)
+    fd
+}
+
+// ---- pipelines and jobs ----
+
+priv fn exec_pipe(mut sh: Sh, cmds: Vec<Cmd>, neg: bool, timed: u8) -> i32 needs { World } fails { Ctl } {
+    let t0 = std.time.wall_ns()
+    let u0 = cpu_times()
+    let st: i32 = 0
+    if cmds.len() == 1 {
+        st = if neg { tested(mut sh, cmds[0])? } else { exec(mut sh, cmds[0])? }
+    } else {
+        st = pipe_all(mut sh, cmds)?
+    }
+    if timed > 0 { report_time(sh, std.time.wall_ns() - t0, u0, timed == 2) }
+    if neg {
+        st = if st == 0 { 1 } else { 0 }
+        sh.last = st
+        return st
+    }
+    if cmds.len() > 1 { checked(mut sh, st)? } else { st }
+}
+
+/// User and system microseconds, this process and its children together.
+priv fn cpu_times() -> (i64, i64) needs { Sys } {
+    let a = RUsage { w: [0; 18] }
+    let b = RUsage { w: [0; 18] }
+    let _ = Sys.getrusage(0, mut a)
+    let _ = Sys.getrusage(-1, mut b)
+    let us = (us_at(a, 0) + us_at(b, 0), us_at(a, 2) + us_at(b, 2))
+    us
+}
+
+priv fn us_at(r: RUsage, i: u64) -> i64 { r.w[i] * 1000000 + (r.w[i + 1] & 0xFFFFFFFF) }
+
+priv fn report_time(sh: Sh, wall: i64, u0: (i64, i64), posix: bool) needs { World } {
+    let u1 = cpu_times()
+    let real = wall / 1000000
+    let user = (u1.0 - u0.0) / 1000
+    let system = (u1.1 - u0.1) / 1000
+    if posix {
+        puts(2, "real ${secs(real, 2)}\nuser ${secs(user, 2)}\nsys ${secs(system, 2)}\n")
+        return
+    }
+    let f = get_or(sh, "TIMEFORMAT", "\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS")
+    if f.is_empty() { return }
+    let out = ""
+    let i: u64 = 0
+    while i < f.len() {
+        if f.byte(i) != '%' || i + 1 >= f.len() {
+            let e = step(f, i)
+            out.push(f[i..e])
+            i = e
+            continue
+        }
+        i += 1
+        let digits: u64 = 3
+        if is_digit(f.byte(i)) {
+            digits = std.num.min((f.byte(i) - '0').to_u64(), 3)
+            i += 1
+        }
+        let long = i < f.len() && f.byte(i) == 'l'
+        if long { i += 1 }
+        let c = if i < f.len() { f.byte(i) } else { '%' }
+        i += 1
+        if c == '%' {
+            out.push("%")
+            continue
+        }
+        if c == 'P' {
+            out.push(if real == 0 { "0.00" } else { secs((user + system) * 100000 / real, 2) })
+            continue
+        }
+        let ms = if c == 'R' { real } else if c == 'U' { user } else { system }
+        if long { out.push("${ms / 60000}m${secs(ms % 60000, digits)}s") } else { out.push(secs(ms, digits)) }
+    }
+    puts(2, "$out\n")
+}
+
+/// Milliseconds as seconds with `digits` decimals.
+priv fn secs(ms: i64, digits: u64) -> str {
+    if digits == 0 { return "${ms / 1000}" }
+    let f = "${ms % 1000}"
+    f = "${"0".repeat(3 - f.len())}$f"
+    "${ms / 1000}.${f[..digits]}"
+}
+
+priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl } {
+    let n = cmds.len()
+    let pids: Vec<i32> = []
+    let prev: i32 = -1
+    let pg: i32 = 0
+    let inline = sh.so.lastpipe && !sh.o.monitor
+    let last_st: Option<i32> = .None
+    for i in 0..n {
+        let p = FdPair { r: -1, w: -1 }
+        if i + 1 < n { if (Sys.pipe(mut p) ?? -1) < 0 {
+            warn(sh, "pipe error: Too many open files")
+            fail .Discard(1)
+        } }
+        if i + 1 == n && inline {
+            let saves: Vec<FdSave> = []
+            park(0, mut saves)
+            place(prev, 0)
+            let r = try exec(mut sh, cmds[i])
+            undo(saves)
+            last_st = .Some(r?)
+            break
+        }
+        let pid = Sys.fork()
+        if pid < 0 { fork_failed(sh)? }
+        if pid == 0 {
+            if sh.o.monitor {
+                let _ = Sys.setpgid(0, pg)
+                if sh.tty >= 0 {
+                    let _ = Sys.signal_raw(22, 1)
+                    let _ = Sys.tcsetpgrp(sh.tty, Sys.getpgrp())
+                }
+            }
+            if prev >= 0 { place(prev, 0) }
+            if p.w >= 0 {
+                let _ = Sys.close(p.r)
+                place(p.w, 1)
+            }
+            run_child(mut sh, cmds[i])
+        }
+        if pg == 0 { pg = pid }
+        if sh.o.monitor { let _ = Sys.setpgid(pid, pg) }
+        pids.push(pid)
+        if prev >= 0 { let _ = Sys.close(prev) }
+        if p.w >= 0 { let _ = Sys.close(p.w) }
+        prev = p.r
+    }
+    let st = wait_fg(mut sh, pg, pids, sh.last_txt.clone())?
+    if last_st is .Some(v) {
+        sh.pipest.push(v)
+        st = v
+    }
+    if sh.o.pipefail {
+        for x in sh.pipest { if x != 0 { st = x } }
+    }
+    st
+}
+
+/// Waits for a foreground job, giving it the terminal while it runs.
+priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { World } fails { Ctl } {
+    if sh.o.monitor {
+        let _ = Sys.setpgid(pg, pg)
+        if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, pg) }
+    }
+    let sts: Vec<i32> = []
+    let stopped = false
+    for p in pids {
+        let raw = wait_raw(p, if sh.o.monitor { 2 } else { 0 })
+        if raw & 255 == 127 { stopped = true }
+        sts.push(raw)
+    }
+    if sh.o.monitor && sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+    sh.pipest = [exit_of(s) for s in sts]
+    let raw = sts[sts.len() - 1]
+    if stopped {
+        let id = next_job(sh)
+        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false })
+        puts(2, "\n[$id]+  Stopped                 $txt\n")
+        return exit_of(raw)
+    }
+    let sig = raw & 127
+    if sig != 0 && sig != 13 {
+        if sig == 2 { if sh.o.interactive {
+            puts(2, "\n")
+            fail .Discard(130)
+        } } else if sh.o.interactive { puts(2, "${sig_text(sig)}\n") } else { warn(sh, "${pids[pids.len() - 1]} ${sig_text(sig)}") }
+    }
+    exit_of(raw)
+}
+
+priv fn sig_text(n: i32) -> str {
+    let s = match n {
+        1 => "Hangup", 2 => "Interrupt", 3 => "Quit", 4 => "Illegal instruction", 5 => "Trace/BPT trap", 6 => "Abort trap", 8 => "Floating point exception",
+        9 => "Killed", 10 => "Bus error", 11 => "Segmentation fault", 14 => "Alarm clock", 15 => "Terminated", 30 => "User defined signal 1",
+        31 => "User defined signal 2", _ => "Signal",
+    }
+    "$s: $n"
+}
+
+priv fn next_job(sh: Sh) -> u64 {
+    let id: u64 = 0
+    for j in sh.jobs { id = std.num.max(id, j.id) }
+    id + 1
+}
+
+priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ctl } {
+    let pid = Sys.fork()
+    if pid < 0 { fork_failed(sh)? }
+    if pid == 0 {
+        if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else {
+            let _ = Sys.signal_raw(2, 1)
+            let _ = Sys.signal_raw(3, 1)
+            let fd = Sys.open(cs("/dev/null"), 0, 0) ?? -1
+            if fd > 0 { place(fd, 0) }
+        }
+        run_child(mut sh, c)
+    }
+    if sh.o.monitor { let _ = Sys.setpgid(pid, pid) }
+    own_jobs(mut sh)
+    let id = next_job(sh)
+    sh.jobs.push(Job { id, pgid: pid, pids: [pid], sts: [-1], txt: txt.clone(), stopped: false, told: false, bg: true })
+    sh.bgpid = pid
+    if sh.o.interactive { puts(2, "[$id] $pid\n") }
+    sh.pipest = [0]
+    0
+}
+
+priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fails { Ctl } {
+    let a = FdPair { r: 0, w: 0 }
+    let b = FdPair { r: 0, w: 0 }
+    let _ = Sys.pipe(mut a) ?? 0
+    let _ = Sys.pipe(mut b) ?? 0
+    let pid = Sys.fork()
+    if pid < 0 { fork_failed(sh)? }
+    if pid == 0 {
+        let _ = Sys.close(a.r)
+        let _ = Sys.close(b.w)
+        place(b.r, 0)
+        place(a.w, 1)
+        run_child(mut sh, body)
+    }
+    let _ = Sys.close(a.w)
+    let _ = Sys.close(b.r)
+    let r = fd_high(a.r)
+    let w = fd_high(b.w)
+    set_list(mut sh, name, ["$r", "$w"])?
+    set(mut sh, "${name}_PID", "$pid")?
+    own_jobs(mut sh)
+    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true })
+    sh.bgpid = pid
+    0
+}
+
+priv fn exec_select(mut sh: Sh, name: str, words: Vec<Word>, has_in: bool, body: Cmd) -> i32 needs { World } fails { Ctl } {
+    let list: Vec<str> = []
+    if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = sh.args.clone() }
+    if list.is_empty() { return 0 }
+    let v: i32 = 0
+    let show = true
+    sh.loops += 1
+    while true {
+        if show { for i in 0..list.len() { puts(2, "${i + 1}) ${list[i]}\n") } }
+        puts(2, get_or(sh, "PS3", "#? "))
+        let line = ""
+        let r0 = read_line(0, mut line)
+        if !r0 {
+            puts(2, "\n")
+            v = 1
+            break
+        }
+        set(mut sh, "REPLY", line.clone())?
+        show = line.trim().is_empty()
+        if show { continue }
+        let k = whole(line.trim()) ?? 0
+        set(mut sh, name, if k >= 1 && k.to_u64() <= list.len() { list[k.to_u64() - 1].clone() } else { "" })?
+        let r = try exec(mut sh, body)
+        if !loop_step(mut sh, r, mut v)? { break }
+    }
+    sh.loops -= 1
+    v
+}
+
+/// One line from `fd`, a byte at a time so nothing past it is consumed. False at end of input.
+priv fn read_line(fd: i32, mut line: str) -> bool needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    let b = Vec.zeroed_u8(1)
+    let got = false
+    while true {
+        let n = Sys.read(fd, mut b) ?? 0
+        if n <= 0 { break }
+        got = true
+        if b[0] == '\n' { break }
+        o.push_byte(b[0])
+    }
+    line = o.into_str_lossy()
+    got
+}
+
+// ---- text to commands ----
+
+/// Parses and runs `text` in this shell: `eval`, `source`, traps, `-c` and scripts.
+priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails { Ctl } {
+    let p = new_parser(text.clone(), line)
+    let st: i32 = 0
+    let loops = sh.loops
+    while true {
+        p.ext = sh.so.extglob
+        if sh.so.aliases && !sh.aliases.is_empty() { p.aliases = sh.aliases.clone() } else if !p.aliases.is_empty() { p.aliases = Map.new() }
+        p.keep = sh.o.monitor
+        let at0 = p.pos
+        let c = try { next_line(mut p)? } catch {
+            Syn.Bad(msg) => {
+                sh.line = p.line
+                warn(sh, msg)
+                sh.last = 2
+                return 2
+            },
+            Syn.More(what) => {
+                sh.line = p.line
+                let w = if what.is_empty() { "syntax error: unexpected end of file" } else { "unexpected EOF while looking for matching `$what'" }
+                warn(sh, w)
+                sh.last = 2
+                return 2
+            },
+        }
+        if sh.o.verbose { puts(2, p.src[at0..std.num.max(at0, p.pos)].clone()) }
+        let .Some(cmd) = c else { break }
+        if sh.o.noexec { continue }
+        let r = try exec(mut sh, cmd)
+        match r {
+            .Ok(n) => { st = n },
+            .Err(e) => match e {
+                .Discard(n) if sh.subshell == 0 => {
+                    if sh.o.errexit { fail .Exit(n) }
+                    st = n
+                    sh.last = n
+                    sh.noerr = false
+                    sh.loops = loops
+                    sh.pend.clear()
+                },
+                _ => { fail e },
+            },
+        }
+    }
+    st
+}
+
+/// A whole program: runs `text`, then the EXIT trap. Gives the exit status.
+priv fn run_top(mut sh: Sh, text: str) -> i32 needs { World } {
+    let code = try { eval_text(mut sh, text, 1)? } catch {
+        Ctl.Exit(n) => n,
+        Ctl.Return(n) => n,
+        Ctl.Discard(n) => n,
+        Ctl.Break(_) => 0,
+        Ctl.Continue(_) => 0,
+    }
+    leave(mut sh, code)
+}
+
+// ---- [[ ]] ----
+
+priv fn cond(mut sh: Sh, e: Cond) -> i32 needs { World } fails { Ctl } {
+    match e {
+        .Not(x) => {
+            let v = cond(mut sh, x.view())?
+            if v == 0 { 1 } else if v == 1 { 0 } else { v }
+        },
+        .And { l, r } => {
+            let v = cond(mut sh, l.view())?
+            if v == 0 { cond(mut sh, r.view())? } else { v }
+        },
+        .Or { l, r } => {
+            let v = cond(mut sh, l.view())?
+            if v == 1 { cond(mut sh, r.view())? } else { v }
+        },
+        .Un { op, w } => {
+            let s = expand_str(mut sh, w)?
+            if sh.o.xtrace { trace(mut sh, "[[ -${std.text.from_scalar(op.to_u32())} ${quote_needed(s)} ]]")? }
+            if unary(mut sh, op, s)? { 0 } else { 1 }
+        },
+        .Bin { op, l, r } => {
+            let a = expand_str(mut sh, l)?
+            if op == "=~" {
+                let re = expand_as(mut sh, r.ps, P_REGEX, false)?
+                if sh.o.xtrace { trace(mut sh, "[[ ${quote_needed(a)} =~ $re ]]")? }
+                return regex(mut sh, a, re)?
+            }
+            if op == "==" || op == "=" || op == "!=" {
+                let p = expand_pat(mut sh, r)?
+                if sh.o.xtrace { trace(mut sh, "[[ ${quote_needed(a)} $op ${if p.is_empty() { "''" } else { p.clone() }} ]]")? }
+                return if matches(p, a, sh.so.nocasematch) == (op != "!=") { 0 } else { 1 }
+            }
+            let b = expand_str(mut sh, r)?
+            if sh.o.xtrace { trace(mut sh, "[[ ${quote_needed(a)} $op ${quote_needed(b)} ]]")? }
+            if binary(mut sh, op, a, b, true)? { 0 } else { 1 }
+        },
+    }
+}
+
+priv fn regex(mut sh: Sh, s: str, pat: str) -> i32 needs { World } fails { Ctl } {
+    let re = RegexBuf { w: [0; 16] }
+    if Sys.regcomp(mut re, cs(pat), if sh.so.nocasematch { 3 } else { 1 }) != 0 { return 2 }
+    let m: Vec<i64> = Vec.filled(64, -1)
+    let rc = Sys.regexec(re, cs(s), 32, mut m, 0)
+    Sys.regfree(mut re)
+    let groups: Vec<str> = []
+    if rc == 0 {
+        let last: u64 = 0
+        for i in 0..32u64 { if m[i * 2] >= 0 { last = i } }
+        let subs: u64 = 0
+        let i: u64 = 0
+        while i < pat.len() {
+            if pat.byte(i) == '\\' { i += 1 } else if pat.byte(i) == '(' { subs += 1 }
+            i += 1
+        }
+        for k in 0..(std.num.max(last, std.num.min(subs, 31)) + 1) {
+            let a = m[k * 2]
+            let b = m[k * 2 + 1]
+            groups.push(if a >= 0 && b >= a && b.to_u64() <= s.len() && s.is_char_boundary(a.to_u64()) && s.is_char_boundary(b.to_u64()) { s[a.to_u64()..b.to_u64()].clone() } else { "" })
+        }
+    }
+    set_list(mut sh, "BASH_REMATCH", move groups)?
+    if rc == 0 { 0 } else { 1 }
+}
+
+// ---- tests shared by `[` and `[[` ----
+
+priv fn unary(mut sh: Sh, op: u8, s: str) -> bool needs { World } fails { Ctl } {
+    match op {
+        'n' => !s.is_empty(),
+        'z' => s.is_empty(),
+        'o' => opt_get(sh, s),
+        't' => Sys.isatty((whole(s) ?? -1).to_i32()) == 1,
+        'r' => Sys.access(cs(s), 4) == 0,
+        'w' => Sys.access(cs(s), 2) == 0,
+        'x' => Sys.access(cs(s), 1) == 0,
+        'h' | 'L' => if file_info(s, false) is .Some(f) { f.mode & 0xF000 == 0xA000 } else { false },
+        'v' => {
+            if s.ends_with("]") && index_of(s, "[", 0) is .Some(b) {
+                let n = s[..b].clone()
+                let k = s[(b + 1)..(s.len() - 1)].clone()
+                if k == "@" || k == "*" { return !values(sh, n).is_empty() }
+                let key = if is_assoc(sh, n) { k } else { "${arith(mut sh, k)?}" }
+                return elem(sh, n, key).is_some()
+            }
+            lookup(mut sh, s).is_some()
+        },
+        'R' => has_flag(sh, s, F_REF),
+        _ => {
+            let .Some(f) = file_info(s, true) else { return false }
+            let kind = f.mode & 0xF000
+            match op {
+                'e' | 'a' => true,
+                'f' => kind == 0x8000,
+                'd' => kind == 0x4000,
+                'b' => kind == 0x6000,
+                'c' => kind == 0x2000,
+                'p' => kind == 0x1000,
+                'S' => kind == 0xC000,
+                's' => f.size > 0,
+                'u' => f.mode & 0x800 != 0,
+                'g' => f.mode & 0x400 != 0,
+                'k' => f.mode & 0x200 != 0,
+                'O' => f.uid == Sys.geteuid(),
+                'G' => f.gid == Sys.getegid(),
+                'N' => f.mtime > f.atime,
+                _ => false,
+            }
+        },
+    }
+}
+
+priv fn binary(mut sh: Sh, op: str, a: str, b: str, eval: bool) -> bool needs { World } fails { Ctl } {
+    match op {
+        "<" => return if eval { collate(a, b) < 0 } else { a < b },
+        ">" => return if eval { collate(a, b) > 0 } else { a > b },
+        "=" | "==" => return a == b,
+        "!=" => return a != b,
+        "-nt" | "-ot" | "-ef" => {
+            let x = file_info(a, true)
+            let y = file_info(b, true)
+            if op == "-ef" { return x is .Some(p) && y is .Some(q) && p.dev == q.dev && p.ino == q.ino }
+            let ta = if x is .Some(p) { p.mtime * 1000000000 + p.mtime_ns } else { -1 }
+            let tb = if y is .Some(q) { q.mtime * 1000000000 + q.mtime_ns } else { -1 }
+            return if op == "-nt" { ta > tb } else { ta < tb }
+        },
+        _ => {},
+    }
+    let x: i64 = 0
+    let y: i64 = 0
+    if eval {
+        let .Some(p) = arith_as(mut sh, "[[", a)? else { return false }
+        let .Some(q) = arith_as(mut sh, "[[", b)? else { return false }
+        x = p
+        y = q
+    } else {
+        x = int_arg(sh, a)?
+        y = int_arg(sh, b)?
+    }
+    match op {
+        "-eq" => x == y,
+        "-ne" => x != y,
+        "-lt" => x < y,
+        "-le" => x <= y,
+        "-gt" => x > y,
+        _ => x >= y,
+    }
+}

@@ -1,0 +1,1634 @@
+// born-anb
+/// A scannerless recursive-descent parser. It reads one complete command at a time, so a script
+/// can define an alias or change `extglob` before the next line is read.
+namespace born
+
+/// `More`: the text ended inside a construct. `Bad`: no continuation could fix it.
+pub enum Syn { More { what: str }, Bad { msg: str } }
+
+pub struct AliasUse { name: str, rest: u64 }
+
+pub struct Parser {
+    src: str
+    pos: u64
+    line: u64
+    hd_from: u64
+    hd_to: u64
+    ext: bool
+    aliases: Map<str, str>
+    active: Vec<AliasUse>
+    /// Set by an alias ending in a blank: how much text follows it. The next word may be an alias too.
+    blank: Option<u64>
+    keep: bool
+}
+
+// How `parts` ends.
+const M_WORD: u8 = 0
+const M_DQ: u8 = 1
+const M_BRACE: u8 = 2
+const M_SLASH: u8 = 3
+const M_HERE: u8 = 4
+const M_ARITH: u8 = 5
+const M_SUBSCR: u8 = 6
+const M_REGEX: u8 = 7
+const M_EXT: u8 = 8
+const M_COLON: u8 = 9
+
+priv fn new_parser(move src: str, line: u64) -> Parser {
+    Parser { src: move src, pos: 0, line, hd_from: 0, hd_to: 0, ext: false, aliases: Map.new(), active: [], blank: .None, keep: false }
+}
+
+@inline
+priv fn at(p: Parser, i: u64) -> u8 { if i < p.src.len() { p.src.byte(i) } else { 0 } }
+@inline
+priv fn cur(p: Parser) -> u8 { at(p, p.pos) }
+priv fn eof(p: Parser) -> bool { p.pos >= p.src.len() }
+priv fn has(p: Parser, s: str) -> bool { p.pos + s.len() <= p.src.len() && std.text.matches_at(p.src, p.pos, s) }
+priv fn cut(p: Parser, a: u64, b: u64) -> str { p.src[a..b].clone() }
+
+priv fn is_meta(c: u8) -> bool {
+    match c { ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => true, _ => false }
+}
+priv fn is_name0(c: u8) -> bool { std.text.is_ascii_alpha(c) || c == '_' }
+priv fn is_name(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn valid_name(s: str) -> bool {
+    if s.is_empty() || !is_name0(s.byte(0)) { return false }
+    for i in 1..s.len() { if !is_name(s.byte(i)) { return false } }
+    true
+}
+
+priv fn eat_nl(mut p: Parser) {
+    if p.hd_to > 0 && p.pos == p.hd_from {
+        for i in p.hd_from..p.hd_to { if at(p, i) == '\n' { p.line += 1 } }
+        p.pos = p.hd_to
+        p.hd_to = 0
+    } else {
+        p.pos += 1
+        p.line += 1
+    }
+}
+
+priv fn ws(mut p: Parser) {
+    while true {
+        let c = cur(p)
+        if c == ' ' || c == '\t' {
+            p.pos += 1
+        } else if c == '\\' && at(p, p.pos + 1) == '\n' {
+            p.pos += 2
+            p.line += 1
+        } else if c == '#' {
+            while !eof(p) && cur(p) != '\n' { p.pos += 1 }
+        } else {
+            return
+        }
+    }
+}
+
+priv fn nls(mut p: Parser) {
+    ws(mut p)
+    while cur(p) == '\n' {
+        eat_nl(mut p)
+        ws(mut p)
+    }
+}
+
+/// The next token, for an error message.
+priv fn token(p: Parser) -> str {
+    let c = cur(p)
+    if c == '\n' { return "newline" }
+    let e = p.pos
+    if is_meta(c) {
+        e += 1
+        let d = at(p, e)
+        if (c == ';' || c == '&' || c == '|' || c == '<' || c == '>') && (d == c || (c == ';' && d == '&')) { e += 1 }
+    } else {
+        while e < p.src.len() && !is_meta(at(p, e)) { e += 1 }
+    }
+    cut(p, p.pos, e)
+}
+
+priv fn unexpected(p: Parser, what: str) -> Syn {
+    if eof(p) { return .More(what.clone()) }
+    .Bad("syntax error near unexpected token `${token(p)}'")
+}
+
+priv fn kw(p: Parser, w: str) -> bool {
+    if !has(p, w) { return false }
+    let e = p.pos + w.len()
+    e >= p.src.len() || is_meta(at(p, e))
+}
+
+priv fn expect_kw(mut p: Parser, w: str) fails { Syn } {
+    nls(mut p)
+    if !kw(p, w) { fail unexpected(p, w) }
+    p.pos += w.len()
+}
+
+priv fn expect_ch(mut p: Parser, c: u8, name: str) fails { Syn } {
+    if cur(p) != c || eof(p) { fail unexpected(p, name) }
+    p.pos += 1
+}
+
+// ---- lists ----
+
+priv fn list_end(p: Parser) -> bool {
+    if eof(p) { return true }
+    match cur(p) {
+        ')' => true,
+        ';' => at(p, p.pos + 1) == ';' || at(p, p.pos + 1) == '&',
+        '}' => kw(p, "}"),
+        't' => kw(p, "then"),
+        'd' => kw(p, "do") || kw(p, "done"),
+        'f' => kw(p, "fi"),
+        'e' => kw(p, "elif") || kw(p, "else") || kw(p, "esac"),
+        _ => false,
+    }
+}
+
+/// One complete command: everything up to an unnested newline. `.None` at the end of the text.
+priv fn next_line(mut p: Parser) -> Option<Cmd> fails { Syn } {
+    nls(mut p)
+    if eof(p) { return .None }
+    let items: Vec<Item> = []
+    while true {
+        item(mut p, mut items)?
+        ws(mut p)
+        if eof(p) { break }
+        if cur(p) == '\n' {
+            eat_nl(mut p)
+            break
+        }
+        if list_end(p) { fail unexpected(p, "") }
+    }
+    .Some(one(move items))
+}
+
+priv fn one(move items: Vec<Item>) -> Cmd {
+    if items.len() == 1 && !items[0].bg && items[0].txt.is_empty() {
+        let it = items.pop() ?? Item { c: .Nop, bg: false, txt: "" }
+        return it.c
+    }
+    .List(move items)
+}
+
+priv fn item(mut p: Parser, mut items: Vec<Item>) fails { Syn } {
+    let from = p.pos
+    let c = and_or(mut p)?
+    let to = p.pos
+    ws(mut p)
+    let bg = false
+    if cur(p) == '&' {
+        bg = true
+        p.pos += 1
+    } else if cur(p) == ';' && at(p, p.pos + 1) != ';' && at(p, p.pos + 1) != '&' {
+        p.pos += 1
+    } else if !eof(p) && cur(p) != '\n' && !list_end(p) {
+        fail unexpected(p, "")
+    }
+    let txt = if (bg || p.keep) && to >= from && to <= p.src.len() { cut(p, from, to).trim() } else { "" }
+    items.push(Item { c: move c, bg, txt: move txt })
+}
+
+/// A compound list: up to a closing word, `)` or `;;`.
+priv fn clist(mut p: Parser, empty_ok: bool) -> Cmd fails { Syn } {
+    let items: Vec<Item> = []
+    let keep = p.keep
+    p.keep = false
+    nls(mut p)
+    while !list_end(p) {
+        item(mut p, mut items)?
+        nls(mut p)
+    }
+    p.keep = keep
+    if items.is_empty() {
+        if !empty_ok { fail unexpected(p, "") }
+        return .Nop
+    }
+    one(move items)
+}
+
+priv fn and_or(mut p: Parser) -> Cmd fails { Syn } {
+    let first = pipeline(mut p)?
+    ws(mut p)
+    if !has(p, "&&") && !has(p, "||") { return first }
+    let items: Vec<AoItem> = [AoItem { and: true, c: move first }]
+    while has(p, "&&") || has(p, "||") {
+        let and = cur(p) == '&'
+        p.pos += 2
+        nls(mut p)
+        let c = pipeline(mut p)?
+        items.push(AoItem { and, c: move c })
+        ws(mut p)
+    }
+    .AndOr(move items)
+}
+
+priv fn pipeline(mut p: Parser) -> Cmd fails { Syn } {
+    ws(mut p)
+    let neg = false
+    let timed: u8 = 0
+    while true {
+        if kw(p, "!") {
+            neg = !neg
+            p.pos += 1
+            ws(mut p)
+        } else if kw(p, "time") {
+            timed = 1
+            p.pos += 4
+            ws(mut p)
+            if kw(p, "-p") {
+                timed = 2
+                p.pos += 2
+                ws(mut p)
+            }
+        } else {
+            break
+        }
+    }
+    if (timed > 0 || neg) && (eof(p) || cur(p) == '\n' || cur(p) == ';') { return .Pipe { cmds: [.Nop], neg, timed } }
+    let cmds: Vec<Cmd> = []
+    while true {
+        let c = command(mut p)?
+        ws(mut p)
+        if cur(p) == '|' && at(p, p.pos + 1) != '|' {
+            p.pos += 1
+            if cur(p) == '&' {
+                p.pos += 1
+                c = with_redirs(move c, [Redir { fd: 2, var: "", op: .DupOut, w: lit_word("1") }])
+            }
+            cmds.push(move c)
+            nls(mut p)
+        } else {
+            cmds.push(move c)
+            break
+        }
+    }
+    if cmds.len() == 1 && !neg && timed == 0 { return cmds.pop() ?? .Nop }
+    .Pipe { cmds: move cmds, neg, timed }
+}
+
+priv fn with_redirs(move c: Cmd, move more: Vec<Redir>) -> Cmd {
+    if more.is_empty() { return c }
+    match move c {
+        .Simple(s) => {
+            let t = move s
+            t.redirs.append_move(move more)
+            .Simple(move t)
+        },
+        other => .With { c: Box.new(move other), redirs: move more },
+    }
+}
+
+priv fn lit_word(s: str) -> Word { Word { ps: [.Lit(s.clone())] } }
+
+// ---- commands ----
+
+priv fn command(mut p: Parser) -> Cmd fails { Syn } {
+    ws(mut p)
+    alias(mut p)
+    let line = p.line
+    let c = cur(p)
+    let from = p.pos
+    let out: Cmd = .Nop
+    if c == '(' {
+        if at(p, p.pos + 1) == '(' && arith_end(p, p.pos + 2) is .Some(e) {
+            let w = arith_word(p, p.pos + 2, e)?
+            skip_to(mut p, e + 2)
+            out = .ArithC { w: move w, line }
+        } else {
+            p.pos += 1
+            let b = clist(mut p, false)?
+            expect_ch(mut p, ')', ")")?
+            out = .Sub { body: Box.new(move b), line }
+        }
+    } else if c == '{' && kw(p, "{") {
+        p.pos += 1
+        let b = clist(mut p, false)?
+        expect_kw(mut p, "}")?
+        out = .Group(Box.new(move b))
+    } else if c == 'i' && kw(p, "if") {
+        p.pos += 2
+        out = if_cmd(mut p)?
+    } else if c == 'w' && kw(p, "while") || c == 'u' && kw(p, "until") {
+        p.pos += 5
+        let cond = clist(mut p, false)?
+        let body = do_done(mut p)?
+        out = .Loop { until: c == 'u', cond: Box.new(move cond), body: Box.new(move body) }
+    } else if c == 'f' && kw(p, "for") {
+        p.pos += 3
+        out = for_cmd(mut p, line)?
+    } else if c == 's' && kw(p, "select") {
+        p.pos += 6
+        ws(mut p)
+        let name = name_tok(mut p)?
+        let has_in = false
+        let words = in_words(mut p, mut has_in)?
+        let body = do_done(mut p)?
+        out = .Select { name: move name, words: move words, has_in, body: Box.new(move body) }
+    } else if c == 'c' && kw(p, "case") {
+        p.pos += 4
+        out = case_cmd(mut p, line)?
+    } else if c == 'f' && kw(p, "function") {
+        p.pos += 8
+        ws(mut p)
+        let s = p.pos
+        while !eof(p) && !is_meta(cur(p)) { p.pos += 1 }
+        let name = cut(p, s, p.pos)
+        ws(mut p)
+        if cur(p) == '(' {
+            p.pos += 1
+            ws(mut p)
+            expect_ch(mut p, ')', ")")?
+        }
+        return func_body(mut p, move name, from)?
+    } else if c == '[' && kw(p, "[[") {
+        p.pos += 2
+        let e = cond_or(mut p)?
+        nls(mut p)
+        if !kw(p, "]]") { fail cond_err(p) }
+        p.pos += 2
+        out = .Test { e: move e, line }
+    } else if c == 'c' && kw(p, "coproc") {
+        p.pos += 6
+        ws(mut p)
+        let name = "COPROC"
+        let s = p.pos
+        let e = s
+        while is_name(at(p, e)) { e += 1 }
+        let k = e
+        while at(p, k) == ' ' { k += 1 }
+        if e > s && k > e && (at(p, k) == '{' || at(p, k) == '(') {
+            name = cut(p, s, e)
+            p.pos = k
+        }
+        let b = command(mut p)?
+        return .Coproc { name: move name, body: Box.new(move b) }
+    } else {
+        if eof(p) || is_meta(c) && c != '<' && c != '>' && !(c == '&' && at(p, p.pos + 1) == '>') || list_end(p) { fail unexpected(p, "") }
+        return simple(mut p, from)?
+    }
+    let rs: Vec<Redir> = []
+    while true {
+        ws(mut p)
+        if !redir(mut p, mut rs)? { break }
+    }
+    with_redirs(move out, move rs)
+}
+
+/// Moves to `to`, counting the lines passed.
+priv fn skip_to(mut p: Parser, to: u64) {
+    while p.pos < to {
+        if cur(p) == '\n' { p.line += 1 }
+        p.pos += 1
+    }
+}
+
+priv fn name_tok(mut p: Parser) -> str fails { Syn } {
+    let s = p.pos
+    while !eof(p) && !is_meta(cur(p)) { p.pos += 1 }
+    let n = cut(p, s, p.pos)
+    if n.is_empty() { fail unexpected(p, "") }
+    if !valid_name(n) { fail .Bad("`$n': not a valid identifier") }
+    n
+}
+
+priv fn if_cmd(mut p: Parser) -> Cmd fails { Syn } {
+    let arms: Vec<Arm> = []
+    let els: Vec<Cmd> = []
+    while true {
+        let cond = clist(mut p, false)?
+        expect_kw(mut p, "then")?
+        let body = clist(mut p, false)?
+        arms.push(Arm { cond: move cond, body: move body })
+        if kw(p, "elif") {
+            p.pos += 4
+        } else {
+            if kw(p, "else") {
+                p.pos += 4
+                els.push(clist(mut p, false)?)
+            }
+            expect_kw(mut p, "fi")?
+            break
+        }
+    }
+    .If { arms: move arms, els: move els }
+}
+
+priv fn do_done(mut p: Parser) -> Cmd fails { Syn } {
+    nls(mut p)
+    if kw(p, "{") {
+        p.pos += 1
+        let b = clist(mut p, false)?
+        expect_kw(mut p, "}")?
+        return b
+    }
+    expect_kw(mut p, "do")?
+    let b = clist(mut p, false)?
+    expect_kw(mut p, "done")?
+    b
+}
+
+priv fn in_words(mut p: Parser, mut has_in: bool) -> Vec<Word> fails { Syn } {
+    let words: Vec<Word> = []
+    nls(mut p)
+    if kw(p, "in") {
+        has_in = true
+        p.pos += 2
+        while true {
+            ws(mut p)
+            if eof(p) || is_meta(cur(p)) && !((cur(p) == '<' || cur(p) == '>') && at(p, p.pos + 1) == '(') { break }
+            brace_push(word(mut p)?, mut words)
+        }
+    }
+    ws(mut p)
+    if cur(p) == ';' { p.pos += 1 }
+    words
+}
+
+priv fn for_cmd(mut p: Parser, line: u64) -> Cmd fails { Syn } {
+    ws(mut p)
+    if has(p, "((") {
+        let .Some(e) = arith_end(p, p.pos + 2) else { fail .More("((") }
+        // Split the header at its two top-level semicolons.
+        let cuts: Vec<u64> = [p.pos + 1]
+        let depth: u64 = 0
+        for i in (p.pos + 2)..e {
+            let c = at(p, i)
+            if c == '(' { depth += 1 }
+            if c == ')' && depth > 0 { depth -= 1 }
+            if c == ';' && depth == 0 { cuts.push(i) }
+        }
+        if cuts.len() != 3 { fail .Bad("syntax error: arithmetic expression required") }
+        let init = arith_word(p, cuts[0] + 1, cuts[1])?
+        let cond = arith_word(p, cuts[1] + 1, cuts[2])?
+        let step = arith_word(p, cuts[2] + 1, e)?
+        skip_to(mut p, e + 2)
+        ws(mut p)
+        if cur(p) == ';' { p.pos += 1 }
+        let body = do_done(mut p)?
+        return .ForA { init: move init, cond: move cond, step: move step, body: Box.new(move body), line }
+    }
+    let name = name_tok(mut p)?
+    let has_in = false
+    let words = in_words(mut p, mut has_in)?
+    let body = do_done(mut p)?
+    .For { name: move name, words: move words, has_in, body: Box.new(move body), line }
+}
+
+priv fn case_cmd(mut p: Parser, line: u64) -> Cmd fails { Syn } {
+    ws(mut p)
+    let w = word(mut p)?
+    expect_kw(mut p, "in")?
+    let arms: Vec<CaseArm> = []
+    while true {
+        nls(mut p)
+        if eof(p) { fail .More("esac") }
+        if kw(p, "esac") {
+            p.pos += 4
+            break
+        }
+        if cur(p) == '(' { p.pos += 1 }
+        let pats: Vec<Word> = []
+        while true {
+            ws(mut p)
+            if eof(p) || is_meta(cur(p)) { fail unexpected(p, "") }
+            pats.push(word(mut p)?)
+            ws(mut p)
+            if cur(p) != '|' { break }
+            p.pos += 1
+        }
+        expect_ch(mut p, ')', ")")?
+        let body = clist(mut p, true)?
+        let term: u8 = 0
+        if has(p, ";;&") {
+            term = 2
+            p.pos += 3
+        } else if has(p, ";;") {
+            p.pos += 2
+        } else if has(p, ";&") {
+            term = 1
+            p.pos += 2
+        } else if !kw(p, "esac") {
+            fail unexpected(p, "esac")
+        }
+        arms.push(CaseArm { pats: move pats, body: move body, term })
+    }
+    .Case { w: move w, arms: move arms, line }
+}
+
+priv fn func_body(mut p: Parser, move name: str, from: u64) -> Cmd fails { Syn } {
+    nls(mut p)
+    let s = p.pos
+    let c = cur(p)
+    if !(c == '(' || kw(p, "{") || kw(p, "if") || kw(p, "while") || kw(p, "until") || kw(p, "for") || kw(p, "case") || kw(p, "[[") || kw(p, "select")) {
+        fail unexpected(p, "{")
+    }
+    let b = command(mut p)?
+    let _ = from
+    let src = cut(p, s, p.pos).trim()
+    .Func { name: move name, body: Box.new(move b), src: move src }
+}
+
+/// Replaces an aliased command word in the text, once per use.
+priv fn alias(mut p: Parser) {
+    if p.aliases.is_empty() { return }
+    while true {
+        let e = p.pos
+        while e < p.src.len() && !is_meta(at(p, e)) {
+            match at(p, e) { '\\' | '\'' | '"' | '$' | '`' | '=' => { return }, _ => {} }
+            e += 1
+        }
+        if e == p.pos { return }
+        let name = cut(p, p.pos, e)
+        let left = p.src.len() - p.pos
+        p.active.retain { a => left > a.rest }
+        for a in p.active { if a.name == name { return } }
+        let .Some(v) = p.aliases.lookup_str(name) else { return }
+        let rest = p.src.len() - e
+        p.active.push(AliasUse { name: move name, rest })
+        if p.hd_to > 0 {
+            p.hd_from = p.hd_from + v.len() - (e - p.pos)
+            p.hd_to = p.hd_to + v.len() - (e - p.pos)
+        }
+        if v.ends_with(" ") || v.ends_with("\t") { p.blank = .Some(rest) }
+        p.src = "${p.src[..p.pos]}$v${p.src[e..]}"
+        ws(mut p)
+    }
+}
+
+/// `name=`, `name+=` or `name[..]=` starting at the cursor: where the operator is.
+priv fn assign_at(p: Parser) -> Option<u64> {
+    if !is_name0(cur(p)) { return .None }
+    let e = p.pos
+    while is_name(at(p, e)) { e += 1 }
+    if at(p, e) == '[' {
+        let depth: u64 = 0
+        while e < p.src.len() {
+            let c = at(p, e)
+            if c == '[' { depth += 1 }
+            if c == ']' {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            if c == '\n' { return .None }
+            if c == '\\' { e += 1 }
+            if c == '\'' || c == '"' {
+                e += 1
+                while e < p.src.len() && at(p, e) != c { e += 1 }
+            }
+            e += 1
+        }
+        e += 1
+    }
+    if at(p, e) == '=' || at(p, e) == '+' && at(p, e + 1) == '=' { .Some(e) } else { .None }
+}
+
+priv fn assign(mut p: Parser) -> Assign fails { Syn } {
+    let s = p.pos
+    while is_name(cur(p)) { p.pos += 1 }
+    let name = cut(p, s, p.pos)
+    let idx: Option<Word> = .None
+    if cur(p) == '[' {
+        p.pos += 1
+        let ps = parts(mut p, M_SUBSCR, false)?
+        expect_ch(mut p, ']', "]")?
+        idx = .Some(Word { ps: move ps })
+    }
+    let append = cur(p) == '+'
+    p.pos += if append { 2 } else { 1 }
+    if cur(p) == '(' {
+        p.pos += 1
+        let items: Vec<Elem> = []
+        while true {
+            nls(mut p)
+            if eof(p) { fail .More(")") }
+            if cur(p) == ')' {
+                p.pos += 1
+                break
+            }
+            if cur(p) == '[' && elem_key(p) {
+                p.pos += 1
+                let ks = parts(mut p, M_SUBSCR, false)?
+                expect_ch(mut p, ']', "]")?
+                let app = cur(p) == '+'
+                p.pos += if app { 2 } else { 1 }
+                let v = if eof(p) || is_meta(cur(p)) { Word { ps: [] } } else { assign_word(mut p)? }
+                items.push(Elem { key: .Some(Word { ps: move ks }), append: app, val: move v })
+            } else {
+                if is_meta(cur(p)) && !((cur(p) == '<' || cur(p) == '>') && at(p, p.pos + 1) == '(') { fail unexpected(p, "") }
+                let ws2: Vec<Word> = []
+                brace_push(word(mut p)?, mut ws2)
+                for w in move ws2 { items.push(Elem { key: .None, append: false, val: move w }) }
+            }
+        }
+        return Assign { name: move name, idx: move idx, append, val: .Many(move items) }
+    }
+    let w = if eof(p) || is_meta(cur(p)) && !((cur(p) == '<' || cur(p) == '>') && at(p, p.pos + 1) == '(') { Word { ps: [] } } else { assign_word(mut p)? }
+    Assign { name: move name, idx: move idx, append, val: .One(move w) }
+}
+
+priv fn elem_key(p: Parser) -> bool {
+    let e = p.pos
+    let depth: u64 = 0
+    while e < p.src.len() && at(p, e) != '\n' {
+        let c = at(p, e)
+        if c == '[' { depth += 1 }
+        if c == ']' {
+            depth -= 1
+            if depth == 0 { return at(p, e + 1) == '=' || at(p, e + 1) == '+' && at(p, e + 2) == '=' }
+        }
+        if c == '\'' || c == '"' {
+            e += 1
+            while e < p.src.len() && at(p, e) != c { e += 1 }
+        }
+        e += 1
+    }
+    false
+}
+
+/// A word on the right of `=`: tildes expand after each colon too.
+priv fn assign_word(mut p: Parser) -> Word fails { Syn } {
+    let w = word(mut p)?
+    let out: Vec<Part> = []
+    for x in w.ps { if x is .Lit(s) { colon_tildes(s, mut out) } else { out.push(x.clone()) } }
+    Word { ps: move out }
+}
+
+priv fn colon_tildes(s: str, mut out: Vec<Part>) {
+    if !s.contains(":~") {
+        if !s.is_empty() { out.push(.Lit(s.clone())) }
+        return
+    }
+    let bits = s.split(":~")
+    out.push(.Lit("${bits[0]}:"))
+    for i in 1..bits.len() {
+        let b = bits[i].clone()
+        let e: u64 = 0
+        while e < b.len() && b.byte(e) != '/' && b.byte(e) != ':' { e += 1 }
+        out.push(.Tilde(b[..e].clone()))
+        out.push(.Lit("${b[e..]}${if i + 1 < bits.len() { ":" } else { "" }}"))
+    }
+}
+
+priv fn is_decl(s: str) -> bool {
+    match s { "declare" | "typeset" | "local" | "export" | "readonly" | "eval" => true, _ => false }
+}
+
+/// `echo x=~`: an argument that looks like an assignment gets its tildes expanded as one.
+priv fn assign_tilde(mut w: Word) {
+    let out: Vec<Part> = []
+    if w.ps.is_empty() { return }
+    if w.ps[0] is .Lit(s) {
+        if !s.contains("~") { return }
+        let e: u64 = 0
+        while e < s.len() && is_name(s.byte(e)) { e += 1 }
+        if e == 0 || !is_name0(s.byte(0)) || e >= s.len() || s.byte(e) != '=' { return }
+        out.push(.Lit(s[..(e + 1)].clone()))
+        let rest = s[(e + 1)..].clone()
+        if rest.starts_with("~") {
+            let k: u64 = 1
+            while k < rest.len() && rest.byte(k) != '/' && rest.byte(k) != ':' { k += 1 }
+            if k == rest.len() && w.ps.len() > 1 { return }
+            out.push(.Tilde(rest[1..k].clone()))
+            rest = rest[k..].clone()
+        }
+        colon_tildes(rest, mut out)
+    } else { return }
+    for i in 1..w.ps.len() { out.push(w.ps[i].clone()) }
+    w.ps = move out
+}
+
+priv fn simple(mut p: Parser, from: u64) -> Cmd fails { Syn } {
+    let s = Simple { asg: [], words: [], redirs: [], line: p.line, txt: "" }
+    let decl = false
+    let shift0 = p.src.len()
+    while true {
+        ws(mut p)
+        let next_alias = false
+        if p.blank is .Some(n) { if p.src.len() - p.pos <= n {
+            next_alias = !s.words.is_empty()
+            p.blank = .None
+        } }
+        if eof(p) { break }
+        if redir(mut p, mut s.redirs)? { continue }
+        let c = cur(p)
+        if is_meta(c) && !((c == '<' || c == '>') && at(p, p.pos + 1) == '(') { break }
+        if (s.words.is_empty() || decl) && assign_at(p).is_some() {
+            let a = assign(mut p)?
+            if s.words.is_empty() { s.asg.push(move a) } else { s.words.push(Word { ps: [.Asg(Box.new(move a))] }) }
+            continue
+        }
+        if s.words.is_empty() && !s.asg.is_empty() || next_alias { alias(mut p) }
+        let w0 = p.pos
+        let w = word(mut p)?
+        if s.words.is_empty() {
+            let raw = cut(p, w0, p.pos)
+            decl = is_decl(raw)
+            let k = p.pos
+            while at(p, k) == ' ' || at(p, k) == '\t' { k += 1 }
+            if at(p, k) == '(' && s.asg.is_empty() && s.redirs.is_empty() {
+                p.pos = k + 1
+                ws(mut p)
+                if cur(p) != ')' { fail unexpected(p, "") }
+                p.pos += 1
+                return func_body(mut p, move raw, from)?
+            }
+            if (raw == "command" || raw == "builtin") && !decl {
+                let e = k
+                while !is_meta(at(p, e)) && e < p.src.len() { e += 1 }
+                decl = is_decl(cut(p, k, e))
+            }
+        }
+        if !s.words.is_empty() { assign_tilde(mut w) }
+        brace_push(move w, mut s.words)
+    }
+    // An alias rewrote the text, so its start is no longer where it was; that is rare enough to skip.
+    if p.src.len() == shift0 && from <= p.pos { s.txt = cut(p, from, p.pos).trim() }
+    .Simple(move s)
+}
+
+// ---- redirections ----
+
+/// Reads one redirection if the cursor is at one.
+priv fn redir(mut p: Parser, mut out: Vec<Redir>) -> bool fails { Syn } {
+    let i = p.pos
+    let fd: i32 = -1
+    let var = ""
+    let c = at(p, i)
+    if is_digit(c) {
+        let n: i32 = 0
+        while is_digit(at(p, i)) && i < p.pos + 6 {
+            n = n * 10 + (at(p, i) - '0').to_i32()
+            i += 1
+        }
+        if at(p, i) != '<' && at(p, i) != '>' { return false }
+        fd = n
+    } else if c == '{' {
+        let e = i + 1
+        while is_name(at(p, e)) { e += 1 }
+        if e == i + 1 || at(p, e) != '}' || at(p, e + 1) != '<' && at(p, e + 1) != '>' { return false }
+        var = cut(p, i + 1, e)
+        i = e + 1
+    }
+    let a = at(p, i)
+    let b = at(p, i + 1)
+    let d = at(p, i + 2)
+    let op: ROp = .In
+    let len: u64 = 1
+    if a == '<' {
+        if b == '(' { return false }
+        if b == '<' && d == '<' {
+            op = .HereStr
+            len = 3
+        } else if b == '<' {
+            len = if d == '-' { 3 } else { 2 }
+            p.pos = i + len
+            heredoc(mut p, fd, move var, d == '-', mut out)?
+            return true
+        } else if b == '&' {
+            op = .DupIn
+            len = 2
+        } else if b == '>' {
+            op = .InOut
+            len = 2
+        }
+    } else if a == '>' {
+        if b == '(' { return false }
+        op = .Out
+        if b == '>' {
+            op = .App
+            len = 2
+        } else if b == '|' {
+            op = .Clob
+            len = 2
+        } else if b == '&' {
+            op = .DupOut
+            len = 2
+        }
+    } else if a == '&' && b == '>' && fd < 0 {
+        op = if d == '>' { .BothApp } else { .Both }
+        len = if d == '>' { 3 } else { 2 }
+    } else {
+        return false
+    }
+    p.pos = i + len
+    ws(mut p)
+    if eof(p) || is_meta(cur(p)) && !((cur(p) == '<' || cur(p) == '>') && at(p, p.pos + 1) == '(') { fail unexpected(p, "") }
+    let w = word(mut p)?
+    out.push(Redir { fd, var: move var, op, w: move w })
+    true
+}
+
+/// The body starts on the line after the current one, so read it now and remember where to resume.
+priv fn heredoc(mut p: Parser, fd: i32, move var: str, strip: bool, mut out: Vec<Redir>) fails { Syn } {
+    ws(mut p)
+    let quoted = false
+    let delim = ""
+    while !eof(p) && !is_meta(cur(p)) {
+        let c = cur(p)
+        if c == '\'' || c == '"' {
+            quoted = true
+            let s = p.pos + 1
+            p.pos = s
+            while !eof(p) && cur(p) != c { p.pos += 1 }
+            delim.push(p.src[s..p.pos])
+            p.pos += 1
+        } else if c == '\\' {
+            quoted = true
+            delim.push(p.src[(p.pos + 1)..(p.pos + 2)])
+            p.pos += 2
+        } else {
+            let s = p.pos
+            while !eof(p) && !is_meta(cur(p)) && cur(p) != '\'' && cur(p) != '"' && cur(p) != '\\' { p.pos += 1 }
+            delim.push(p.src[s..p.pos])
+        }
+    }
+    let i = p.hd_to
+    if p.hd_to == 0 {
+        i = p.pos
+        while i < p.src.len() && at(p, i) != '\n' { i += 1 }
+        p.hd_from = i
+        i += 1
+    }
+    let body = ""
+    let done = false
+    let first_line = p.line + 1
+    while i < p.src.len() {
+        let s = i
+        while i < p.src.len() && at(p, i) != '\n' { i += 1 }
+        let e = i
+        i = if i < p.src.len() { i + 1 } else { i }
+        if strip { while s < e && at(p, s) == '\t' { s += 1 } }
+        if p.src[s..e] == delim {
+            done = true
+            break
+        }
+        body.push(p.src[s..i])
+    }
+    if !done { fail .More("<<$delim") }
+    p.hd_to = i
+    let w = if quoted {
+        Word { ps: [.Quo(move body)] }
+    } else {
+        let q = new_parser(move body, first_line)
+        q.ext = p.ext
+        Word { ps: parts(mut q, M_HERE, true)? }
+    }
+    out.push(Redir { fd, var: move var, op: .Here, w: move w })
+}
+
+// ---- [[ ]] ----
+
+priv fn cond_err(p: Parser) -> Syn {
+    if eof(p) { return .More("]]") }
+    .Bad("syntax error in conditional expression: unexpected token `${token(p)}'")
+}
+
+priv fn cond_or(mut p: Parser) -> Cond fails { Syn } {
+    let l = cond_and(mut p)?
+    nls(mut p)
+    while has(p, "||") {
+        p.pos += 2
+        let r = cond_and(mut p)?
+        l = .Or { l: Box.new(move l), r: Box.new(move r) }
+        nls(mut p)
+    }
+    l
+}
+
+priv fn cond_and(mut p: Parser) -> Cond fails { Syn } {
+    let l = cond_not(mut p)?
+    nls(mut p)
+    while has(p, "&&") {
+        p.pos += 2
+        let r = cond_not(mut p)?
+        l = .And { l: Box.new(move l), r: Box.new(move r) }
+        nls(mut p)
+    }
+    l
+}
+
+priv fn cond_not(mut p: Parser) -> Cond fails { Syn } {
+    nls(mut p)
+    if kw(p, "!") {
+        p.pos += 1
+        let e = cond_not(mut p)?
+        return .Not(Box.new(move e))
+    }
+    if cur(p) == '(' {
+        p.pos += 1
+        let e = cond_or(mut p)?
+        nls(mut p)
+        expect_ch(mut p, ')', ")")?
+        return e
+    }
+    if eof(p) || is_meta(cur(p)) || kw(p, "]]") { fail cond_err(p) }
+    let c1 = at(p, p.pos + 1)
+    if cur(p) == '-' && std.text.is_ascii_alpha(c1) && is_meta(at(p, p.pos + 2)) {
+        let save = p.pos
+        p.pos += 2
+        ws(mut p)
+        if !eof(p) && !is_meta(cur(p)) && !kw(p, "]]") && !kw(p, "==") && !kw(p, "=") && !kw(p, "!=") {
+            let w = word(mut p)?
+            return .Un { op: c1, w: move w }
+        }
+        p.pos = save
+    }
+    let l = word(mut p)?
+    ws(mut p)
+    if eof(p) || cur(p) == '\n' || cur(p) == ')' || kw(p, "]]") || has(p, "&&") || has(p, "||") { return .Un { op: 'n', w: move l } }
+    let s = p.pos
+    if cur(p) == '<' || cur(p) == '>' {
+        p.pos += 1
+    } else {
+        while !eof(p) && !is_meta(cur(p)) { p.pos += 1 }
+    }
+    let op = cut(p, s, p.pos)
+    match op {
+        "==" | "=" | "!=" | "=~" | "<" | ">" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" | "-nt" | "-ot" | "-ef" => {},
+        _ => {
+            p.pos = s
+            fail .Bad("conditional binary operator expected")
+        },
+    }
+    ws(mut p)
+    let ext = p.ext
+    p.ext = true
+    let r = if op == "=~" { Word { ps: parts(mut p, M_REGEX, false)? } } else {
+        if eof(p) || is_meta(cur(p)) { fail cond_err(p) }
+        word(mut p)?
+    }
+    p.ext = ext
+    .Bin { op: move op, l: move l, r: move r }
+}
+
+// ---- words ----
+
+priv fn word(mut p: Parser) -> Word fails { Syn } {
+    Word { ps: parts(mut p, M_WORD, false)? }
+}
+
+priv fn arith_word(p: Parser, a: u64, b: u64) -> Word fails { Syn } {
+    let q = new_parser(cut(p, a, b), p.line)
+    Word { ps: parts(mut q, M_ARITH, true)? }
+}
+
+/// Where the `))` that closes an arithmetic expression starts, if this is one.
+priv fn arith_end(p: Parser, from: u64) -> Option<u64> {
+    let i = from
+    let depth: u64 = 0
+    while i < p.src.len() {
+        let c = at(p, i)
+        if c == '\\' {
+            i += 1
+        } else if c == '\'' || c == '"' {
+            i += 1
+            while i < p.src.len() && at(p, i) != c { i += 1 }
+        } else if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            if depth > 0 { depth -= 1 } else if at(p, i + 1) == ')' { return .Some(i) } else { return .None }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn flush(p: Parser, st: u64, mut out: Vec<Part>) {
+    if p.pos > st { out.push(.Lit(cut(p, st, p.pos))) }
+}
+
+priv fn tilde(mut p: Parser, m: u8, mut out: Vec<Part>) {
+    let e = p.pos + 1
+    while is_name(at(p, e)) || at(p, e) == '-' || at(p, e) == '+' || at(p, e) == '.' { e += 1 }
+    let c = at(p, e)
+    if e >= p.src.len() || c == '/' || c == ':' || m == M_WORD && is_meta(c) || m == M_BRACE && c == '}' {
+        out.push(.Tilde(cut(p, p.pos + 1, e)))
+        p.pos = e
+    }
+}
+
+/// Reads pieces of a word until the end that `m` names. The terminator is left unread.
+priv fn parts(mut p: Parser, m: u8, dq: bool) -> Vec<Part> fails { Syn } {
+    let out: Vec<Part> = []
+    if cur(p) == '~' && !dq && (m == M_WORD || m == M_BRACE) { tilde(mut p, m, mut out) }
+    let st = p.pos
+    let depth: u64 = 0
+    while true {
+        if eof(p) {
+            if m == M_WORD || m == M_HERE || m == M_ARITH || m == M_REGEX { break }
+            fail .More(if m == M_DQ { "\"" } else if m == M_EXT { ")" } else if m == M_SUBSCR { "]" } else { "}" })
+        }
+        let c = cur(p)
+        if c >= 128 {
+            p.pos += 1
+            continue
+        }
+        if m == M_WORD {
+            if is_meta(c) && !((c == '<' || c == '>') && at(p, p.pos + 1) == '(') { break }
+        } else if m == M_DQ {
+            if c == '"' { break }
+        } else if m == M_BRACE {
+            if c == '}' { break }
+        } else if m == M_SLASH {
+            if c == '}' || c == '/' { break }
+        } else if m == M_SUBSCR {
+            if c == '[' { depth += 1 }
+            if c == ']' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+        } else if m == M_REGEX {
+            if depth == 0 && (c == ' ' || c == '\t' || c == '\n') { break }
+            if c == '(' { depth += 1 }
+            if c == ')' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+        } else if m == M_EXT {
+            if c == ')' { break }
+            if c == '(' { depth += 1 }
+        } else if m == M_COLON {
+            if c == '}' { break }
+            if c == '(' { depth += 1 }
+            if c == ')' && depth > 0 { depth -= 1 }
+            if c == ':' && depth == 0 { break }
+        }
+        match c {
+            '\\' => {
+                let n = at(p, p.pos + 1)
+                if n == '\n' {
+                    flush(p, st, mut out)
+                    p.pos += 2
+                    p.line += 1
+                    st = p.pos
+                } else if p.pos + 1 >= p.src.len() {
+                    p.pos += 1
+                } else if dq && !(n == '$' || n == '`' || n == '\\' || n == '"' && m != M_HERE || n == '}' && m == M_BRACE) {
+                    p.pos += 1
+                    if n < 128 { p.pos += 1 }
+                } else {
+                    flush(p, st, mut out)
+                    let e = p.pos + 1 + std.text.scalar_len(n)
+                    out.push(.Quo(cut(p, p.pos + 1, e)))
+                    p.pos = e
+                    st = e
+                }
+            },
+            '\'' => {
+                if dq {
+                    p.pos += 1
+                } else {
+                    flush(p, st, mut out)
+                    let s = p.pos + 1
+                    p.pos = s
+                    while !eof(p) && cur(p) != '\'' {
+                        if cur(p) == '\n' { p.line += 1 }
+                        p.pos += 1
+                    }
+                    if eof(p) { fail .More("'") }
+                    out.push(.Quo(cut(p, s, p.pos)))
+                    p.pos += 1
+                    st = p.pos
+                }
+            },
+            '"' => {
+                if m == M_HERE {
+                    p.pos += 1
+                } else if m == M_ARITH {
+                    flush(p, st, mut out)
+                    p.pos += 1
+                    st = p.pos
+                } else {
+                    flush(p, st, mut out)
+                    p.pos += 1
+                    let inner = parts(mut p, M_DQ, true)?
+                    p.pos += 1
+                    out.push(.Dq(move inner))
+                    st = p.pos
+                }
+            },
+            '$' => {
+                flush(p, st, mut out)
+                st = p.pos
+                if dollar(mut p, dq)? is .Some(x) {
+                    out.push(x.clone())
+                    st = p.pos
+                } else {
+                    p.pos += 1
+                }
+            },
+            '`' => {
+                flush(p, st, mut out)
+                out.push(backtick(mut p, dq)?)
+                st = p.pos
+            },
+            '<' | '>' if m == M_WORD => {
+                flush(p, st, mut out)
+                p.pos += 2
+                let b = clist(mut p, true)?
+                expect_ch(mut p, ')', ")")?
+                out.push(.Proc { input: c == '<', body: Box.new(move b) })
+                st = p.pos
+            },
+            '?' | '*' | '+' | '@' | '!' if !dq && p.ext && at(p, p.pos + 1) == '(' && m != M_REGEX && m != M_SUBSCR && m != M_COLON => {
+                p.pos += 2
+                flush(p, st, mut out)
+                out.append_move(parts(mut p, M_EXT, false)?)
+                st = p.pos
+                p.pos += 1
+            },
+            '\n' => {
+                if p.hd_to > 0 && p.pos == p.hd_from {
+                    // A quoted string that spans a line with a pending here-document.
+                    flush(p, st, mut out)
+                    out.push(.Quo("\n"))
+                    eat_nl(mut p)
+                    st = p.pos
+                } else {
+                    p.pos += 1
+                    p.line += 1
+                }
+            },
+            _ => { p.pos += 1 },
+        }
+    }
+    flush(p, st, mut out)
+    out
+}
+
+priv fn backtick(mut p: Parser, dq: bool) -> Part fails { Syn } {
+    p.pos += 1
+    let line = p.line
+    let txt = ""
+    while true {
+        if eof(p) { fail .More("`") }
+        let c = cur(p)
+        if c == '`' { break }
+        if c == '\n' { p.line += 1 }
+        let s = p.pos
+        if c == '\\' {
+            let n = at(p, p.pos + 1)
+            if n == '`' || n == '\\' || n == '$' || dq && n == '"' {
+                s += 1
+                p.pos += 1
+            }
+        }
+        p.pos += 1
+        while !eof(p) && at(p, p.pos) >= 128 && !p.src.is_char_boundary(p.pos) { p.pos += 1 }
+        txt.push(p.src[s..p.pos])
+    }
+    p.pos += 1
+    let q = new_parser(move txt, line)
+    q.ext = p.ext
+    q.aliases = p.aliases.clone()
+    let b = clist(mut q, true)?
+    if !eof(q) { fail unexpected(q, "") }
+    .Cmd(Box.new(move b))
+}
+
+priv fn dollar(mut p: Parser, dq: bool) -> Option<Part> fails { Syn } {
+    let c = at(p, p.pos + 1)
+    if c == '(' {
+        if at(p, p.pos + 2) == '(' && arith_end(p, p.pos + 3) is .Some(e) {
+            let w = arith_word(p, p.pos + 3, e)?
+            skip_to(mut p, e + 2)
+            return .Some(.Arith(w.ps.clone()))
+        }
+        p.pos += 2
+        let b = clist(mut p, true)?
+        if eof(p) { fail .More(")") }
+        expect_ch(mut p, ')', ")")?
+        return .Some(.Cmd(Box.new(move b)))
+    }
+    if c == '{' {
+        p.pos += 2
+        return .Some(.Param(brace_param(mut p, dq)?))
+    }
+    if c == '\'' && !dq {
+        let s = p.pos + 2
+        p.pos = s
+        while !eof(p) && cur(p) != '\'' {
+            if cur(p) == '\\' { p.pos += 1 }
+            p.pos += 1
+        }
+        if eof(p) { fail .More("'") }
+        let stop = false
+        let t = unescape(cut(p, s, p.pos), .Ansi, mut stop)
+        p.pos += 1
+        return .Some(.Quo(move t))
+    }
+    if c == '"' && !dq {
+        p.pos += 2
+        let inner = parts(mut p, M_DQ, true)?
+        p.pos += 1
+        return .Some(.Dq(move inner))
+    }
+    if c == '[' {
+        let e = p.pos + 2
+        let depth: u64 = 0
+        while e < p.src.len() && !(at(p, e) == ']' && depth == 0) {
+            if at(p, e) == '[' { depth += 1 }
+            if at(p, e) == ']' { depth -= 1 }
+            e += 1
+        }
+        if e >= p.src.len() { fail .More("]") }
+        let w = arith_word(p, p.pos + 2, e)?
+        p.pos = e + 1
+        return .Some(.Arith(w.ps.clone()))
+    }
+    let s = p.pos + 1
+    let e = s
+    if is_name0(c) {
+        while is_name(at(p, e)) { e += 1 }
+    } else {
+        match c {
+            '@' | '*' | '#' | '?' | '-' | '$' | '!' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => { e += 1 },
+            _ => { return .None },
+        }
+    }
+    p.pos = e
+    let q = new_param(cut(p, s, e))
+    q.bare = is_name0(c)
+    .Some(.Param(move q))
+}
+
+/// After `${`, up to and including the closing brace.
+priv fn brace_param(mut p: Parser, dq: bool) -> Param fails { Syn } {
+    let start = p.pos
+    let q = new_param("")
+    let c = cur(p)
+    let n = at(p, p.pos + 1)
+    if c == '#' && n != '}' && (is_name(n) || n == '@' || n == '*' || (n == '?' || n == '$' || n == '!' || n == '-' || n == '#') && at(p, p.pos + 2) == '}') {
+        q.op = 'L'
+        p.pos += 1
+    } else if c == '!' && (is_name(n) || n == '#' || (n == '@' || n == '*') && at(p, p.pos + 2) != '}' ) {
+        q.ind = true
+        p.pos += 1
+    }
+    let s = p.pos
+    if is_name0(cur(p)) {
+        while is_name(cur(p)) { p.pos += 1 }
+    } else if is_digit(cur(p)) {
+        while is_digit(cur(p)) { p.pos += 1 }
+    } else {
+        match cur(p) {
+            '@' | '*' | '#' | '?' | '-' | '$' | '!' => { p.pos += 1 },
+            _ => { return bad_subst(mut p, start)? },
+        }
+    }
+    q.name = cut(p, s, p.pos)
+    if cur(p) == '[' {
+        let k = at(p, p.pos + 1)
+        if (k == '@' || k == '*') && at(p, p.pos + 2) == ']' {
+            q.idx = if k == '@' { .At } else { .Star }
+            p.pos += 3
+        } else {
+            p.pos += 1
+            let ps = parts(mut p, M_SUBSCR, false)?
+            p.pos += 1
+            q.idx = .Sub(move ps)
+        }
+    }
+    if q.ind && cur(p) == '}' && !(q.idx is .No | .Sub { .. }) {
+        q.ind = false
+        q.op = 'K'
+    } else if q.ind && (cur(p) == '*' || cur(p) == '@') && at(p, p.pos + 1) == '}' {
+        q.ind = false
+        q.op = 'N'
+        q.dbl = cur(p) == '@'
+        p.pos += 1
+    }
+    let o = cur(p)
+    if o == '}' {
+        p.pos += 1
+        return q
+    }
+    if eof(p) { fail .More("}") }
+    if q.op != 0 { return bad_subst(mut p, start)? }
+    p.pos += 1
+    let o2 = cur(p)
+    match o {
+        ':' => {
+            if o2 == '-' || o2 == '=' || o2 == '?' || o2 == '+' {
+                q.colon = true
+                q.op = o2
+                p.pos += 1
+                q.arg = parts(mut p, M_BRACE, dq)?
+            } else {
+                q.op = 's'
+                q.arg = parts(mut p, M_COLON, true)?
+                if cur(p) == ':' {
+                    q.has2 = true
+                    p.pos += 1
+                    q.arg2 = parts(mut p, M_BRACE, true)?
+                }
+            }
+        },
+        '-' | '=' | '?' | '+' => {
+            q.op = o
+            q.arg = parts(mut p, M_BRACE, dq)?
+        },
+        '#' | '%' | '^' | ',' => {
+            q.op = o
+            if o2 == o {
+                q.dbl = true
+                p.pos += 1
+            }
+            q.arg = parts(mut p, M_BRACE, false)?
+        },
+        '/' => {
+            q.op = '/'
+            if o2 == '/' {
+                q.dbl = true
+                p.pos += 1
+            } else if o2 == '#' || o2 == '%' {
+                q.anchor = o2
+                p.pos += 1
+            }
+            // A pattern may itself start with a slash: `${a////:}`.
+            let lead = cur(p) == '/' && q.dbl
+            if lead { p.pos += 1 }
+            q.arg = parts(mut p, M_SLASH, false)?
+            if lead { let _ = try q.arg.insert(0, .Lit("/")) }
+            if cur(p) == '/' {
+                q.has2 = true
+                p.pos += 1
+                q.arg2 = parts(mut p, M_BRACE, false)?
+            }
+        },
+        '@' => {
+            q.op = '@'
+            q.anchor = o2
+            p.pos += 1
+        },
+        _ => { return bad_subst(mut p, start)? },
+    }
+    if eof(p) { fail .More("}") }
+    if cur(p) != '}' { return bad_subst(mut p, start)? }
+    p.pos += 1
+    q
+}
+
+/// `${..}` that means nothing is only an error if it is ever expanded.
+priv fn bad_subst(mut p: Parser, start: u64) -> Param fails { Syn } {
+    p.pos = start
+    while !eof(p) && cur(p) != '}' { p.pos += 1 }
+    if eof(p) { fail .More("}") }
+    let q = new_param(cut(p, start, p.pos))
+    q.op = 'B'
+    p.pos += 1
+    q
+}
+
+// ---- backslash escapes ----
+
+@derive(Copy, Eq)
+pub enum Esc { Ansi, Echo, Printf }
+
+/// Decodes `$'..'`, `echo -e`, `printf` and `%b` escapes. `stop` is set by `\c`.
+priv fn unescape(s: str, how: Esc, mut stop: bool) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let o = std.bytes.Bytes.new()
+    unescape_into(s, how, mut stop, mut o)
+    o.into_str_lossy()
+}
+
+/// The same, as exact bytes: `\xff` stays one byte.
+priv fn unescape_into(s: str, how: Esc, mut stop: bool, mut o: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c != '\\' || i + 1 >= s.len() {
+            o.push_byte(c)
+            i += 1
+            continue
+        }
+        let n = s.byte(i + 1)
+        i += 2
+        match n {
+            'n' => o.push_byte('\n'),
+            't' => o.push_byte('\t'),
+            'r' => o.push_byte('\r'),
+            'a' => o.push_byte(7),
+            'b' => o.push_byte(8),
+            'f' => o.push_byte(12),
+            'v' => o.push_byte(11),
+            'e' | 'E' => o.push_byte(27),
+            '\\' => o.push_byte('\\'),
+            '\'' | '"' | '?' if how == .Ansi => o.push_byte(n),
+            '"' if how == .Printf => o.push_byte(n),
+            'c' => {
+                if how == .Ansi && i < s.len() {
+                    o.push_byte(s.byte(i) & 31)
+                    i += 1
+                } else {
+                    stop = true
+                    return
+                }
+            },
+            'x' => {
+                let v: u32 = 0
+                let k: u64 = 0
+                if how is .Ansi && i < s.len() && s.byte(i) == '{' {
+                    i += 1
+                    while i < s.len() && std.text.is_ascii_hexdigit(s.byte(i)) {
+                        v = (v << 4) | hex_val(s.byte(i))
+                        i += 1
+                    }
+                    if i < s.len() && s.byte(i) == '}' { i += 1 }
+                    o.push_byte((v & 255).to_u8())
+                    continue
+                }
+                while k < 2 && i < s.len() && std.text.is_ascii_hexdigit(s.byte(i)) {
+                    v = v * 16 + hex_val(s.byte(i))
+                    i += 1
+                    k += 1
+                }
+                if k == 0 { o.push_str("\\x") } else { o.push_byte(v.to_u8()) }
+            },
+            'u' | 'U' => {
+                let v: u32 = 0
+                let k: u64 = 0
+                let max: u64 = if n == 'u' { 4 } else { 8 }
+                while k < max && i < s.len() && std.text.is_ascii_hexdigit(s.byte(i)) {
+                    v = (v << 4) | hex_val(s.byte(i))
+                    i += 1
+                    k += 1
+                }
+                if k == 0 {
+                    o.push_byte('\\')
+                    o.push_byte(n)
+                } else {
+                    let _ = o.push_scalar(v)
+                }
+            },
+            '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' if how != .Echo || n == '0' => {
+                let v: u32 = (n - '0').to_u32()
+                let k: u64 = if how == .Echo { 0 } else { 1 }
+                while k < 3 && i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '7' {
+                    v = v * 8 + (s.byte(i) - '0').to_u32()
+                    i += 1
+                    k += 1
+                }
+                o.push_byte(v.to_u8())
+            },
+            _ => {
+                o.push_byte('\\')
+                o.push_byte(n)
+            },
+        }
+    }
+}
+
+priv fn hex_val(c: u8) -> u32 {
+    if is_digit(c) { (c - '0').to_u32() } else { (std.text.ascii_lower(c) - 'a').to_u32() + 10 }
+}
+
+// ---- brace expansion ----
+
+priv fn brace_push(move w: Word, mut out: Vec<Word>) {
+    let any = false
+    for x in w.ps { if x is .Lit(s) && s.contains("{") { any = true } }
+    if !any {
+        out.push(move w)
+        return
+    }
+    let atoms: Vec<Part> = []
+    for x in w.ps {
+        if x is .Lit(s) {
+            let st: u64 = 0
+            for i in 0..s.len() {
+                let c = s.byte(i)
+                if c == '{' || c == ',' || c == '}' {
+                    if i > st { atoms.push(.Lit(s[st..i].clone())) }
+                    atoms.push(.Lit(s[i..(i + 1)].clone()))
+                    st = i + 1
+                }
+            }
+            if st < s.len() { atoms.push(.Lit(s[st..].clone())) }
+        } else {
+            atoms.push(x.clone())
+        }
+    }
+    for v in brace_expand(atoms) {
+        let ps: Vec<Part> = []
+        let run = ""
+        for x in v {
+            if x is .Lit(s) {
+                // `$x{a,b}` is `$xa $xb`: the name takes in what the brace put after it.
+                if run.is_empty() && !ps.is_empty() && !s.is_empty() && is_name(s.byte(0)) {
+                    let k = ps.len() - 1
+                    if ps[k] is .Param(q) && q.bare {
+                        let e: u64 = 0
+                        while e < s.len() && is_name(s.byte(e)) { e += 1 }
+                        let nq = new_param("${q.name}${s[..e]}")
+                        nq.bare = true
+                        ps[k] = .Param(move nq)
+                        run.push(s[e..])
+                        continue
+                    }
+                }
+                run.push(s)
+            } else {
+                if !run.is_empty() { ps.push(.Lit(std.mem.take(mut run))) }
+                ps.push(x.clone())
+            }
+        }
+        if !run.is_empty() { ps.push(.Lit(move run)) }
+        out.push(Word { ps: move ps })
+    }
+}
+
+priv fn is_ch(x: Part, c: u8) -> bool { if x is .Lit(s) { s.len() == 1 && s.byte(0) == c } else { false } }
+
+priv fn part_slice(v: Vec<Part>, a: u64, b: u64) -> Vec<Part> { [v[i].clone() for i in a..b] }
+
+priv fn brace_expand(v: Vec<Part>) -> Vec<Vec<Part>> {
+    for i in 0..v.len() {
+        if !is_ch(v[i], '{') { continue }
+        let depth: u64 = 0
+        let cuts: Vec<u64> = [i]
+        let end: u64 = 0
+        for j in (i + 1)..v.len() {
+            if is_ch(v[j], '{') { depth += 1 }
+            if is_ch(v[j], ',') && depth == 0 { cuts.push(j) }
+            if is_ch(v[j], '}') {
+                if depth == 0 {
+                    end = j
+                    break
+                }
+                depth -= 1
+            }
+        }
+        if end == 0 { continue }
+        let mids: Vec<Vec<Part>> = []
+        if cuts.len() > 1 {
+            cuts.push(end)
+            for k in 1..cuts.len() { mids.append_move(brace_expand(part_slice(v, cuts[k - 1] + 1, cuts[k]))) }
+        } else {
+            let t = ""
+            for j in (i + 1)..end { if v[j] is .Lit(s) { t.push(s) } else { t.push("\x01") } }
+            for s in brace_seq(t) { mids.push([.Lit(s.clone())]) }
+            if mids.is_empty() { continue }
+        }
+        let tails = brace_expand(part_slice(v, end + 1, v.len()))
+        let out: Vec<Vec<Part>> = []
+        for m in mids {
+            for t in tails {
+                let r = part_slice(v, 0, i)
+                for x in m { r.push(x.clone()) }
+                for x in t { r.push(x.clone()) }
+                out.push(move r)
+            }
+        }
+        return out
+    }
+    [v.clone()]
+}
+
+/// `a..b` or `a..b..step`; empty when it isn't a sequence.
+priv fn brace_seq(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = t.split("..")
+    if b.len() < 2 || b.len() > 3 { return out }
+    let step: i64 = 1
+    if b.len() == 3 {
+        let .Some(n) = whole(b[2]) else { return out }
+        step = if n == 0 { 1 } else { n.abs() }
+    }
+    if whole(b[0]) is .Some(x) && whole(b[1]) is .Some(y) {
+        let padded = b[0].len() > 1 && b[0].trim_matches("-").starts_with("0") || b[1].len() > 1 && b[1].trim_matches("-").starts_with("0")
+        let width = if padded { std.num.max(b[0].len(), b[1].len()) } else { 0 }
+        let i = x
+        while if x <= y { i <= y } else { i >= y } {
+            let neg = i < 0
+            let d = std.text.show(i.abs())
+            let s = if neg { "-" } else { "" }
+            let used = d.len() + s.len()
+            while used < width {
+                s.push("0")
+                used += 1
+            }
+            s.push(d)
+            out.push(move s)
+            i = if x <= y { i + step } else { i - step }
+        }
+    } else if b[0].len() == 1 && b[1].len() == 1 && std.text.is_ascii_alpha(b[0].byte(0)) && std.text.is_ascii_alpha(b[1].byte(0)) {
+        let x = b[0].byte(0).to_i64()
+        let y = b[1].byte(0).to_i64()
+        let i = x
+        while if x <= y { i <= y } else { i >= y } {
+            out.push(std.text.from_scalar(i.to_u32()))
+            i = if x <= y { i + step } else { i - step }
+        }
+    }
+    out
+}
+
+priv fn whole(s: str) -> Option<i64> {
+    let t = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    if t.is_empty() { return .None }
+    try { .Some(std.num.parse_i64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow {} => .None }
+}

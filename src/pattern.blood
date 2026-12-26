@@ -1,0 +1,357 @@
+// born-anb
+/// Shell patterns: `*`, `?`, `[..]`, extended globs, and pathname expansion. Patterns are text in
+/// which a backslash quotes the next character.
+namespace born
+
+priv fn index_of(s: str, needle: str, from: u64) -> Option<u64> { (try s.find_from(needle, from)).ok() }
+
+priv fn step(s: str, i: u64) -> u64 { i + std.text.scalar_len(s.byte(i)) }
+
+priv fn scalar(s: str, i: u64) -> u32 {
+    let b = s.byte(i)
+    if b < 128 { b.to_u32() } else { std.text.scalar_at(s, i) }
+}
+
+priv fn low(c: u32) -> u32 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn in_class(name: str, c: u32) -> bool {
+    if c > 127 { return name == "alpha" || name == "alnum" || name == "print" || name == "graph" }
+    let b = c.to_u8()
+    match name {
+        "alpha" => std.text.is_ascii_alpha(b),
+        "digit" => is_digit(b),
+        "alnum" => std.text.is_ascii_alnum(b),
+        "upper" => std.text.is_ascii_upper(b),
+        "lower" => std.text.is_ascii_lower(b),
+        "space" => b == ' ' || b >= 9 && b <= 13,
+        "blank" => b == ' ' || b == '\t',
+        "punct" => b > 32 && b < 127 && !std.text.is_ascii_alnum(b),
+        "cntrl" => b < 32 || b == 127,
+        "print" => b >= 32 && b < 127,
+        "graph" => b > 32 && b < 127,
+        "xdigit" => std.text.is_ascii_hexdigit(b),
+        "word" => is_name(b),
+        _ => false,
+    }
+}
+
+/// Matches `c` against the bracket expression at `p[i] == '['`: where it ends and the verdict.
+/// `.None` when the bracket never closes and so stands for itself.
+priv fn bracket(p: str, i0: u64, c: u32, fold: bool) -> Option<(u64, bool)> {
+    let i = i0 + 1
+    let n = p.len()
+    let neg = false
+    if i < n && (p.byte(i) == '!' || p.byte(i) == '^') {
+        neg = true
+        i += 1
+    }
+    let hit = false
+    let first = true
+    let x = if fold { low(c) } else { c }
+    while true {
+        if i >= n { return .None }
+        if p.byte(i) == ']' && !first { return .Some((i + 1, hit != neg)) }
+        first = false
+        if p.byte(i) == '[' && i + 1 < n && p.byte(i + 1) == ':' && index_of(p, ":]", i + 2) is .Some(e) {
+            if in_class(p[(i + 2)..e].clone(), c) { hit = true }
+            i = e + 2
+            continue
+        }
+        if p.byte(i) == '\\' && i + 1 < n { i += 1 }
+        let a = scalar(p, i)
+        i = step(p, i)
+        let b = a
+        if i + 1 < n && p.byte(i) == '-' && p.byte(i + 1) != ']' {
+            i += 1
+            if p.byte(i) == '\\' && i + 1 < n { i += 1 }
+            b = scalar(p, i)
+            i = step(p, i)
+        }
+        if fold { if x >= low(a) && x <= low(b) { hit = true } } else if x >= a && x <= b { hit = true }
+    }
+    .None
+}
+
+/// The index of the `)` that closes the group whose body starts at `i`.
+priv fn group_end(p: str, i0: u64) -> Option<u64> {
+    let i = i0
+    let depth: u64 = 0
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == '\\' {
+            i += 1
+        } else if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            if depth == 0 { return .Some(i) }
+            depth -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn group_alts(p: str, a: u64, b: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let st = a
+    let i = a
+    let depth: u64 = 0
+    while i < b {
+        let c = p.byte(i)
+        if c == '\\' { i += 1 }
+        if c == '(' { depth += 1 }
+        if c == ')' { depth -= 1 }
+        if c == '|' && depth == 0 {
+            out.push(p[st..i].clone())
+            st = i + 1
+        }
+        i += 1
+    }
+    out.push(p[st..b].clone())
+    out
+}
+
+priv fn matches(p: str, s: str, fold: bool) -> bool { match_at(p, 0, s, 0, s.len(), fold) }
+
+/// Does `p[pi..]` match exactly `s[si..end]`?
+priv fn match_at(p: str, pi0: u64, s: str, si0: u64, end: u64, fold: bool) -> bool {
+    let pi = pi0
+    let si = si0
+    // The last `*`: where the pattern resumes and how much text it has eaten.
+    let star = false
+    let sp: u64 = 0
+    let ss: u64 = 0
+    while true {
+        let ok = false
+        if pi < p.len() {
+            let c = p.byte(pi)
+            if pi + 1 < p.len() && p.byte(pi + 1) == '(' && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') {
+                if group_end(p, pi + 2) is .Some(e) {
+                    if match_group(p, c, pi + 2, e, s, si, end, fold) { return true }
+                    if !star || ss >= end { return false }
+                    ss = step(s, ss)
+                    si = ss
+                    pi = sp
+                    continue
+                }
+            }
+            if c == '*' {
+                pi += 1
+                star = true
+                sp = pi
+                ss = si
+                if pi == p.len() { return true }
+                continue
+            }
+            if si < end {
+                if c == '?' {
+                    pi += 1
+                    si = step(s, si)
+                    ok = true
+                } else if c == '[' && bracket(p, pi, scalar(s, si), fold) is .Some(r) {
+                    if r.1 {
+                        pi = r.0
+                        si = step(s, si)
+                        ok = true
+                    }
+                } else {
+                    let k = if c == '\\' && pi + 1 < p.len() { pi + 1 } else { pi }
+                    let a = p.byte(k)
+                    let b = s.byte(si)
+                    if a == b || fold && std.text.ascii_lower(a) == std.text.ascii_lower(b) {
+                        pi = k + 1
+                        si += 1
+                        ok = true
+                    }
+                }
+            }
+        } else if si == end {
+            return true
+        }
+        if ok { continue }
+        if !star || ss >= end { return false }
+        ss = step(s, ss)
+        si = ss
+        pi = sp
+    }
+    false
+}
+
+priv fn match_group(p: str, kind: u8, a: u64, e: u64, s: str, si: u64, end: u64, fold: bool) -> bool {
+    let alts = group_alts(p, a, e)
+    if (kind == '?' || kind == '*') && match_at(p, e + 1, s, si, end, fold) { return true }
+    let k = si
+    while true {
+        if kind == '!' {
+            let any = false
+            for x in alts { if match_at(x, 0, s, si, k, fold) { any = true } }
+            if !any && match_at(p, e + 1, s, k, end, fold) { return true }
+        } else {
+            for x in alts {
+                if match_at(x, 0, s, si, k, fold) {
+                    if match_at(p, e + 1, s, k, end, fold) { return true }
+                    if (kind == '*' || kind == '+') && k > si && match_group(p, '*', a, e, s, k, end, fold) { return true }
+                }
+            }
+        }
+        if k >= end { return false }
+        k = step(s, k)
+    }
+    false
+}
+
+/// Quotes every character that means something in a pattern.
+priv fn pat_quote(s: str) -> str {
+    let out = ""
+    let st: u64 = 0
+    for i in 0..s.len() {
+        match s.byte(i) {
+            '*' | '?' | '[' | ']' | '\\' | '(' | ')' | '|' | '!' | '+' | '@' | '-' | '^' | '&' => {
+                out.push(s[st..i])
+                out.push("\\")
+                st = i
+            },
+            _ => {},
+        }
+    }
+    if st == 0 && out.is_empty() { return s.clone() }
+    out.push(s[st..])
+    out
+}
+
+priv fn pat_plain(p: str) -> str {
+    if !p.contains("\\") { return p.clone() }
+    let out = ""
+    let st: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        if p.byte(i) == '\\' && i + 1 < p.len() {
+            out.push(p[st..i])
+            i += 1
+            st = i
+        }
+        i = step(p, i)
+    }
+    out.push(p[st..])
+    out
+}
+
+priv fn is_glob(p: str, ext: bool) -> bool {
+    let i: u64 = 0
+    while i < p.len() {
+        match p.byte(i) {
+            '\\' => { i += 1 },
+            '*' | '?' => { return true },
+            '[' => if index_of(p, "]", i + 1) is .Some(_) { return true },
+            '+' | '@' | '!' => if ext && i + 1 < p.len() && p.byte(i + 1) == '(' { return true },
+            _ => {},
+        }
+        i += 1
+    }
+    false
+}
+
+/// Compares as the locale does, falling back to bytes for ties.
+priv fn collate(a: str, b: str) -> i32 needs { Sys } {
+    let n = Sys.strcoll(cs(a), cs(b))
+    if n != 0 { n } else if a < b { -1 } else if a == b { 0 } else { 1 }
+}
+
+priv fn sort_names(mut v: Vec<str>) needs { Sys } {
+    // Merge sort, bottom up.
+    let n = v.len()
+    let w: u64 = 1
+    while w < n {
+        let out: Vec<str> = Vec.with_capacity(n)
+        let lo: u64 = 0
+        while lo < n {
+            let mid = std.num.min(lo + w, n)
+            let hi = std.num.min(lo + 2 * w, n)
+            let i = lo
+            let j = mid
+            while i < mid || j < hi {
+                if j >= hi || i < mid && collate(v[i], v[j]) <= 0 {
+                    out.push(std.mem.take(mut v[i]))
+                    i += 1
+                } else {
+                    out.push(std.mem.take(mut v[j]))
+                    j += 1
+                }
+            }
+            lo = hi
+        }
+        v = move out
+        w = w * 2
+    }
+}
+
+/// Pathname expansion, in the locale's order. Empty when nothing matches.
+priv fn glob(sh: Sh, pat: str) -> Vec<str> needs { World } {
+    let segs = pat.split("/")
+    let out: Vec<str> = []
+    let base = ""
+    let i: u64 = 0
+    while i < segs.len() && segs[i].is_empty() && i + 1 < segs.len() {
+        base.push("/")
+        i += 1
+    }
+    glob_into(sh, base, segs, i, mut out)
+    sort_names(mut out)
+    out
+}
+
+priv fn glob_into(sh: Sh, base: str, segs: Vec<str>, i: u64, mut out: Vec<str>) needs { World } {
+    let last = i + 1 == segs.len()
+    let seg = segs[i].clone()
+    if seg.is_empty() {
+        if last { if is_dir(base) { out.push(base.clone()) } } else { glob_into(sh, "$base/", segs, i + 1, mut out) }
+        return
+    }
+    if !is_glob(seg, sh.so.extglob) {
+        let path = "$base${pat_plain(seg)}"
+        if last {
+            if file_info(path, false).is_some() { out.push(move path) }
+        } else if is_dir(path) {
+            glob_into(sh, "$path/", segs, i + 1, mut out)
+        }
+        return
+    }
+    let dir = if base.is_empty() { "." } else { base.clone() }
+    let names = std.sys.Fs.list(dir) ?? []
+    let dots = sh.so.dotglob || seg.starts_with(".") || seg.starts_with("\\.")
+    if sh.so.globstar && seg == "**" {
+        if last {
+            if !base.is_empty() { out.push(base.clone()) }
+        } else {
+            glob_into(sh, base, segs, i + 1, mut out)
+        }
+        for e in names {
+            if e.name.starts_with(".") && !dots { continue }
+            let path = "$base${e.name}"
+            let d = e.kind is .Dir
+            if last { if !d { out.push(path.clone()) } else {
+                // The recursive call reports the directory with a slash; bash prints it bare.
+                out.push(path.clone())
+                let deeper: Vec<str> = []
+                glob_into(sh, "$path/", segs, i, mut deeper)
+                for x in deeper { if x != "$path/" { out.push(x.clone()) } }
+            } } else if d {
+                glob_into(sh, "$path/", segs, i, mut out)
+            }
+        }
+        return
+    }
+    if (seg.starts_with(".") || seg.starts_with("\\.")) && !(sh.shopts.lookup_str("globskipdots") ?? true) {
+        for n in [".", ".."] { if matches(seg, n, false) && last { out.push("$base$n") } }
+    }
+    for e in names {
+        if e.name.starts_with(".") && !dots { continue }
+        if !matches(seg, e.name, sh.so.nocaseglob) { continue }
+        let path = "$base${e.name}"
+        if last {
+            out.push(move path)
+        } else if e.kind is .Dir || is_dir(path) {
+            glob_into(sh, "$path/", segs, i + 1, mut out)
+        }
+    }
+}

@@ -1,0 +1,233 @@
+// born-anb
+/// The operating system: every C symbol the shell calls, and thin wrappers that give them Blood types.
+namespace born
+
+@repr(C) @derive(Copy)
+pub struct FdPair { r: i32, w: i32 }
+
+@repr(C) @derive(Copy)
+pub struct WaitStatus { v: i32 }
+
+/// `struct termios`, never looked into.
+@repr(C) @derive(Copy)
+pub struct Term { w: [u64; 9] }
+
+@repr(C) @derive(Copy)
+pub struct WinSize { rows: u16, cols: u16, xp: u16, yp: u16 }
+
+@repr(C) @derive(Copy)
+pub struct PollFd { fd: i32, events: i16, revents: i16 }
+
+@repr(C) @derive(Copy)
+pub struct RLimit { cur: u64, max: u64 }
+
+/// `struct rusage`: two `timeval`s, then fourteen `long`s.
+@repr(C) @derive(Copy)
+pub struct RUsage { w: [i64; 18] }
+
+/// `regex_t`, oversized.
+@repr(C) @derive(Copy)
+pub struct RegexBuf { w: [u64; 16] }
+
+pub extern service SigSys {
+    fn write(fd: i32, @ptr b: [u8], n: u64) -> i64 = "write";
+}
+
+pub extern service Sys {
+    fn fork() -> i32 = "fork";
+    fn execve(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
+    fn waitpid(pid: i32, mut st: WaitStatus, opts: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn pipe(mut p: FdPair) -> i32 fails { std.os.Errno } = "pipe";
+    fn dup2(a: i32, b: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn close(fd: i32) -> i32 = "close";
+    fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    fn read(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64 = "lseek";
+    fn exit_now(code: i32) = "_exit";
+    fn getpid() -> i32 = "getpid";
+    fn getppid() -> i32 = "getppid";
+    fn getuid() -> u32 = "getuid";
+    fn geteuid() -> u32 = "geteuid";
+    fn getgid() -> u32 = "getgid";
+    fn getegid() -> u32 = "getegid";
+    fn getpgrp() -> i32 = "getpgrp";
+    fn setpgid(pid: i32, pg: i32) -> i32 = "setpgid";
+    fn tcsetpgrp(fd: i32, pg: i32) -> i32 = "tcsetpgrp";
+    fn tcgetpgrp(fd: i32) -> i32 = "tcgetpgrp";
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+    @c_symbol("born_on_signal") fn handler() -> std.ffi.CFn<fn(i32) -> ()>;
+    fn signal(sig: i32, h: std.ffi.CFn<fn(i32) -> ()>) -> u64 = "signal";
+    fn signal_raw(sig: i32, h: u64) -> u64 = "signal";
+    fn siginterrupt(sig: i32, flag: i32) -> i32 = "siginterrupt";
+    fn poll(mut p: PollFd, n: u32, ms: i32) -> i32 = "poll";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn getcwd(@ptr mut b: [u8], n: u64) -> u64 = "getcwd";
+    fn chdir(@ptr p: [u8]) -> i32 fails { std.os.Errno } = "chdir";
+    fn access(@ptr p: [u8], mode: i32) -> i32 = "access";
+    fn stat(@ptr p: [u8], @ptr mut st: [u8]) -> i32 = "stat";
+    fn lstat(@ptr p: [u8], @ptr mut st: [u8]) -> i32 = "lstat";
+    fn isatty(fd: i32) -> i32 = "isatty";
+    fn umask(m: u16) -> u16 = "umask";
+    fn mkstemp(@ptr mut t: [u8]) -> i32 fails { std.os.Errno } = "mkstemp";
+    fn unlink(@ptr p: [u8]) -> i32 = "unlink";
+    fn tcgetattr(fd: i32, mut t: Term) -> i32 = "tcgetattr";
+    fn tcsetattr(fd: i32, how: i32, t: Term) -> i32 = "tcsetattr";
+    fn cfmakeraw(mut t: Term) = "cfmakeraw";
+    fn winsize(fd: i32, req: u64, ...mut w: WinSize) -> i32 = "ioctl";
+    fn regcomp(mut re: RegexBuf, @ptr pat: [u8], flags: i32) -> i32 = "regcomp";
+    fn regexec(re: RegexBuf, @ptr s: [u8], n: u64, @ptr mut m: [i64], flags: i32) -> i32 = "regexec";
+    fn regfree(mut re: RegexBuf) = "regfree";
+    fn snprintf(@ptr mut b: [u8], n: u64, @ptr f: [u8], ...x: f64) -> i32 = "snprintf";
+    /// Hands back the address of its argument, which is how the shell sees its own stack pointer.
+    fn address(mut at: FdPair, byte: i32, n: u64) -> u64 = "memset";
+    fn strcoll(@ptr a: [u8], @ptr b: [u8]) -> i32 = "strcoll";
+    fn setlocale(cat: i32, @ptr name: [u8]) -> u64 = "setlocale";
+    fn getrlimit(what: i32, mut r: RLimit) -> i32 = "getrlimit";
+    fn setrlimit(what: i32, r: RLimit) -> i32 = "setrlimit";
+    fn getrusage(who: i32, mut r: RUsage) -> i32 = "getrusage";
+}
+
+pub bundle World = { Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live }
+
+pub const SIG_W: i32 = 250
+pub const SIG_R: i32 = 251
+pub const O_CREAT: i32 = 0x200
+pub const O_TRUNC: i32 = 0x400
+pub const O_EXCL: i32 = 0x800
+pub const O_APPEND: i32 = 8
+pub const O_CLOEXEC: i32 = 0x1000000
+
+/// Turns a signal into one byte on the shell's own pipe; `poll_signals` picks it up between commands.
+@c_fn("born_on_signal", signal_safe: true)
+pub fn on_signal(sig: i32) needs { SigSys } {
+    let b: [u8; 1] = [sig.to_u8()]
+    let _ = SigSys.write(SIG_W, b, 1)
+}
+
+priv fn stack_at() -> u64 needs { Sys } {
+    let here = FdPair { r: 0, w: 0 }
+    Sys.address(mut here, 0, 4)
+}
+
+priv fn cs(s: str) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity_u8(s.len() + 1)
+    v.push_str(s)
+    v.push(0)
+    v
+}
+
+priv fn errno_text(n: i32) -> str {
+    match n {
+        1 => "Operation not permitted",
+        2 => "No such file or directory",
+        3 => "No such process",
+        4 => "Interrupted system call",
+        5 => "Input/output error",
+        7 => "Argument list too long",
+        8 => "Exec format error",
+        9 => "Bad file descriptor",
+        10 => "No child processes",
+        12 => "Cannot allocate memory",
+        13 => "Permission denied",
+        17 => "File exists",
+        20 => "Not a directory",
+        21 => "Is a directory",
+        22 => "Invalid argument",
+        24 => "Too many open files",
+        26 => "Text file busy",
+        27 => "File too large",
+        28 => "No space left on device",
+        30 => "Read-only file system",
+        32 => "Broken pipe",
+        62 => "Too many levels of symbolic links",
+        63 => "File name too long",
+        _ => "error $n",
+    }
+}
+
+/// Writes everything, retrying after signals. False when the descriptor refuses.
+priv fn put(fd: i32, b: [u8]) -> bool needs { Sys } {
+    let at: u64 = 0
+    while at < b.len() {
+        let n: i64 = try { Sys.write(fd, b[at..])? } catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }
+        if n < 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+priv fn puts(fd: i32, s: str) needs { Sys } {
+    let _ = put(fd, std.bytes.of_str(s))
+}
+
+/// Everything readable on `fd`.
+priv fn slurp(fd: i32) -> std.bytes.Bytes needs { Sys } {
+    let out = std.bytes.Bytes.new()
+    let buf = Vec.zeroed_u8(16384)
+    while true {
+        let n: i64 = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { 0 } }
+        if n == 0 { break }
+        if n > 0 { out.push_bytes(buf.view_of()[0..n.to_u64()]) }
+    }
+    out
+}
+
+priv fn cloexec(fd: i32) needs { Sys } { let _ = Sys.fcntl(fd, 2, 1) ?? 0 }
+
+/// Moves `fd` out of the range scripts use, close-on-exec.
+priv fn fd_high(fd: i32) -> i32 needs { Sys } {
+    let n = Sys.fcntl(fd, 67, 10) ?? -1
+    if n < 0 { return fd }
+    let _ = Sys.close(fd)
+    n
+}
+
+priv fn cwd() -> str needs { Sys } {
+    let b = Vec.zeroed_u8(4096)
+    if Sys.getcwd(mut b, 4096) == 0 { return "" }
+    let n = std.bytes.find_byte(b, 0, 4096, 0)
+    std.text.from_utf8_lossy(b.view_of()[0..n])
+}
+
+/// The parts of Darwin's `struct stat` a shell asks about.
+@derive(Copy)
+pub struct FileInfo { mode: u32, dev: u64, ino: u64, uid: u32, gid: u32, size: i64, mtime: i64, mtime_ns: i64, atime: i64 }
+
+priv fn file_info(path: str, follow: bool) -> Option<FileInfo> needs { Sys } {
+    let b = Vec.zeroed_u8(256)
+    let p = cs(path)
+    let rc = if follow { Sys.stat(p, mut b) } else { Sys.lstat(p, mut b) }
+    if rc != 0 { return .None }
+    .Some(FileInfo {
+        mode: le(b, 4, 2).to_u32(), dev: le(b, 0, 4), ino: le(b, 8, 8), uid: le(b, 16, 4).to_u32(), gid: le(b, 20, 4).to_u32(),
+        atime: le(b, 32, 8).to_i64(), mtime: le(b, 48, 8).to_i64(), mtime_ns: le(b, 56, 8).to_i64(), size: le(b, 96, 8).to_i64(),
+    })
+}
+
+priv fn le(b: Vec<u8>, at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v | (b[at + i].to_u64() << (8 * i)) }
+    v
+}
+
+priv fn is_dir(path: str) -> bool needs { Sys } {
+    if file_info(path, true) is .Some(st) { st.mode & 0xF000 == 0x4000 } else { false }
+}
+
+priv fn is_exec_file(path: str) -> bool needs { Sys } {
+    if file_info(path, true) is .Some(st) { st.mode & 0xF000 == 0x8000 && Sys.access(cs(path), 1) == 0 } else { false }
+}
+
+/// Replaces the process. Returns the errno when it can't.
+priv fn exec_file(path: str, argv: Vec<str>, env: Vec<str>) -> i32 needs { Sys } {
+    provide { std.mem.Arena } {
+        let av: Vec<u64> = []
+        for a in argv { av.push(std.ffi.CStr.as_ptr(std.ffi.CStr.from_str(a) ?? c"")) }
+        av.push(0)
+        let ev: Vec<u64> = []
+        for e in env { ev.push(std.ffi.CStr.as_ptr(std.ffi.CStr.from_str(e) ?? c"")) }
+        ev.push(0)
+        try { Sys.execve(cs(path), av, ev)? } catch { std.os.Errno { code } => code }
+    }
+}

@@ -1,0 +1,2278 @@
+// born-anb
+/// The builtin commands.
+namespace born
+
+priv const BUILTINS: [str; 61] = [
+    ".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete", "compopt", "continue"
+    "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts", "hash", "help"
+    "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "printf", "pushd", "pwd", "read", "readarray", "readonly"
+    "return", "set", "shift", "shopt", "source", "suspend", "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask"
+    "unalias", "unset", "wait"
+]
+
+priv const KEYWORDS: [str; 22] = [
+    "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in", "function", "time"
+    "{", "}", "!", "[[", "]]", "coproc"
+]
+
+priv fn is_keyword(s: str) -> bool {
+    for k in KEYWORDS { if k == s { return true } }
+    false
+}
+
+priv fn usage(sh: Sh, who: str, msg: str) -> i32 needs { Sys } {
+    warn(sh, "$who: $msg")
+    2
+}
+
+priv fn num_arg(sh: Sh, who: str, s: str) -> i64 needs { Sys } fails { Ctl } {
+    if whole(s.trim()) is .Some(n) { return n }
+    warn(sh, "$who: $s: numeric argument required")
+    fail .Exit(2)
+}
+
+/// For builtins that set variables: a refused assignment is just status 1.
+priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
+    match r {
+        .Ok(n) => n,
+        .Err(e) => match e {
+            .Discard(n) => n,
+            _ => { fail e },
+        },
+    }
+}
+
+priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    match name {
+        ":" | "true" | "bind" | "complete" | "compopt" | "fc" | "suspend" => 0,
+        "false" => 1,
+        "echo" => b_echo(sh, av),
+        "printf" => soft(try b_printf(mut sh, av))?,
+        "test" => b_test(mut sh, av, 1, av.len())?,
+        "[" => {
+            if av[av.len() - 1] != "]" { return usage(sh, "[", "missing `]'") }
+            b_test(mut sh, av, 1, av.len() - 1)?
+        },
+        "cd" => b_cd(mut sh, av)?,
+        "pwd" => {
+            let p = av.len() > 1 && av[1] == "-P" || sh.o.physical
+            puts(1, "${if p { cwd() } else { get_or(sh, "PWD", cwd()) }}\n")
+            0
+        },
+        "exit" | "logout" => {
+            let n = if av.len() > 1 { (num_arg(sh, "exit", av[1])? & 255).to_i32() } else { sh.last }
+            if sh.o.interactive && sh.subshell == 0 { puts(2, "exit\n") }
+            fail .Exit(n)
+        },
+        "return" => {
+            if !in_func(sh) && sh.sourced == 0 {
+                warn(sh, "return: can only `return' from a function or sourced script")
+                return 2
+            }
+            fail .Return(if av.len() > 1 { (num_arg(sh, "return", av[1])? & 255).to_i32() } else { sh.last })
+        },
+        "break" | "continue" => {
+            let n = if av.len() > 1 { num_arg(sh, name, av[1])? } else { 1 }
+            if sh.loops == 0 {
+                warn(sh, "$name: only meaningful in a `for', `while', or `until' loop")
+                return 0
+            }
+            if n < 1 {
+                warn(sh, "$name: $n: loop count out of range")
+                sh.last = 1
+                fail .Break(sh.loops)
+            }
+            let k = std.num.min(n.to_u64(), sh.loops)
+            if name == "break" { fail .Break(k) }
+            fail .Continue(k)
+        },
+        "shift" => {
+            let n = if av.len() > 1 { num_arg(sh, "shift", av[1])? } else { 1 }
+            if n < 0 || n.to_u64() > sh.args.len() { return 1 }
+            sh.args = sh.args.slice(n.to_u64(), sh.args.len())
+            0
+        },
+        "set" => b_set(mut sh, av)?,
+        "shopt" => b_shopt(mut sh, av),
+        "declare" | "typeset" | "local" | "export" | "readonly" => b_declare(mut sh, name, av)?,
+        "unset" => b_unset(mut sh, av)?,
+        "eval" => {
+            let i: u64 = if av.len() > 1 && av[1] == "--" { 2 } else { 1 }
+            let line = sh.line
+            eval_text(mut sh, std.text.join(av.slice(i, av.len()), " "), line)?
+        },
+        "source" | "." => b_source(mut sh, av)?,
+        "read" => soft(try b_read(mut sh, av))?,
+        "mapfile" | "readarray" => soft(try b_mapfile(mut sh, av))?,
+        "let" => {
+            if av.len() < 2 { return usage(sh, "let", "expression expected") }
+            let v: i64 = 0
+            for i in 1..av.len() { if arith_as(mut sh, "let", av[i])? is .Some(n) { v = n } else { return 1 } }
+            if v != 0 { 0 } else { 1 }
+        },
+        "trap" => b_trap(mut sh, av),
+        "type" => b_type(mut sh, av),
+        "command" => b_command(mut sh, av)?,
+        "builtin" => {
+            if av.len() < 2 { return 0 }
+            if !sh.builtins.contains(av[1]) {
+                warn(sh, "builtin: ${av[1]}: not a shell builtin")
+                return 1
+            }
+            builtin(mut sh, av[1], av.slice(1, av.len()))?
+        },
+        "enable" => b_enable(mut sh, av),
+        "alias" => b_alias(mut sh, av),
+        "unalias" => {
+            let st: i32 = 0
+            for i in 1..av.len() {
+                if av[i] == "-a" { sh.aliases.clear() } else if sh.aliases.shift_remove(av[i]).is_none() {
+                    warn(sh, "unalias: ${av[i]}: not found")
+                    st = 1
+                }
+            }
+            st
+        },
+        "hash" => b_hash(mut sh, av),
+        "getopts" => soft(try b_getopts(mut sh, av))?,
+        "umask" => b_umask(sh, av),
+        "ulimit" => b_ulimit(mut sh, av),
+        "times" => {
+            let a = RUsage { w: [0; 18] }
+            let b = RUsage { w: [0; 18] }
+            let _ = Sys.getrusage(0, mut a)
+            let _ = Sys.getrusage(-1, mut b)
+            let f = [mmss(us_at(a, 0)), mmss(us_at(a, 2)), mmss(us_at(b, 0)), mmss(us_at(b, 2))]
+            puts(1, "${f[0]} ${f[1]}\n${f[2]} ${f[3]}\n")
+            0
+        },
+        "wait" => b_wait(mut sh, av)?,
+        "jobs" => b_jobs(mut sh, av),
+        "fg" | "bg" => b_fg(mut sh, name, av)?,
+        "disown" => {
+            if av.len() < 2 { let _ = sh.jobs.try_pop() }
+            for i in 1..av.len() {
+                if av[i] == "-a" { sh.jobs.clear() } else if job_index(sh, av[i]) is .Some(k) { let _ = sh.jobs.try_remove(k) }
+            }
+            0
+        },
+        "kill" => b_kill(mut sh, av),
+        "pushd" | "popd" | "dirs" => b_dirs(mut sh, name, av)?,
+        "caller" => {
+            let n = if av.len() > 1 { (whole(av[1]) ?? 0).to_u64() } else { 0 }
+            if n >= sh.frames.len() {
+                if av.len() > 1 || !sh.frames.is_empty() { return 1 }
+                puts(1, "0 NULL\n")
+                return 0
+            }
+            let k = sh.frames.len() - 1 - n
+            let f = if k == 0 { "main" } else { sh.frames[k - 1].name.clone() }
+            if av.len() > 1 { puts(1, "${sh.frames[k].line} $f ${sh.frames[k].src}\n") } else { puts(1, "${sh.frames[k].line} ${sh.frames[k].src}\n") }
+            0
+        },
+        "history" => {
+            if av.len() > 1 && av[1] == "-c" {
+                sh.hist.clear()
+                return 0
+            }
+            let n = if av.len() > 1 { (whole(av[1]) ?? 0).to_u64() } else { sh.hist.len() }
+            for i in (sh.hist.len() - std.num.min(n, sh.hist.len()))..sh.hist.len() { puts(1, "${pad("${i + 1}", 5)}  ${sh.hist[i]}\n") }
+            0
+        },
+        "help" => {
+            puts(1, "born ${VERSION}, a bash-compatible shell written in Blood. Builtins:\n")
+            for b in BUILTINS { puts(1, "  $b\n") }
+            0
+        },
+        "compgen" => b_compgen(mut sh, av)?,
+        _ => {
+            warn(sh, "$name: not a shell builtin")
+            1
+        },
+    }
+}
+
+priv fn pad(s: str, w: u64) -> str { if s.len() < w { "${" ".repeat(w - s.len())}$s" } else { s.clone() } }
+priv fn mmss(us: i64) -> str { "${us / 60000000}m${secs(us / 1000 % 60000, 3)}s" }
+
+priv fn b_echo(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
+    let nl = true
+    let esc = sh.shopts.lookup_str("xpg_echo") ?? false
+    let i: u64 = 1
+    while i < av.len() {
+        let s: view str = av[i]
+        if s.len() < 2 || s.byte(0) != '-' { break }
+        let ok = true
+        for k in 1..s.len() { if s.byte(k) != 'n' && s.byte(k) != 'e' && s.byte(k) != 'E' { ok = false } }
+        if !ok { break }
+        for k in 1..s.len() {
+            match s.byte(k) { 'n' => { nl = false }, 'e' => { esc = true }, _ => { esc = false } }
+        }
+        i += 1
+    }
+    let o = std.bytes.Bytes.new()
+    let stop = false
+    let first = i
+    while i < av.len() && !stop {
+        if i > first { o.push_byte(' ') }
+        if esc && av[i].contains("\\") { unescape_into(av[i], .Echo, mut stop, mut o) } else { o.push_str(av[i]) }
+        i += 1
+    }
+    if nl && !stop { o.push_byte('\n') }
+    if put(1, o) { 0 } else {
+        warn(sh, "echo: write error: Bad file descriptor")
+        1
+    }
+}
+
+// ---- printf ----
+
+priv fn b_printf(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let i: u64 = 1
+    let var = ""
+    if i + 1 < av.len() && av[i] == "-v" {
+        var = av[i + 1].clone()
+        i += 2
+    }
+    if i < av.len() && av[i] == "--" { i += 1 }
+    if i >= av.len() { return usage(sh, "printf", "usage: printf [-v var] format [arguments]") }
+    let f = av[i].clone()
+    let k = i + 1
+    let o = std.bytes.Bytes.new()
+    let st: i32 = 0
+    let stop = false
+    while true {
+        let k0 = k
+        fmt_once(mut sh, f, av, mut k, mut o, mut st, mut stop)
+        if stop || k >= av.len() || k == k0 { break }
+    }
+    if var.is_empty() {
+        if !put(1, o) { return 1 }
+        return st
+    }
+    let s = o.into_str_lossy()
+    if var.ends_with("]") && index_of(var, "[", 0) is .Some(b) {
+        set_elem(mut sh, var[..b].clone(), var[(b + 1)..(var.len() - 1)].clone(), move s, false)?
+    } else if !valid_name(var) {
+        warn(sh, "printf: `$var': not a valid identifier")
+        return 2
+    } else {
+        set(mut sh, var, move s)?
+    }
+    st
+}
+
+priv fn next_arg(av: Vec<str>, mut k: u64) -> str {
+    if k < av.len() {
+        k += 1
+        return av[k - 1].clone()
+    }
+    ""
+}
+
+priv fn printf_int(sh: Sh, s: str, mut st: i32) -> i64 needs { Sys } {
+    if s.is_empty() { return 0 }
+    let c = s.byte(0)
+    if c == '\'' || c == '"' { return if s.len() > 1 { scalar(s, 1).to_i64() } else { 0 } }
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    let neg = false
+    if i < s.len() && (s.byte(i) == '-' || s.byte(i) == '+') {
+        neg = s.byte(i) == '-'
+        i += 1
+    }
+    let base: i64 = 10
+    if i + 1 < s.len() && s.byte(i) == '0' {
+        if s.byte(i + 1) == 'x' || s.byte(i + 1) == 'X' {
+            base = 16
+            i += 2
+        } else {
+            base = 8
+        }
+    }
+    let v: i64 = 0
+    while i < s.len() && std.text.is_ascii_hexdigit(s.byte(i)) && hex_val(s.byte(i)).to_i64() < base {
+        v = v.wrapping_mul(base).wrapping_add(hex_val(s.byte(i)).to_i64())
+        i += 1
+    }
+    if i < s.len() {
+        warn(sh, "printf: $s: invalid number")
+        st = 1
+    }
+    if neg { (0i64).wrapping_sub(v) } else { v }
+}
+
+priv fn pad_into(mut o: std.bytes.Bytes, s: [u8], width: u64, used: u64, left: bool) {
+    if !left && used < width { for _ in used..width { o.push_byte(' ') } }
+    o.push_bytes(s)
+    if left && used < width { for _ in used..width { o.push_byte(' ') } }
+}
+
+priv fn radix(v0: u64, base: u64, up: bool) -> str {
+    if v0 == 0 { return "0" }
+    let ds: view str = if up { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let b: Vec<u8> = []
+    let v = v0
+    while v > 0 {
+        b.push(ds.byte(v % base))
+        v = v / base
+    }
+    b.reverse()
+    b.into_str() ?? ""
+}
+
+priv fn fmt_once(mut sh: Sh, f: str, av: Vec<str>, mut k: u64, mut o: std.bytes.Bytes, mut st: i32, mut stop: bool) needs { World } {
+    let i: u64 = 0
+    while i < f.len() {
+        let c = f.byte(i)
+        if c != '%' {
+            let e = i
+            while e < f.len() && f.byte(e) != '%' { e += 1 }
+            let piece = f[i..e].clone()
+            if piece.contains("\\") { unescape_into(piece, .Printf, mut stop, mut o) } else { o.push_str(piece) }
+            if stop { return }
+            i = e
+            continue
+        }
+        i += 1
+        if i < f.len() && f.byte(i) == '%' {
+            o.push_byte('%')
+            i += 1
+            continue
+        }
+        let left = false
+        let plus = false
+        let space = false
+        let alt = false
+        let zero = false
+        while i < f.len() {
+            match f.byte(i) {
+                '-' => { left = true },
+                '+' => { plus = true },
+                ' ' => { space = true },
+                '#' => { alt = true },
+                '0' => { zero = true },
+                _ => { break },
+            }
+            i += 1
+        }
+        let width: u64 = 0
+        if i < f.len() && f.byte(i) == '*' {
+            let w = printf_int(sh, next_arg(av, mut k), mut st)
+            if w < 0 { left = true }
+            width = w.abs().to_u64()
+            i += 1
+        } else {
+            while i < f.len() && is_digit(f.byte(i)) {
+                width = width * 10 + (f.byte(i) - '0').to_u64()
+                i += 1
+            }
+        }
+        let prec: i64 = -1
+        if i < f.len() && f.byte(i) == '.' {
+            i += 1
+            prec = 0
+            if i < f.len() && f.byte(i) == '*' {
+                prec = printf_int(sh, next_arg(av, mut k), mut st)
+                i += 1
+            } else {
+                while i < f.len() && is_digit(f.byte(i)) {
+                    prec = prec * 10 + (f.byte(i) - '0').to_i64()
+                    i += 1
+                }
+            }
+        }
+        let datefmt = ""
+        if i < f.len() && f.byte(i) == '(' && index_of(f, ")T", i) is .Some(e) {
+            datefmt = f[(i + 1)..e].clone()
+            i = e + 1
+        }
+        while i < f.len() && (f.byte(i) == 'l' || f.byte(i) == 'h' || f.byte(i) == 'j' || f.byte(i) == 'z' || f.byte(i) == 't') { i += 1 }
+        if i >= f.len() {
+            warn(sh, "printf: `%': missing format character")
+            st = 1
+            stop = true
+            return
+        }
+        let v = f.byte(i)
+        i = step(f, i)
+        match v {
+            's' | 'b' | 'q' | 'Q' | 'T' => {
+                let s = if v == 'T' {
+                    let a = if k < av.len() { printf_int(sh, next_arg(av, mut k), mut st) } else { -1 }
+                    let t = if a == -1 { std.time.wall_ns() / 1000000000 } else if a == -2 { sh.t0 } else { a }
+                    strftime(if datefmt.is_empty() { "%X" } else { datefmt.clone() }, t)
+                } else {
+                    next_arg(av, mut k)
+                }
+                if v == 'q' || v == 'Q' { s = quote_back(s) }
+                let b = std.bytes.Bytes.new()
+                if v == 'b' { unescape_into(s, .Echo, mut stop, mut b) } else { b.push_str(s) }
+                let n = b.len()
+                if prec >= 0 && prec.to_u64() < n {
+                    n = prec.to_u64()
+                }
+                pad_into(mut o, b.view_range(0, n), width, n, left)
+                if stop { return }
+            },
+            'c' => {
+                let s = next_arg(av, mut k)
+                let n = if s.is_empty() { 0 } else { step(s, 0) }
+                pad_into(mut o, std.bytes.of_str(s[..n]), width, if n == 0 { 0 } else { 1 }, left)
+            },
+            'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
+                let x = printf_int(sh, next_arg(av, mut k), mut st)
+                let sign = ""
+                let ds = ""
+                if v == 'd' || v == 'i' {
+                    if x < 0 { sign = "-" } else if plus { sign = "+" } else if space { sign = " " }
+                    ds = std.text.show(if x < 0 { (0u64).wrapping_sub(x.to_u64()) } else { x.to_u64() })
+                } else if v == 'u' {
+                    ds = std.text.show(x.to_u64())
+                } else if v == 'o' {
+                    ds = radix(x.to_u64(), 8, false)
+                    if alt && !ds.starts_with("0") { ds = "0$ds" }
+                } else {
+                    ds = radix(x.to_u64(), 16, v == 'X')
+                    if alt && x != 0 { sign = if v == 'X' { "0X" } else { "0x" } }
+                }
+                if prec >= 0 {
+                    if prec == 0 && x == 0 { ds = "" }
+                    if ds.len() < prec.to_u64() { ds = "${"0".repeat(prec.to_u64() - ds.len())}$ds" }
+                } else if zero && !left && sign.len() + ds.len() < width {
+                    ds = "${"0".repeat(width - sign.len() - ds.len())}$ds"
+                }
+                let t = "$sign$ds"
+                pad_into(mut o, std.bytes.of_str(t), width, t.len(), left)
+            },
+            'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'a' | 'A' => {
+                let s = next_arg(av, mut k)
+                let x: f64 = 0.0
+                if !s.is_empty() {
+                    if s.byte(0) == '\'' || s.byte(0) == '"' { x = printf_int(sh, s, mut st).to_f64() } else {
+                        let t = s.trim()
+                        if t.starts_with("+") { t = t[1..].clone() }
+                        let l = t.lower()
+                        if l == "inf" || l == "infinity" { x = std.f64.INFINITY } else if l == "-inf" { x = -std.f64.INFINITY } else if l == "nan" { x = std.f64.NAN } else if l.starts_with("0x") { x = printf_int(sh, t, mut st).to_f64() } else {
+                            x = try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => {
+                                warn(sh, "printf: $s: invalid number")
+                                st = 1
+                                0.0
+                            } }
+                        }
+                    }
+                }
+                let spec = "%"
+                if left { spec.push("-") }
+                if plus { spec.push("+") }
+                if space { spec.push(" ") }
+                if alt { spec.push("#") }
+                if zero { spec.push("0") }
+                if width > 0 { spec.push("$width") }
+                if prec >= 0 { spec.push(".$prec") }
+                spec.push(std.text.from_scalar(v.to_u32()))
+                let buf = Vec.zeroed_u8(512 + width + (if prec > 0 { prec.to_u64() } else { 0 }))
+                let room = buf.len()
+                let n = Sys.snprintf(mut buf, room, cs(spec), x)
+                if n > 0 { o.push_bytes(buf.view_of()[0..std.num.min(n.to_u64(), buf.len() - 1)]) }
+            },
+            _ => {
+                warn(sh, "printf: `${std.text.from_scalar(scalar(f, i - 1))}': invalid format character")
+                st = 1
+                stop = true
+                return
+            },
+        }
+    }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `strftime` in the local zone.
+priv fn strftime(f: str, t: i64) -> str needs { World } {
+    let ts = std.time.Timestamp { ns: t * 1000000000 }
+    let off = std.sys.Clock.zone_offset(ts) ?? 0
+    // Offsets come in seconds or nanoseconds depending on the clock; anything past a day is the latter.
+    if off.abs() > 90000 { off = off / 1000000000 }
+    let l = t + off
+    let days = l.div_floor(86400)
+    let sod = l - days * 86400
+    let d = std.time.civil_from_days(days)
+    let iso = std.time.format_date(d)
+    let y = whole(iso[..4].clone()) ?? 1970
+    let m = whole_dec(iso[5..7].clone())
+    let dd = whole_dec(iso[8..10].clone())
+    let h = sod / 3600
+    let mi = sod / 60 % 60
+    let s = sod % 60
+    let wd = (days + 4).rem_floor(7)
+    let wn = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][wd.to_u64()].clone()
+    let mn = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][(m - 1).to_u64()].clone()
+    let jan1 = days - yday(y, m, dd)
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 }
+    let ap = if h < 12 { "AM" } else { "PM" }
+    let zs = "${if off < 0 { "-" } else { "+" }}${two(off.abs() / 3600)}${two(off.abs() / 60 % 60)}"
+    let o = ""
+    let i: u64 = 0
+    while i < f.len() {
+        if f.byte(i) != '%' || i + 1 >= f.len() {
+            let e = step(f, i)
+            o.push(f[i..e])
+            i = e
+            continue
+        }
+        let c = f.byte(i + 1)
+        i = step(f, i + 1)
+        match c {
+            'Y' => o.push("$y"),
+            'C' => o.push(two(y / 100)),
+            'y' => o.push(two(y % 100)),
+            'm' => o.push(two(m)),
+            'd' => o.push(two(dd)),
+            'e' => o.push(pad("$dd", 2)),
+            'H' => o.push(two(h)),
+            'I' => o.push(two(h12)),
+            'k' => o.push(pad("$h", 2)),
+            'l' => o.push(pad("$h12", 2)),
+            'M' => o.push(two(mi)),
+            'S' => o.push(two(s)),
+            'p' => o.push(ap),
+            'j' => {
+                let n = "${days - jan1 + 1}"
+                o.push("${"0".repeat(3 - n.len())}$n")
+            },
+            'a' => o.push(wn[..3]),
+            'A' => o.push(wn),
+            'b' | 'h' => o.push(mn[..3]),
+            'B' => o.push(mn),
+            'u' => o.push("${if wd == 0 { 7 } else { wd }}"),
+            'w' => o.push("$wd"),
+            's' => o.push("$t"),
+            'z' => o.push(zs),
+            'Z' => o.push(std.sys.Env.var("TZ") ?? (if off == 0 { "UTC" } else { zs.clone() })),
+            'F' => o.push("$y-${two(m)}-${two(dd)}"),
+            'T' | 'X' => o.push("${two(h)}:${two(mi)}:${two(s)}"),
+            'R' => o.push("${two(h)}:${two(mi)}"),
+            'r' => o.push("${two(h12)}:${two(mi)}:${two(s)} $ap"),
+            'D' | 'x' => o.push("${two(m)}/${two(dd)}/${two(y % 100)}"),
+            'c' => o.push("${wn[..3]} ${mn[..3]} ${pad("$dd", 2)} ${two(h)}:${two(mi)}:${two(s)} $y"),
+            'n' => o.push("\n"),
+            't' => o.push("\t"),
+            '%' => o.push("%"),
+            _ => o.push("%${std.text.from_scalar(c.to_u32())}"),
+        }
+    }
+    o
+}
+
+priv fn whole_dec(s: str) -> i64 { ((s.byte(0) - '0') * 10 + (s.byte(1) - '0')).to_i64() }
+
+priv fn yday(y: i64, m: i64, d: i64) -> i64 {
+    let before: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    let leap = y % 4 == 0 && y % 100 != 0 || y % 400 == 0
+    before[(m - 1).to_u64()] + d - 1 + if leap && m > 2 { 1 } else { 0 }
+}
+
+// ---- test ----
+
+priv fn int_arg(sh: Sh, s: str) -> i64 needs { Sys } fails { Ctl } {
+    if whole(s.trim()) is .Some(n) { return n }
+    warn(sh, "[: $s: integer expected")
+    fail .Discard(2)
+}
+
+priv fn b_test(mut sh: Sh, av: Vec<str>, a: u64, b: u64) -> i32 needs { World } fails { Ctl } {
+    let r = try test_expr(mut sh, av, a, b)
+    match r {
+        .Ok(v) => if v { 0 } else { 1 },
+        .Err(e) => match e {
+            .Discard(_) => 2,
+            _ => { fail e },
+        },
+    }
+}
+
+priv fn is_binop(s: str) -> bool {
+    match s { "=" | "==" | "!=" | "<" | ">" | "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" | "-nt" | "-ot" | "-ef" => true, _ => false }
+}
+
+priv fn is_unop(s: str) -> bool {
+    if s.len() != 2 || s.byte(0) != '-' { return false }
+    match s.byte(1) {
+        'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h' | 'k' | 'L' | 'n' | 'N' | 'o' | 'O' | 'G' | 'p' | 'r' | 'R' | 's' | 'S' | 't' | 'u' | 'v' | 'w' | 'x' | 'z' => true,
+        _ => false,
+    }
+}
+
+/// POSIX decides by the number of arguments first; only longer forms are parsed.
+priv fn test_expr(mut sh: Sh, av: Vec<str>, a: u64, b: u64) -> bool needs { World } fails { Ctl } {
+    let n = b - a
+    if n == 0 { return false }
+    if n == 1 { return !av[a].is_empty() }
+    if n == 2 {
+        if av[a] == "!" { return av[a + 1].is_empty() }
+        if is_unop(av[a]) { return unary(mut sh, av[a].byte(1), av[a + 1])? }
+        warn(sh, "${av[0]}: ${av[a]}: unary operator expected")
+        fail .Discard(2)
+    }
+    if n == 3 {
+        if is_binop(av[a + 1]) { return binary(mut sh, av[a + 1], av[a], av[a + 2], false)? }
+        if av[a + 1] == "-a" { return !av[a].is_empty() && !av[a + 2].is_empty() }
+        if av[a + 1] == "-o" { return !av[a].is_empty() || !av[a + 2].is_empty() }
+        if av[a] == "!" { return !test_expr(mut sh, av, a + 1, b)? }
+        if av[a] == "(" && av[b - 1] == ")" { return !av[a + 1].is_empty() }
+        warn(sh, "${av[0]}: ${av[a + 1]}: binary operator expected")
+        fail .Discard(2)
+    }
+    if n == 4 {
+        if av[a] == "!" { return !test_expr(mut sh, av, a + 1, b)? }
+        if av[a] == "(" && av[b - 1] == ")" { return test_expr(mut sh, av, a + 1, b - 1)? }
+    }
+    let i = a
+    let v = test_or(mut sh, av, mut i, b)?
+    if i < b {
+        warn(sh, "${av[0]}: too many arguments")
+        fail .Discard(2)
+    }
+    v
+}
+
+priv fn test_or(mut sh: Sh, av: Vec<str>, mut i: u64, b: u64) -> bool needs { World } fails { Ctl } {
+    let v = test_and(mut sh, av, mut i, b)?
+    while i < b && av[i] == "-o" {
+        i += 1
+        let r = test_and(mut sh, av, mut i, b)?
+        v = v || r
+    }
+    v
+}
+
+priv fn test_and(mut sh: Sh, av: Vec<str>, mut i: u64, b: u64) -> bool needs { World } fails { Ctl } {
+    let v = test_not(mut sh, av, mut i, b)?
+    while i < b && av[i] == "-a" {
+        i += 1
+        let r = test_not(mut sh, av, mut i, b)?
+        v = v && r
+    }
+    v
+}
+
+priv fn test_not(mut sh: Sh, av: Vec<str>, mut i: u64, b: u64) -> bool needs { World } fails { Ctl } {
+    if i >= b {
+        warn(sh, "${av[0]}: argument expected")
+        fail .Discard(2)
+    }
+    if av[i] == "!" {
+        i += 1
+        return !test_not(mut sh, av, mut i, b)?
+    }
+    if av[i] == "(" {
+        i += 1
+        let v = test_or(mut sh, av, mut i, b)?
+        if i >= b || av[i] != ")" {
+            warn(sh, "${av[0]}: `)' expected")
+            fail .Discard(2)
+        }
+        i += 1
+        return v
+    }
+    if i + 2 < b && is_binop(av[i + 1]) {
+        i += 3
+        return binary(mut sh, av[i - 2], av[i - 3], av[i - 1], false)?
+    }
+    if i + 1 < b && is_unop(av[i]) {
+        i += 2
+        return unary(mut sh, av[i - 2].byte(1), av[i - 1])?
+    }
+    i += 1
+    !av[i - 1].is_empty()
+}
+
+// ---- directories ----
+
+priv fn change_dir(mut sh: Sh, who: str, to: str, physical: bool) -> i32 needs { World } fails { Ctl } {
+    let old = get_or(sh, "PWD", cwd())
+    let full = if to.starts_with("/") { to.clone() } else { "$old/$to" }
+    let path = if physical { to.clone() } else { std.path.normalize(full) }
+    let e: i32 = 0
+    try { let _ = Sys.chdir(cs(path))? } catch { std.os.Errno { code } => { e = code } }
+    if e != 0 {
+        warn(sh, "$who: $to: ${errno_text(e)}")
+        return 1
+    }
+    set(mut sh, "OLDPWD", old)?
+    set(mut sh, "PWD", if physical { cwd() } else { path })?
+    set_flags(mut sh, "PWD", F_EXPORT, 0)
+    set_flags(mut sh, "OLDPWD", F_EXPORT, 0)
+    0
+}
+
+priv fn b_cd(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let phys = sh.o.physical
+    let i: u64 = 1
+    while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
+        match av[i] {
+            "-P" => { phys = true },
+            "-L" => { phys = false },
+            "-e" | "-@" => {},
+            "--" => {
+                i += 1
+                break
+            },
+            _ => return usage(sh, "cd", "${av[i]}: invalid option"),
+        }
+        i += 1
+    }
+    if av.len() > i + 1 {
+        warn(sh, "cd: too many arguments")
+        return 1
+    }
+    let to = ""
+    let say = false
+    if i >= av.len() {
+        let .Some(h) = get(sh, "HOME") else {
+            warn(sh, "cd: HOME not set")
+            return 1
+        }
+        to = h.clone()
+    } else {
+        to = av[i].clone()
+    }
+    if to == "-" {
+        let .Some(p) = get(sh, "OLDPWD") else {
+            warn(sh, "cd: OLDPWD not set")
+            return 1
+        }
+        to = p.clone()
+        say = true
+    }
+    if to.is_empty() { return 0 }
+    if !to.starts_with("/") && !to.starts_with(".") {
+        for d in get_or(sh, "CDPATH", "").split(":") {
+            if !d.is_empty() && is_dir("$d/$to") {
+                to = "$d/$to"
+                say = true
+                break
+            }
+        }
+    }
+    let st = change_dir(mut sh, "cd", to, phys)?
+    if st == 0 && say { puts(1, "${get_or(sh, "PWD", "")}\n") }
+    st
+}
+
+priv fn b_dirs(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let home = get_or(sh, "HOME", "\x01")
+    let quiet = false
+    let args: Vec<str> = []
+    for i in 1..av.len() { if av[i] == "-n" && name != "dirs" { quiet = true } else { args.push(av[i].clone()) } }
+    if name == "dirs" {
+        let all: Vec<str> = [get_or(sh, "PWD", "")]
+        for d in sh.dirs { all.push(d.clone()) }
+        let long = false
+        let lines = false
+        let nums = false
+        for x in args {
+            match x {
+                "-c" => {
+                    sh.dirs.clear()
+                    return 0
+                },
+                "-l" => { long = true },
+                "-p" => { lines = true },
+                "-v" => {
+                    nums = true
+                    lines = true
+                },
+                _ => {
+                    let n = (whole(x[1..].clone()) ?? 0).to_u64()
+                    let k = if x.starts_with("-") { all.len() - 1 - n } else { n }
+                    puts(1, "${short_home(all.get(k) ?? "", home)}\n")
+                    return 0
+                },
+            }
+        }
+        let shown = [if long { d.clone() } else { short_home(d, home) } for d in all]
+        if nums { for i in 0..shown.len() { puts(1, "${pad("$i", 2)}  ${shown[i]}\n") } } else { puts(1, "${std.text.join(shown, if lines { "\n" } else { " " })}\n") }
+        return 0
+    }
+    let here = get_or(sh, "PWD", "")
+    if name == "pushd" {
+        if args.is_empty() {
+            if sh.dirs.is_empty() {
+                warn(sh, "pushd: no other directory")
+                return 1
+            }
+            let to = sh.dirs[0].clone()
+            if change_dir(mut sh, "pushd", to, false)? != 0 { return 1 }
+            sh.dirs[0] = move here
+        } else if (args[0].starts_with("+") || args[0].starts_with("-")) && whole(args[0][1..].clone()) is .Some(n) {
+            let all: Vec<str> = [here.clone()]
+            for d in sh.dirs { all.push(d.clone()) }
+            let len = all.len()
+            if n.to_u64() >= len {
+                warn(sh, "pushd: ${args[0]}: directory stack index out of range")
+                return 1
+            }
+            let k = if args[0].starts_with("+") { n.to_u64() } else { len - 1 - n.to_u64() }
+            let turned = [all[(k + i) % len].clone() for i in 0..len]
+            if change_dir(mut sh, "pushd", turned[0], false)? != 0 { return 1 }
+            sh.dirs = turned.slice(1, len)
+        } else {
+            if !quiet { if change_dir(mut sh, "pushd", args[0], false)? != 0 { return 1 } }
+            let _ = try sh.dirs.insert(0, if quiet { args[0].clone() } else { here })
+        }
+    } else {
+        if sh.dirs.is_empty() {
+            warn(sh, "popd: directory stack empty")
+            return 1
+        }
+        let k: u64 = 0
+        if !args.is_empty() && whole(args[0][1..].clone()) is .Some(n) { k = if args[0].starts_with("+") { n.to_u64() } else { sh.dirs.len() - n.to_u64() } }
+        if k == 0 {
+            let to = sh.dirs[0].clone()
+            if !quiet { if change_dir(mut sh, "popd", to, false)? != 0 { return 1 } }
+            let _ = sh.dirs.try_remove(0)
+        } else if sh.dirs.try_remove(k - 1).is_none() {
+            warn(sh, "popd: ${args[0]}: directory stack index out of range")
+            return 1
+        }
+    }
+    b_dirs(mut sh, "dirs", ["dirs"])?
+}
+
+priv fn short_home(p: str, home: str) -> str {
+    if p == home { return "~" }
+    if home.len() > 1 && p.starts_with("$home/") { return "~${p[home.len()..]}" }
+    p.clone()
+}
+
+// ---- options ----
+
+priv fn b_set(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    if av.len() == 1 {
+        let names = sh.vars.keys()
+        sort_names(mut names)
+        let o = ""
+        for n in names {
+            if sh.vars.get_view_str(n) is .Some(v) {
+                o.push(plain_line(n, v))
+            }
+        }
+        puts(1, o)
+        return 0
+    }
+    let i: u64 = 1
+    while i < av.len() {
+        let a = av[i].clone()
+        if a == "--" {
+            sh.args_set = true
+            sh.args = av.slice(i + 1, av.len())
+            return 0
+        }
+        if a == "-" {
+            sh.o.xtrace = false
+            sh.o.verbose = false
+            if i + 1 < av.len() {
+                sh.args_set = true
+                sh.args = av.slice(i + 1, av.len())
+            }
+            return 0
+        }
+        if a.len() < 2 || a.byte(0) != '-' && a.byte(0) != '+' { break }
+        let on = a.byte(0) == '-'
+        for k in 1..a.len() {
+            let c = a.byte(k)
+            if c == 'o' {
+                if i + 1 >= av.len() {
+                    for n in opt_names() {
+                        let v = opt_get(sh, n)
+                        if on { puts(1, "$n${" ".repeat(std.num.max(15, n.len()) - n.len())}\t${if v { "on" } else { "off" }}\n") } else { puts(1, "set ${if v { "-" } else { "+" }}o $n\n") }
+                    }
+                    return 0
+                }
+                i += 1
+                if !opt_set(mut sh, av[i], on) {
+                    warn(sh, "set: ${av[i]}: invalid option name")
+                    return 2
+                }
+            } else {
+                let n = opt_letter(c)
+                if n.is_empty() {
+                    warn(sh, "set: ${std.text.from_scalar(a.byte(0).to_u32())}${std.text.from_scalar(c.to_u32())}: invalid option")
+                    return 2
+                }
+                let _ = opt_set(mut sh, n, on)
+            }
+        }
+        i += 1
+    }
+    if i < av.len() {
+        sh.args_set = true
+        sh.args = av.slice(i, av.len())
+    }
+    0
+}
+
+priv fn b_shopt(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let mode: u8 = 0
+    let quiet = false
+    let print = false
+    let seto = false
+    let names: Vec<str> = []
+    for i in 1..av.len() {
+        if av[i].starts_with("-") && av[i].len() > 1 {
+            for k in 1..av[i].len() {
+                match av[i].byte(k) {
+                    's' => { mode = 's' },
+                    'u' => { mode = 'u' },
+                    'q' => { quiet = true },
+                    'p' => { print = true },
+                    'o' => { seto = true },
+                    _ => return usage(sh, "shopt", "${av[i]}: invalid option"),
+                }
+            }
+        } else {
+            names.push(av[i].clone())
+        }
+    }
+    let st: i32 = 0
+    if names.is_empty() {
+        let all = if seto { opt_names() } else { sh.shopts.keys() }
+        all.sort()
+        for n in all {
+            let v = if seto { opt_get(sh, n) } else { sh.shopts.lookup_str(n) ?? false }
+            if mode == 's' && !v || mode == 'u' && v { continue }
+            show_opt(n, v, print, seto)
+        }
+        return 0
+    }
+    for n in names {
+        let known = if seto { opt_names().contains(n) } else { sh.shopts.contains_str(n) }
+        if !known {
+            warn(sh, "shopt: $n: invalid shell option name")
+            st = 1
+            continue
+        }
+        if mode != 0 { if seto { let _ = opt_set(mut sh, n, mode == 's') } else { shopt_set(mut sh, n, mode == 's') } } else {
+            let v = if seto { opt_get(sh, n) } else { sh.shopts.lookup_str(n) ?? false }
+            if !v { st = 1 }
+            if !quiet { show_opt(n, v, print, seto) }
+        }
+    }
+    st
+}
+
+priv fn show_opt(n: str, v: bool, print: bool, seto: bool) needs { Sys } {
+    if print {
+        puts(1, if seto { "set ${if v { "-" } else { "+" }}o $n\n" } else { "shopt ${if v { "-s" } else { "-u" }} $n\n" })
+    } else {
+        puts(1, "$n${" ".repeat(std.num.max(20, n.len()) - n.len())}\t${if v { "on" } else { "off" }}\n")
+    }
+}
+
+// ---- declarations ----
+
+priv fn array_text(v: Var) -> str {
+    let o = "("
+    match v.val {
+        .Arr(a) => {
+            for i in 0..a.ks.len() {
+                if i > 0 { o.push(" ") }
+                o.push("[${a.ks[i]}]=${quote_double(a.vs[i])}")
+            }
+        },
+        .Map(m) => m.for_each { k, x => o.push("[${if special(k) { quote_double(k) } else { k.clone() }}]=${quote_double(x)} ") },
+        _ => {},
+    }
+    o.push(")")
+    o
+}
+
+/// `name=value` as `set` prints it; nothing for an unset variable.
+priv fn plain_line(n: str, v: Var) -> str {
+    match v.val {
+        .Unset => "",
+        .Str(s) => "$n=${quote_needed(s)}\n",
+        _ => "$n=${array_text(v)}\n",
+    }
+}
+
+priv fn declare_line(sh: Sh, name: str) -> str {
+    let f = attrs(sh, name)
+    let head = "declare -${if f.is_empty() { "-" } else { f }} $name"
+    let .Some(v) = sh.vars.get_view_str(name) else { return head }
+    match v.val {
+        .Unset => head,
+        .Str(s) => "$head=${quote_double(s)}",
+        _ => if v.flags & F_BLANK != 0 { head } else { "$head=${array_text(v)}" },
+    }
+}
+
+priv fn show_func(sh: Sh, name: str) needs { Sys } {
+    if sh.funcs.get_view_str(name) is .Some(f) { puts(1, "$name () \n${f.src}\n") }
+}
+
+priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let on: u32 = 0
+    let off: u32 = 0
+    let global = false
+    let print = false
+    let funcs = false
+    let names_only = false
+    let kind: u8 = 0
+    let i: u64 = 1
+    let is_local = cmd == "declare" || cmd == "typeset" || cmd == "local"
+    while i < av.len() && av[i].len() > 1 && (av[i].starts_with("-") || av[i].starts_with("+")) {
+        if av[i] == "--" {
+            i += 1
+            break
+        }
+        let plus = av[i].starts_with("+")
+        for k in 1..av[i].len() {
+            let bit: u32 = match av[i].byte(k) {
+                'x' => F_EXPORT,
+                'r' => F_RO,
+                'i' => F_INT,
+                'l' => F_LOWER,
+                'u' => F_UPPER,
+                't' => F_TRACE,
+                'n' => if cmd == "export" {
+                    off = off | F_EXPORT
+                    0
+                } else { F_REF },
+                'a' | 'A' => {
+                    kind = av[i].byte(k)
+                    0
+                },
+                'g' => {
+                    global = true
+                    0
+                },
+                'p' => {
+                    print = true
+                    0
+                },
+                'f' => {
+                    funcs = true
+                    0
+                },
+                'F' => {
+                    funcs = true
+                    names_only = true
+                    0
+                },
+                'I' => 0,
+                _ => return usage(sh, cmd, "${av[i]}: invalid option"),
+            }
+            if plus { off = off | bit } else { on = on | bit }
+        }
+        i += 1
+    }
+    if cmd == "export" && off & F_EXPORT == 0 { on = on | F_EXPORT }
+    if cmd == "readonly" { on = on | F_RO }
+    if on & F_LOWER != 0 { off = off | F_UPPER }
+    if on & F_UPPER != 0 { off = off | F_LOWER }
+    let in_fn = in_func(sh)
+    if cmd == "local" && !in_fn {
+        warn(sh, "local: can only be used in a function")
+        sh.pend.clear()
+        return 1
+    }
+    if funcs {
+        let st: i32 = 0
+        if i >= av.len() {
+            let names = sh.funcs.keys()
+            sort_names(mut names)
+            for n in names { if names_only { puts(1, "declare -f $n\n") } else { show_func(sh, n) } }
+            return 0
+        }
+        for k in i..av.len() {
+            if !sh.funcs.contains_str(av[k]) {
+                if cmd == "export" { warn(sh, "export: ${av[k]}: not a function") }
+                st = 1
+            } else if cmd == "export" {
+                let v = off & F_EXPORT == 0
+                if sh.funcs.index_of_str_opt(av[k]) is .Some(x) { sh.funcs.with_value_mut(x) { f => f.exported = v } }
+            } else if cmd == "readonly" {
+            } else if names_only {
+                puts(1, "${av[k]}\n")
+            } else {
+                show_func(sh, av[k])
+            }
+        }
+        return st
+    }
+    if i >= av.len() {
+        let names = sh.vars.keys()
+        if cmd == "local" { names = [s.name.clone() for s in sh.frames[sh.frames.len() - 1].saved] }
+        sort_names(mut names)
+        for n in names {
+            let .Some(v) = sh.vars.get_view_str(n) else { continue }
+            if on != 0 && v.flags & on != on { continue }
+            if kind == 'a' && !(v.val is .Arr(_)) || kind == 'A' && !(v.val is .Map(_)) { continue }
+            if print || on != 0 || kind != 0 { puts(1, "${declare_line(sh, n)}\n") } else { puts(1, plain_line(n, v)) }
+        }
+        return 0
+    }
+    let st: i32 = 0
+    for k in i..av.len() {
+        let a = av[k].clone()
+        if print && cmd != "export" && cmd != "readonly" {
+            if sh.vars.contains_str(a) { puts(1, "${declare_line(sh, a)}\n") } else {
+                warn(sh, "$cmd: $a: not found")
+                st = 1
+            }
+            continue
+        }
+        if cmd == "local" && a == "-" {
+            let n = sh.frames.len()
+            sh.frames[n - 1].opts = .Some(sh.o)
+            continue
+        }
+        let e: u64 = 0
+        while e < a.len() && is_name(a.byte(e)) { e += 1 }
+        let name = a[..e].clone()
+        let key: Option<str> = .None
+        if e < a.len() && a.byte(e) == '[' {
+            let c = a.find_from("]=", e) ?? (a.find_from("]+=", e) ?? (a.len() - 1))
+            key = .Some(a[(e + 1)..c].clone())
+            e = c + 1
+        }
+        let app = e < a.len() && a.byte(e) == '+'
+        if app { e += 1 }
+        let val: Option<str> = .None
+        if e < a.len() && a.byte(e) == '=' {
+            val = .Some(a[(e + 1)..].clone())
+        } else if e < a.len() || !valid_name(name) {
+            warn(sh, "$cmd: `$a': not a valid identifier")
+            st = 1
+            continue
+        }
+        if !valid_name(name) {
+            warn(sh, "$cmd: `$a': not a valid identifier")
+            st = 1
+            continue
+        }
+        let list: Option<Pend> = .None
+        if !sh.pend.is_empty() && sh.pend[0].name == name && val.is_none() { list = sh.pend.try_remove(0) }
+        if is_local && in_fn && !global {
+            if has_flag(sh, name, F_RO) && (val.is_some() || list.is_some()) {
+                warn(sh, "$cmd: $name: readonly variable")
+                st = 1
+                continue
+            }
+            if save_var(mut sh, name) {
+                let keep: u32 = 0
+                if sh.vars.get_view_str(name) is .Some(v) { keep = v.flags & F_EXPORT }
+                sh.vars.insert(name.clone(), Var { val: .Unset, flags: keep })
+            }
+        }
+        if !(is_local && in_fn && !global) && on & F_REF == 0 { name = deref(sh, name) }
+        if has_flag(sh, name, F_RO) && (val.is_some() || list.is_some()) {
+            warn(sh, "$name: readonly variable")
+            st = 1
+            continue
+        }
+        let was_ref = has_flag(sh, name, F_REF)
+        if on & F_REF != 0 {
+            set_flags(mut sh, name, F_REF, 0)
+            if val is .Some(v) { put_val(mut sh, name, .Str(v.clone())) }
+            continue
+        }
+        if off & F_REF != 0 && was_ref {
+            set_flags(mut sh, name, 0, F_REF)
+            continue
+        }
+        if off & F_RO != 0 && has_flag(sh, name, F_RO) {
+            warn(sh, "$cmd: $name: readonly variable")
+            st = 1
+            continue
+        }
+        // Attributes that shape the value come first; readonly comes last.
+        set_flags(mut sh, name, on & ~F_RO, off)
+        if kind != 0 {
+            let cur_val = take_val(mut sh, name)
+            let fresh = cur_val is .Unset
+            let next: Val = match move cur_val {
+                .Unset => if kind == 'A' { .Map(std.OrderedMap.new()) } else if val.is_some() || list.is_some() { .Arr(Arr { ks: [], vs: [] }) } else { .Arr(Arr { ks: [], vs: [] }) },
+                .Str(s) => if kind == 'A' { .Map(std.OrderedMap.new()) } else { .Arr(Arr { ks: [0], vs: [s.clone()] }) },
+                other => move other,
+            }
+            put_val(mut sh, name, move next)
+            if fresh { set_flags(mut sh, name, F_BLANK, 0) }
+        }
+        let r = try declare_value(mut sh, name, key, val, list, app)
+        if r is .Err(err) {
+            fail err
+        }
+        if on & F_RO != 0 { set_flags(mut sh, name, F_RO, 0) }
+    }
+    sh.pend.clear()
+    st
+}
+
+priv fn declare_value(mut sh: Sh, name: str, key: Option<str>, val: Option<str>, list: Option<Pend>, app: bool) needs { World } fails { Ctl } {
+    if list is .Some(p) {
+        set_items(mut sh, name, p.items, p.append)?
+    } else if val is .Some(v) {
+        if key is .Some(k) { set_elem(mut sh, name, k, v.clone(), app)? } else if app { append(mut sh, name, v)? } else { set(mut sh, name, v.clone())? }
+    }
+}
+
+priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let mode: u8 = 0
+    let st: i32 = 0
+    let opts = true
+    for i in 1..av.len() {
+        let a = av[i].clone()
+        if opts && a.starts_with("-") && a.len() > 1 {
+            if a == "--" { opts = false } else { mode = a.byte(1) }
+            continue
+        }
+        opts = false
+        if mode == 'f' {
+            let _ = sh.funcs.shift_remove(a)
+            continue
+        }
+        if a.ends_with("]") && index_of(a, "[", 0) is .Some(b) {
+            let n = a[..b].clone()
+            let k = a[(b + 1)..(a.len() - 1)].clone()
+            if k == "@" || k == "*" {
+                if is_assoc(sh, n) { unset_elem(mut sh, n, k)? } else { let _ = unset_var(mut sh, n, false)? }
+            } else {
+                unset_elem(mut sh, n, k)?
+            }
+            continue
+        }
+        if !valid_name(a) {
+            warn(sh, "unset: `$a': not a valid identifier")
+            st = 1
+            continue
+        }
+        if mode == 0 && !sh.vars.contains_str(a) && sh.funcs.contains_str(a) {
+            let _ = sh.funcs.shift_remove(a)
+        } else if !unset_var(mut sh, a, mode == 'n')? {
+            st = 1
+        }
+    }
+    st
+}
+
+// ---- source, read, mapfile ----
+
+priv fn b_source(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    if av.len() < 2 { return usage(sh, av[0], "filename argument required") }
+    let path = av[1].clone()
+    if !path.contains("/") {
+        for d in get_or(sh, "PATH", "").split(":") {
+            if file_info("$d/$path", true) is .Some(f) && f.mode & 0xF000 == 0x8000 {
+                path = "$d/$path"
+                break
+            }
+        }
+    }
+    let e: i32 = 0
+    let fd = try { Sys.open(cs(path), O_CLOEXEC, 0)? } catch { std.os.Errno { code } => {
+        e = code
+        -1
+    } }
+    if fd < 0 {
+        warn(sh, "$path: ${errno_text(e)}")
+        return 1
+    }
+    if is_dir(path) {
+        let _ = Sys.close(fd)
+        warn(sh, "${av[0]}: $path: is a directory")
+        return 1
+    }
+    let text = std.text.from_utf8_lossy(slurp(fd))
+    let _ = Sys.close(fd)
+    let given = av.len() > 2
+    let old = if given { std.mem.replace(mut sh.args, av.slice(2, av.len())) } else { [] }
+    let src = std.mem.replace(mut sh.src, path)
+    let line = sh.line
+    sh.frames.push(Frame { name: "source", saved: [], line, src: src.clone(), opts: .None, is_fn: false })
+    sh.sourced += 1
+    sh.args_set = false
+    let r = try eval_text(mut sh, text, 1)
+    sh.sourced -= 1
+    if sh.traps.contains_str("RETURN") && r.is_ok() { hook(mut sh, "RETURN")? }
+    if sh.frames.try_pop() is .Some(f) { for s in f.saved { hoist(mut sh, s) } }
+    sh.src = move src
+    sh.line = line
+    if given && !sh.args_set { sh.args = move old }
+    match r {
+        .Ok(n) => n,
+        .Err(x) => match x {
+            .Return(n) => n,
+            _ => { fail x },
+        },
+    }
+}
+
+/// A `local` run by a sourced file belongs to the function that sourced it.
+priv fn hoist(mut sh: Sh, s: Saved) {
+    let n = sh.frames.len()
+    if n == 0 { return }
+    for x in sh.frames[n - 1].saved { if x.name == s.name { return } }
+    sh.frames[n - 1].saved.push(s.clone())
+}
+
+priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let raw = false
+    let silent = false
+    let arr = ""
+    let delim: u8 = '\n'
+    let max: u64 = std.u64.MAX
+    let exact = false
+    let ask = ""
+    let wait: i64 = -1
+    let fd: i32 = 0
+    let i: u64 = 1
+    while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
+        if av[i] == "--" {
+            i += 1
+            break
+        }
+        let a = av[i].clone()
+        let k: u64 = 1
+        while k < a.len() {
+            let c = a.byte(k)
+            k += 1
+            if c == 'r' {
+                raw = true
+                continue
+            }
+            if c == 's' {
+                silent = true
+                continue
+            }
+            if c == 'e' || c == 'E' { continue }
+            if c != 'a' && c != 'd' && c != 'n' && c != 'N' && c != 'p' && c != 't' && c != 'u' && c != 'i' { return usage(sh, "read", "$a: invalid option") }
+            let v = a[k..].clone()
+            if v.is_empty() {
+                i += 1
+                if i >= av.len() { return usage(sh, "read", "-${std.text.from_scalar(c.to_u32())}: option requires an argument") }
+                v = av[i].clone()
+            }
+            k = a.len()
+            match c {
+                'a' => { arr = move v },
+                'd' => { delim = if v.is_empty() { 0 } else { v.byte(0) } },
+                'n' | 'N' => {
+                    max = (whole(v) ?? 0).to_u64()
+                    exact = c == 'N'
+                },
+                'p' => { ask = move v },
+                't' => { wait = ((std.num.parse_f64(v) ?? 0.0) * 1000.0).to_i64() },
+                'u' => { fd = (whole(v) ?? 0).to_i32() },
+                _ => {},
+            }
+        }
+        i += 1
+    }
+    let tty = Sys.isatty(fd) == 1
+    if tty && !ask.is_empty() { puts(2, ask) }
+    let saved = Term { w: [0; 9] }
+    if tty && (silent || max != std.u64.MAX) {
+        let _ = Sys.tcgetattr(fd, mut saved)
+        let t = saved
+        // Darwin's `c_lflag` is the fourth word: ECHO 8, ICANON 256.
+        if silent { t.w[3] = t.w[3] & ~8 }
+        if max != std.u64.MAX { t.w[3] = t.w[3] & ~256 }
+        let _ = Sys.tcsetattr(fd, 1, t)
+    }
+    let o = std.bytes.Bytes.new()
+    // One flag per byte: a backslash protected it from splitting.
+    let prot: Vec<bool> = []
+    let st: i32 = 0
+    let seek = !tty && Sys.lseek(fd, 0, 1) >= 0
+    let buf = Vec.zeroed_u8(if seek { 4096 } else { 1 })
+    let have: u64 = 0
+    let at0: u64 = 0
+    let esc = false
+    let chars: u64 = 0
+    let end_ns = std.time.wall_ns() + wait * 1000000
+    while chars < max {
+        if at0 >= have {
+            if wait >= 0 {
+                let left = (end_ns - std.time.wall_ns()) / 1000000
+                let pf = PollFd { fd, events: 1, revents: 0 }
+                if Sys.poll(mut pf, 1, if left > 0 { left.to_i32() } else { 0 }) <= 0 {
+                    st = 142
+                    break
+                }
+                if wait == 0 { return 0 }
+            }
+            let eintr = false
+            let n = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => {
+                eintr = code == 4
+                if !eintr { warn(sh, "read: read error: $fd: ${errno_text(code)}") }
+                0
+            } }
+            if eintr {
+                poll_signals(mut sh)?
+                continue
+            }
+            if n <= 0 {
+                st = 1
+                break
+            }
+            have = n.to_u64()
+            at0 = 0
+        }
+        let c = buf[at0]
+        at0 += 1
+        if !raw && !exact && esc {
+            esc = false
+            if c != '\n' {
+                o.push_byte(c)
+                prot.push(true)
+                if c & 0xC0 != 0x80 { chars += 1 }
+            }
+            continue
+        }
+        if !raw && !exact && c == '\\' {
+            esc = true
+            continue
+        }
+        if c == delim && !exact { break }
+        if c == 0 { continue }
+        o.push_byte(c)
+        prot.push(false)
+        // Count characters, not bytes: finish a multibyte sequence before stopping.
+        if c < 128 { chars += 1 } else {
+            let k = o.len() - 1
+            while k > 0 && o.byte(k) & 0xC0 == 0x80 { k -= 1 }
+            if o.len() - k >= std.text.scalar_len(o.byte(k)) { chars += 1 }
+        }
+    }
+    if seek && at0 < have { let _ = Sys.lseek(fd, at0.to_i64() - have.to_i64(), 1) }
+    if tty && (silent || max != std.u64.MAX) { let _ = Sys.tcsetattr(fd, 1, saved) }
+    let ifs = get_or(sh, "IFS", " \t\n")
+    if !arr.is_empty() {
+        let out: Vec<str> = []
+        let p: u64 = 0
+        while next_field(o, prot, ifs, mut p) is .Some(f) { out.push(f.clone()) }
+        if is_assoc(sh, arr) {
+            warn(sh, "read: $arr: cannot convert associative to indexed array")
+            return 1
+        }
+        set_list(mut sh, arr, move out)?
+        return st
+    }
+    let names = av.slice(i, av.len())
+    if names.is_empty() {
+        set(mut sh, "REPLY", o.into_str_lossy())?
+        return st
+    }
+    let p: u64 = 0
+    for k in 0..names.len() {
+        if !valid_name(names[k]) && !names[k].ends_with("]") {
+            warn(sh, "read: `${names[k]}': not a valid identifier")
+            return 1
+        }
+        let v = ""
+        if exact { if k == 0 { v = std.text.from_utf8_lossy(o) } } else if k + 1 == names.len() { v = rest_field(o, prot, ifs, p) } else { v = next_field(o, prot, ifs, mut p) ?? "" }
+        if names[k].ends_with("]") && index_of(names[k], "[", 0) is .Some(b) {
+            set_elem(mut sh, names[k][..b].clone(), names[k][(b + 1)..(names[k].len() - 1)].clone(), move v, false)?
+        } else {
+            set(mut sh, names[k], move v)?
+        }
+    }
+    st
+}
+
+priv fn ifs_kind(c: u8, prot: bool, ifs: str) -> u8 {
+    if prot || c >= 128 { return 0 }
+    for i in 0..ifs.len() { if ifs.byte(i) == c { return if c == ' ' || c == '\t' || c == '\n' { 1 } else { 2 } } }
+    0
+}
+
+priv fn next_field(o: std.bytes.Bytes, prot: Vec<bool>, ifs: str, mut p: u64) -> Option<str> {
+    let n = o.len()
+    while p < n && ifs_kind(o.byte(p), prot[p], ifs) == 1 { p += 1 }
+    if p >= n { return .None }
+    let s = p
+    while p < n && ifs_kind(o.byte(p), prot[p], ifs) == 0 { p += 1 }
+    let e = p
+    while p < n && ifs_kind(o.byte(p), prot[p], ifs) == 1 { p += 1 }
+    if p < n && ifs_kind(o.byte(p), prot[p], ifs) == 2 { p += 1 }
+    .Some(std.text.from_utf8_lossy(o.view_range(s, e)))
+}
+
+/// What the last variable gets: the rest of the line, minus outer blanks and one lone delimiter.
+priv fn rest_field(o: std.bytes.Bytes, prot: Vec<bool>, ifs: str, p0: u64) -> str {
+    let p = p0
+    let n = o.len()
+    while p < n && ifs_kind(o.byte(p), prot[p], ifs) == 1 { p += 1 }
+    while n > p && ifs_kind(o.byte(n - 1), prot[n - 1], ifs) == 1 { n -= 1 }
+    let q = p
+    let one = next_field(o, prot, ifs, mut q)
+    if q >= n && one is .Some(f) { return f.clone() }
+    std.text.from_utf8_lossy(o.view_range(p, n))
+}
+
+priv fn b_mapfile(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let trim = false
+    let delim: u8 = '\n'
+    let max: u64 = 0
+    let skip: u64 = 0
+    let origin: Option<i64> = .None
+    let fd: i32 = 0
+    let call = ""
+    let every: u64 = 5000
+    let i: u64 = 1
+    while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
+        let c = av[i].byte(1)
+        if c == 't' && av[i].len() == 2 {
+            trim = true
+            i += 1
+            continue
+        }
+        let v = av[i][2..].clone()
+        if v.is_empty() {
+            i += 1
+            v = av.get(i) ?? ""
+        }
+        match c {
+            'd' => { delim = if v.is_empty() { 0 } else { v.byte(0) } },
+            'n' => { max = (whole(v) ?? 0).to_u64() },
+            's' => { skip = (whole(v) ?? 0).to_u64() },
+            'O' => { origin = whole(v) },
+            'u' => { fd = (whole(v) ?? 0).to_i32() },
+            'C' => { call = move v },
+            'c' => { every = (whole(v) ?? 5000).to_u64() },
+            _ => return usage(sh, "mapfile", "-${std.text.from_scalar(c.to_u32())}: invalid option"),
+        }
+        i += 1
+    }
+    let name = av.get(i) ?? "MAPFILE"
+    let all = std.bytes.Bytes.new()
+    if max == 0 { all = slurp(fd) } else {
+        let b = Vec.zeroed_u8(1)
+        let seen: u64 = 0
+        while seen < max + skip {
+            if (Sys.read(fd, mut b) ?? 0) <= 0 { break }
+            all.push_byte(b[0])
+            if b[0] == delim { seen += 1 }
+        }
+    }
+    let k = origin ?? 0
+    if origin.is_none() { set_list(mut sh, name, [])? }
+    let p: u64 = 0
+    let n: u64 = 0
+    while p < all.len() {
+        let e = std.bytes.find_byte(all, p, all.len(), delim)
+        let stop = if e < all.len() && !trim { e + 1 } else { e }
+        if n >= skip {
+            let line = std.text.from_utf8_lossy(all.view_range(p, stop))
+            if !call.is_empty() && (n - skip + 1) % every == 0 { let _ = eval_text(mut sh, "$call $k ${quote_back(line)}", 1)? }
+            set_elem(mut sh, name, "$k", move line, false)?
+            k += 1
+        }
+        n += 1
+        p = e + 1
+        if max > 0 && n >= max + skip { break }
+    }
+    0
+}
+
+// ---- traps, names, aliases ----
+
+priv fn trap_key(s: str) -> Option<str> {
+    let u = s.upper()
+    if u == "ERR" || u == "DEBUG" || u == "RETURN" { return .Some(move u) }
+    let n = sig_num(s)
+    if n < 0 { .None } else if n == 0 { .Some("EXIT") } else { .Some(sig_name(n)) }
+}
+
+priv fn trap_label(k: str) -> str { if sig_num(k) > 0 { "SIG$k" } else { k.clone() } }
+
+priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let i: u64 = 1
+    if av.len() > 1 && av[1] == "--" { i = 2 }
+    if av.len() > 1 && av[1] == "-l" {
+        for n in 1..=31i32 { puts(1, "${pad("$n", 2)}) SIG${sig_name(n)}${if n % 5 == 0 { "\n" } else { "\t" }}") }
+        puts(1, "\n")
+        return 0
+    }
+    if i >= av.len() || av[i] == "-p" || av[i] == "-P" {
+        let want = av.slice(std.num.min(i + 1, av.len()), av.len())
+        let order: Vec<str> = ["EXIT"]
+        for n in 1..=31i32 { order.push(sig_name(n)) }
+        order.append_move(["DEBUG", "ERR", "RETURN"])
+        for k in order {
+            if !want.is_empty() {
+                let ok = false
+                for w in want { if (trap_key(w) ?? "") == k { ok = true } }
+                if !ok { continue }
+            }
+            if sh.traps.lookup_str(k) is .Some(t) { puts(1, "trap -- ${quote_single(t)} ${trap_label(k)}\n") }
+        }
+        return 0
+    }
+    let act = av[i].clone()
+    let from = i + 1
+    // A lone signal name, or a leading number, means "reset".
+    if av.len() == i + 1 || whole(act).is_some() {
+        act = "-"
+        from = i
+    }
+    let st: i32 = 0
+    for k in from..av.len() {
+        let .Some(key) = trap_key(av[k]) else {
+            warn(sh, "trap: ${av[k]}: invalid signal specification")
+            st = 1
+            continue
+        }
+        let n = sig_num(key)
+        if act == "-" {
+            let _ = sh.traps.shift_remove(key)
+            if n > 0 { if n == 2 && sh.o.interactive { catch_signal(mut sh, 2) } else { let _ = Sys.signal_raw(n, 0) } }
+        } else {
+            sh.traps.insert(key.clone(), act.clone())
+            if n > 0 { if act.is_empty() { let _ = Sys.signal_raw(n, 1) } else { catch_signal(mut sh, n) } }
+        }
+    }
+    st
+}
+
+/// Routes a signal to the shell's own pipe, opening the pipe the first time.
+priv fn catch_signal(mut sh: Sh, n: i32) needs { World } {
+    if !sh.sigs {
+        let p = FdPair { r: 0, w: 0 }
+        if (Sys.pipe(mut p) ?? -1) < 0 { return }
+        let _ = Sys.dup2(p.r, SIG_R) ?? 0
+        let _ = Sys.dup2(p.w, SIG_W) ?? 0
+        let _ = Sys.close(p.r)
+        let _ = Sys.close(p.w)
+        cloexec(SIG_R)
+        cloexec(SIG_W)
+        let _ = Sys.fcntl(SIG_R, 4, 4) ?? 0
+        sh.sigs = true
+    }
+    let _ = Sys.signal(n, Sys.handler())
+    let _ = Sys.siginterrupt(n, 1)
+}
+
+priv fn b_type(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let mode: u8 = 0
+    let all = false
+    let st: i32 = 0
+    let nofn = false
+    for i in 1..av.len() {
+        let n = av[i].clone()
+        if n.starts_with("-") && n.len() > 1 {
+            for k in 1..n.len() { match n.byte(k) { 'a' => { all = true }, 'f' => { nofn = true }, _ => { mode = n.byte(k) } } }
+            continue
+        }
+        let found = false
+        if mode != 'P' {
+            if sh.so.aliases && sh.aliases.lookup_str(n) is .Some(v) {
+                if mode == 't' { puts(1, "alias\n") } else if mode == 0 { puts(1, "$n is aliased to `$v'\n") }
+                found = true
+            }
+            if (!found || all) && is_keyword(n) {
+                if mode == 't' { puts(1, "keyword\n") } else if mode == 0 { puts(1, "$n is a shell keyword\n") }
+                found = true
+            }
+            if (!found || all) && !nofn && sh.funcs.contains_str(n) {
+                if mode == 't' { puts(1, "function\n") } else if mode == 0 {
+                    puts(1, "$n is a function\n")
+                    show_func(sh, n)
+                }
+                found = true
+            }
+            if (!found || all) && sh.builtins.contains(n) && !sh.disabled.contains(n) {
+                if mode == 't' { puts(1, "builtin\n") } else if mode == 0 { puts(1, "$n is a shell builtin\n") }
+                found = true
+            }
+        }
+        if !found || all {
+            let hits: Vec<str> = []
+            if n.contains("/") { if is_exec_file(n) { hits.push(n.clone()) } } else { for d in get_or(sh, "PATH", "").split(":") { if is_exec_file("$d/$n") {
+                hits.push("$d/$n")
+                if !all { break }
+            } } }
+            for h in hits {
+                if mode == 't' { puts(1, "file\n") } else if mode == 0 { puts(1, "$n is $h\n") } else { puts(1, "$h\n") }
+                found = true
+            }
+        }
+        if !found {
+            if mode == 0 { warn(sh, "type: $n: not found") }
+            st = 1
+        }
+    }
+    st
+}
+
+priv fn b_command(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let i: u64 = 1
+    let mode: u8 = 0
+    while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
+        if av[i] == "--" {
+            i += 1
+            break
+        }
+        if av[i].byte(1) != 'p' { mode = av[i].byte(1) }
+        i += 1
+    }
+    if i >= av.len() { return 0 }
+    if mode == 'V' { return b_type(mut sh, av.slice(i - 1, av.len())) }
+    if mode == 'v' {
+        let st: i32 = 1
+        for k in i..av.len() {
+            let n = av[k].clone()
+            if sh.so.aliases && sh.aliases.lookup_str(n) is .Some(v) { puts(1, "alias $n=${quote_single(v)}\n") } else if is_keyword(n) || sh.funcs.contains_str(n) || sh.builtins.contains(n) { puts(1, "$n\n") } else if find_cmd(mut sh, n) is .Some(p) && is_exec_file(p) { puts(1, "$p\n") } else { continue }
+            st = 0
+        }
+        return st
+    }
+    let rest = av.slice(i, av.len())
+    let name = rest[0].clone()
+    if sh.builtins.contains(name) && !sh.disabled.contains(name) {
+        if name == "exec" { return do_exec(mut sh, Simple { asg: [], words: [], redirs: [], line: sh.line, txt: "" }, move rest)? }
+        return builtin(mut sh, name, rest)?
+    }
+    external(mut sh, Simple { asg: [], words: [], redirs: [], line: sh.line, txt: "" }, name, rest, false)?
+}
+
+priv fn b_enable(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let off = false
+    let any = false
+    for i in 1..av.len() {
+        if av[i] == "-n" { off = true } else if !av[i].starts_with("-") {
+            any = true
+            if !sh.builtins.contains(av[i]) {
+                warn(sh, "enable: ${av[i]}: not a shell builtin")
+                return 1
+            }
+            if off { let _ = sh.disabled.insert(av[i].clone()) } else { let _ = sh.disabled.remove(av[i]) }
+        }
+    }
+    if !any { for b in BUILTINS { if sh.disabled.contains(b) == off { puts(1, "enable ${if off { "-n " } else { "" }}$b\n") } } }
+    0
+}
+
+priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let st: i32 = 0
+    let args = av.slice(1, av.len())
+    if !args.is_empty() && args[0] == "-p" { let _ = args.try_remove(0) }
+    if args.is_empty() {
+        let names = sh.aliases.keys()
+        sort_names(mut names)
+        for n in names { puts(1, "alias $n=${quote_single(sh.aliases.lookup_str(n) ?? "")}\n") }
+    }
+    for a in args {
+        if index_of(a, "=", 0) is .Some(e) && e > 0 { sh.aliases.insert(a[..e].clone(), a[(e + 1)..].clone()) } else if sh.aliases.lookup_str(a) is .Some(v) { puts(1, "alias $a=${quote_single(v)}\n") } else {
+            warn(sh, "alias: $a: not found")
+            st = 1
+        }
+    }
+    st
+}
+
+priv fn b_hash(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let st: i32 = 0
+    if av.len() == 1 { sh.hashed.for_each { _, p => puts(1, "$p\n") } }
+    for i in 1..av.len() {
+        if av[i] == "-r" { sh.hashed.clear() } else if !av[i].starts_with("-") && find_cmd(mut sh, av[i]).is_none() {
+            warn(sh, "hash: ${av[i]}: not found")
+            st = 1
+        }
+    }
+    st
+}
+
+priv fn b_getopts(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    if av.len() < 3 { return usage(sh, "getopts", "usage: getopts optstring name [arg ...]") }
+    let spec = av[1].clone()
+    let silent = spec.starts_with(":")
+    let args = if av.len() > 3 { av.slice(3, av.len()) } else { sh.args.clone() }
+    let keep = sh.getopt_at
+    let ind = (whole(get_or(sh, "OPTIND", "1")) ?? 1).to_u64()
+    if ind == 0 { ind = 1 }
+    let at0 = if keep == 0 { 1 } else { keep }
+    if ind > args.len() || at0 == 1 && (args[ind - 1].len() < 2 || !args[ind - 1].starts_with("-")) || args[ind - 1] == "--" {
+        if ind <= args.len() && args[ind - 1] == "--" { set(mut sh, "OPTIND", "${ind + 1}")? }
+        set(mut sh, av[2], "?")?
+        let _ = unset_var(mut sh, "OPTARG", false)?
+        return 1
+    }
+    let a = args[ind - 1].clone()
+    let c = a.byte(at0)
+    let name = std.text.from_scalar(c.to_u32())
+    let pos: Option<u64> = .None
+    for i in 0..spec.len() { if spec.byte(i) == c && c != ':' { pos = .Some(i) } }
+    let next = at0 + 1
+    let out = name.clone()
+    let arg: Option<str> = .None
+    if pos is .Some(q) {
+        if q + 1 < spec.len() && spec.byte(q + 1) == ':' {
+            if next < a.len() {
+                arg = .Some(a[next..].clone())
+                ind += 1
+            } else if ind < args.len() {
+                arg = args.get_cloned(ind)
+                ind += 2
+            } else {
+                ind += 1
+                if silent {
+                    out = ":"
+                    arg = .Some(name.clone())
+                } else {
+                    puts(2, "${sh.arg0}: option requires an argument -- $name\n")
+                    out = "?"
+                }
+            }
+            next = 0
+        }
+    } else {
+        out = "?"
+        if silent { arg = .Some(name.clone()) } else { puts(2, "${sh.arg0}: illegal option -- $name\n") }
+    }
+    if next >= a.len() {
+        ind += 1
+        next = 0
+    }
+    set(mut sh, "OPTIND", "$ind")?
+    sh.getopt_at = next
+    if arg is .Some(v) { set(mut sh, "OPTARG", v.clone())? } else { let _ = unset_var(mut sh, "OPTARG", false)? }
+    set(mut sh, av[2], move out)?
+    0
+}
+
+priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
+    let old = Sys.umask(0)
+    let _ = Sys.umask(old)
+    let i: u64 = 1
+    let sym = false
+    let p = false
+    while i < av.len() && av[i].starts_with("-") {
+        if av[i] == "-S" { sym = true }
+        if av[i] == "-p" { p = true }
+        i += 1
+    }
+    if i >= av.len() {
+        if sym {
+            let s = ""
+            for who in [(6u16, "u"), (3u16, "g"), (0u16, "o")] {
+                let b = (~old >> who.0) & 7
+                s.push("${if s.is_empty() { "" } else { "," }}${who.1}=${if b & 4 != 0 { "r" } else { "" }}${if b & 2 != 0 { "w" } else { "" }}${if b & 1 != 0 { "x" } else { "" }}")
+            }
+            puts(1, "$s\n")
+        } else {
+            puts(1, "${if p { "umask " } else { "" }}${octal(old.to_u64(), 4)}\n")
+        }
+        return 0
+    }
+    let a = av[i].clone()
+    if is_digit(a.byte(0)) {
+        let v: u16 = 0
+        for k in 0..a.len() {
+            if a.byte(k) < '0' || a.byte(k) > '7' || k > 4 {
+                warn(sh, "umask: $a: octal number out of range")
+                return 1
+            }
+            v = v * 8 + (a.byte(k) - '0').to_u16()
+        }
+        let _ = Sys.umask(v & 511)
+        return 0
+    }
+    let allow = ~old & 511
+    for cl in a.split(",") {
+        let who: u16 = 0
+        let op: u8 = 0
+        let bits: u16 = 0
+        for k in 0..cl.len() {
+            match cl.byte(k) {
+                'u' => { who = who | 448 },
+                'g' => { who = who | 56 },
+                'o' => { who = who | 7 },
+                'a' => { who = 511 },
+                '=' | '+' | '-' => { op = cl.byte(k) },
+                'r' => { bits = bits | 292 },
+                'w' => { bits = bits | 146 },
+                'x' => { bits = bits | 73 },
+                _ => {
+                    warn(sh, "umask: `${std.text.from_scalar(cl.byte(k).to_u32())}': invalid symbolic mode character")
+                    return 1
+                },
+            }
+        }
+        if who == 0 { who = 511 }
+        allow = if op == '+' { allow | bits & who } else if op == '-' { allow & ~(bits & who) } else { allow & ~who | bits & who }
+    }
+    let _ = Sys.umask(~allow & 511)
+    0
+}
+
+priv fn b_ulimit(mut sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
+    let hard = false
+    let soft = false
+    let c: u8 = 'f'
+    let val = ""
+    let all = false
+    for i in 1..av.len() {
+        if av[i].starts_with("-") {
+            for k in 1..av[i].len() { match av[i].byte(k) { 'H' => { hard = true }, 'S' => { soft = true }, 'a' => { all = true }, _ => { c = av[i].byte(k) } } }
+        } else {
+            val = av[i].clone()
+        }
+    }
+    if all {
+        for k in b"cdflmnstuv" {
+            let w = limit_kind(k)
+            let r = RLimit { cur: 0, max: 0 }
+            if w.0 == 3 { r = sh.stack } else { let _ = Sys.getrlimit(w.0, mut r) }
+            puts(1, "-${std.text.from_scalar(k.to_u32())}\t${limit_text(if hard { r.max } else { r.cur }, w.1)}\n")
+        }
+        return 0
+    }
+    let w = limit_kind(c)
+    if w.0 < 0 { return usage(sh, "ulimit", "-${std.text.from_scalar(c.to_u32())}: invalid option") }
+    let r = RLimit { cur: 0, max: 0 }
+    if w.0 == 3 { r = sh.stack } else { let _ = Sys.getrlimit(w.0, mut r) }
+    if val.is_empty() {
+        puts(1, "${limit_text(if hard { r.max } else { r.cur }, w.1)}\n")
+        return 0
+    }
+    let v: u64 = if val == "unlimited" { 0x7FFFFFFFFFFFFFFF } else if val == "hard" { r.max } else if val == "soft" { r.cur } else if whole(val) is .Some(n) { n.to_u64() * w.1 } else {
+        warn(sh, "ulimit: $val: invalid number")
+        return 1
+    }
+    if hard || !soft { r.max = v }
+    if soft || !hard { r.cur = v }
+    if w.0 == 3 && r.max == sh.stack.max && r.cur <= r.max {
+        sh.stack = r
+        return 0
+    }
+    if Sys.setrlimit(w.0, r) != 0 {
+        warn(sh, "ulimit: cannot modify limit: Operation not permitted")
+        return 1
+    }
+    0
+}
+
+/// The kernel's number for a `ulimit` letter, and the unit it's shown in.
+priv fn limit_kind(c: u8) -> (i32, u64) {
+    match c { 'c' => (4, 512), 'd' => (2, 1024), 'f' => (1, 512), 'l' => (6, 1024), 'm' | 'v' => (5, 1024), 'n' => (8, 1), 's' => (3, 1024), 't' => (0, 1), 'u' => (7, 1), _ => (-1, 1) }
+}
+
+priv fn limit_text(v: u64, unit: u64) -> str { if v >= 0x7FFFFFFFFFFFFFFF { "unlimited" } else { "${v / unit}" } }
+
+// ---- jobs ----
+
+/// A forked child drops its parent's jobs before it has any of its own.
+priv fn own_jobs(mut sh: Sh) {
+    if sh.borrowed { sh.jobs.clear() }
+    sh.borrowed = false
+}
+
+/// Collects whatever background processes have finished.
+priv fn reap(mut sh: Sh) needs { Sys } {
+    if sh.borrowed { return }
+    let mon = sh.o.monitor
+    for j in mut sh.jobs {
+        for k in 0..j.pids.len() {
+            if j.sts[k] >= 0 { continue }
+            let raw = wait_raw(j.pids[k], if mon { 3 } else { 1 })
+            if raw < 0 { continue }
+            if raw & 255 == 127 && raw != 127 << 8 { j.stopped = true } else {
+                j.sts[k] = raw
+                j.stopped = false
+            }
+        }
+    }
+}
+
+priv fn job_done(j: Job) -> bool {
+    for s in j.sts { if s < 0 { return false } }
+    true
+}
+
+priv fn job_state(j: Job) -> str {
+    if job_done(j) {
+        let raw = j.sts[j.sts.len() - 1]
+        if raw & 127 != 0 { return sig_text(raw & 127) }
+        let c = exit_of(raw)
+        return if c == 0 { "Done" } else { "Exit $c" }
+    }
+    if j.stopped { "Stopped" } else { "Running" }
+}
+
+priv fn job_index(sh: Sh, spec: str) -> Option<u64> {
+    let n = sh.jobs.len()
+    if n == 0 { return .None }
+    if !spec.starts_with("%") {
+        let pid = (whole(spec) ?? -1).to_i32()
+        for i in 0..n { if sh.jobs[i].pids.contains(pid) { return .Some(i) } }
+        return .None
+    }
+    let s = spec[1..].clone()
+    if s.is_empty() || s == "+" || s == "%" { return .Some(n - 1) }
+    if s == "-" { return .Some(if n > 1 { n - 2 } else { 0 }) }
+    if whole(s) is .Some(id) {
+        for i in 0..n { if sh.jobs[i].id == id.to_u64() { return .Some(i) } }
+        return .None
+    }
+    for i in 0..n {
+        if s.starts_with("?") { if sh.jobs[i].txt.contains(s[1..].clone()) { return .Some(i) } } else if sh.jobs[i].txt.starts_with(s) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn job_line(sh: Sh, i: u64, pids: bool) -> str {
+    let j: view Job = sh.jobs[i]
+    let n = sh.jobs.len()
+    let mark = if i + 1 == n { "+" } else if i + 2 == n { "-" } else { " " }
+    let s = job_state(j)
+    let p = if pids { "${j.pids[0]} " } else { "" }
+    let amp = if s == "Running" { " &" } else { "" }
+    "[${j.id}]$mark  $p$s${" ".repeat(if s.len() < 27 { 27 - s.len() } else { 1 })}${j.txt}$amp\n"
+}
+
+priv fn b_jobs(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    reap(mut sh)
+    let only = false
+    let long = false
+    let filt: u8 = 0
+    for i in 1..av.len() { match av[i] { "-p" => { only = true }, "-l" => { long = true }, "-r" => { filt = 'r' }, "-s" => { filt = 's' }, _ => {} } }
+    for i in 0..sh.jobs.len() {
+        let s = job_state(sh.jobs[i])
+        if filt == 'r' && s != "Running" || filt == 's' && s != "Stopped" { continue }
+        puts(1, if only { "${sh.jobs[i].pgid}\n" } else { job_line(sh, i, long) })
+    }
+    sh.jobs.retain { j => !job_done(j) }
+    0
+}
+
+/// Waits for one process, letting a trapped signal cut the wait short.
+priv fn wait_one(mut sh: Sh, pid: i32) -> Option<i32> needs { World } {
+    let st = WaitStatus { v: 0 }
+    let code: i32 = 0
+    try { let _ = Sys.waitpid(pid, mut st, 0)? } catch { std.os.Errno { code: e } => { code = e } }
+    if code == 4 { return .None }
+    .Some(if code != 0 { 127 << 8 } else { st.v })
+}
+
+priv fn wait_job(mut sh: Sh, i: u64) -> i32 needs { World } fails { Ctl } {
+    let v: i32 = 0
+    for k in 0..sh.jobs[i].pids.len() {
+        while sh.jobs[i].sts[k] < 0 {
+            let pid = sh.jobs[i].pids[k]
+            if wait_one(mut sh, pid) is .Some(raw) { sh.jobs[i].sts[k] = raw } else {
+                let before = sh.pending.len()
+                let b = Vec.zeroed_u8(1)
+                if (Sys.read(SIG_R, mut b) ?? 0) == 1 {
+                    let s = b[0].to_i32()
+                    sh.pending.push(s)
+                    let _ = before
+                    poll_signals(mut sh)?
+                    return -128 - s
+                }
+            }
+        }
+        v = exit_of(sh.jobs[i].sts[k])
+    }
+    v
+}
+
+priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    own_jobs(mut sh)
+    let args: Vec<str> = []
+    let any = false
+    let var = ""
+    let i: u64 = 1
+    while i < av.len() {
+        if av[i] == "-n" { any = true } else if av[i] == "-p" {
+            i += 1
+            var = av.get(i) ?? ""
+        } else if av[i] != "-f" && av[i] != "--" { args.push(av[i].clone()) }
+        i += 1
+    }
+    if any {
+        while true {
+            reap(mut sh)
+            let live = false
+            for k in 0..sh.jobs.len() {
+                if !args.is_empty() {
+                    let ok = false
+                    for a in args { if job_index(sh, a) == .Some(k) { ok = true } }
+                    if !ok { continue }
+                }
+                if job_done(sh.jobs[k]) {
+                    let v = exit_of(sh.jobs[k].sts[sh.jobs[k].sts.len() - 1])
+                    let pid = sh.jobs[k].pids[0]
+                    let _ = sh.jobs.try_remove(k)
+                    if !var.is_empty() { set(mut sh, var, "$pid")? }
+                    return v
+                }
+                live = true
+            }
+            if !live { return 127 }
+            if sh.sigs { poll_signals(mut sh)? }
+            std.time.sleep(std.time.millis(2))
+        }
+    }
+    if args.is_empty() {
+        while !sh.jobs.is_empty() {
+            if sh.jobs[0].stopped { break }
+            let v = wait_job(mut sh, 0)?
+            if v < 0 { return -v }
+            let _ = sh.jobs.try_remove(0)
+        }
+        return 0
+    }
+    let v: i32 = 0
+    for a in args {
+        if job_index(sh, a) is .Some(k) {
+            v = wait_job(mut sh, k)?
+            if v < 0 { return -v }
+            // A second `wait` for the same process gives the same answer.
+            for q in sh.jobs[k].pids { sh.gone.insert(q, v) }
+            let _ = sh.jobs.try_remove(k)
+        } else if (try sh.gone.get((whole(a) ?? -1).to_i32())).ok() is .Some(old) {
+            v = old
+        } else {
+            if a.starts_with("%") { warn(sh, "wait: $a: no such job") } else { warn(sh, "wait: pid $a is not a child of this shell") }
+            v = 127
+        }
+    }
+    v
+}
+
+priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    if !sh.o.monitor {
+        warn(sh, "$name: no job control")
+        return 1
+    }
+    reap(mut sh)
+    let spec = if av.len() > 1 { if av[1].starts_with("%") { av[1].clone() } else { "%${av[1]}" } } else { "%+" }
+    let .Some(i) = job_index(sh, spec) else {
+        warn(sh, "$name: ${if av.len() > 1 { av[1].clone() } else { "current" }}: no such job")
+        return 1
+    }
+    sh.jobs[i].stopped = false
+    let pg = sh.jobs[i].pgid
+    if name == "bg" {
+        sh.jobs[i].bg = true
+        puts(1, "[${sh.jobs[i].id}]+ ${sh.jobs[i].txt} &\n")
+        let _ = Sys.kill(-pg, 19) ?? 0
+        return 0
+    }
+    let .Some(j) = sh.jobs.try_remove(i) else { return 1 }
+    puts(1, "${j.txt}\n")
+    if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, pg) }
+    let _ = Sys.kill(-pg, 19) ?? 0
+    wait_fg(mut sh, pg, j.pids, j.txt)?
+}
+
+priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
+    let sig: i32 = 15
+    let i: u64 = 1
+    if i < av.len() && (av[i] == "-l" || av[i] == "-L") {
+        if av.len() > 2 {
+            for k in 2..av.len() {
+                if whole(av[k]) is .Some(n) { puts(1, "${sig_name((n % 128).to_i32())}\n") } else { puts(1, "${sig_num(av[k])}\n") }
+            }
+            return 0
+        }
+        return b_trap(mut sh, ["trap", "-l"])
+    }
+    if i < av.len() && av[i].starts_with("-") && av[i].len() > 1 && av[i] != "--" {
+        let s = av[i][1..].clone()
+        if (s == "s" || s == "n") && i + 1 < av.len() {
+            i += 1
+            s = av[i].clone()
+        }
+        sig = sig_num(s)
+        if sig < 0 {
+            warn(sh, "kill: $s: invalid signal specification")
+            return 1
+        }
+        i += 1
+    }
+    if i < av.len() && av[i] == "--" { i += 1 }
+    if i >= av.len() { return usage(sh, "kill", "usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]") }
+    let st: i32 = 0
+    for k in i..av.len() {
+        let pid: i32 = 0
+        if av[k].starts_with("%") {
+            let .Some(j) = job_index(sh, av[k]) else {
+                warn(sh, "kill: ${av[k]}: no such job")
+                st = 1
+                continue
+            }
+            pid = if sh.o.monitor { -sh.jobs[j].pgid } else { sh.jobs[j].pids[0] }
+        } else if whole(av[k]) is .Some(n) { pid = n.to_i32() } else {
+            warn(sh, "kill: ${av[k]}: arguments must be process or job IDs")
+            st = 1
+            continue
+        }
+        try { let _ = Sys.kill(pid, sig)? } catch { std.os.Errno { code } => {
+            warn(sh, "kill: ($pid) - ${errno_text(code)}")
+            st = 1
+        } }
+    }
+    st
+}
+
+priv fn b_compgen(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let out: Vec<str> = []
+    let pre = ""
+    let i: u64 = 1
+    while i < av.len() {
+        match av[i] {
+            "-W" => {
+                i += 1
+                let ws2: Vec<str> = []
+                let p = new_acc(sh, true, P_TEXT)
+                add_split(mut p, av.get(i) ?? "")
+                if p.some { finish(mut p) }
+                for f in p.out { ws2.push(f.text.clone()) }
+                out.append_move(move ws2)
+            },
+            "-v" => out.append_move(sh.vars.keys()),
+            "-b" => { for b in BUILTINS { out.push(b.clone()) } },
+            "-k" => { for b in KEYWORDS { out.push(b.clone()) } },
+            "-a" => out.append_move(sh.aliases.keys()),
+            "-A" => {
+                i += 1
+                let k = av.get(i) ?? ""
+                if k == "function" { out.append_move(sh.funcs.keys()) } else if k == "variable" { out.append_move(sh.vars.keys()) } else if k == "builtin" { for b in BUILTINS { out.push(b.clone()) } }
+            },
+            "-f" | "-d" => {
+                let base = av.get(i + 1) ?? ""
+                for x in glob(sh, "${pat_quote(base)}*") { if av[i] == "-f" || is_dir(x) { out.push(x.clone()) } }
+            },
+            "-c" => { for x in commands(sh) { out.push(x.clone()) } },
+            "--" => {},
+            _ => { if !av[i].starts_with("-") { pre = av[i].clone() } },
+        }
+        i += 1
+    }
+    let any = false
+    for x in out {
+        if x.starts_with(pre) {
+            puts(1, "$x\n")
+            any = true
+        }
+    }
+    if any { 0 } else { 1 }
+}
+
+/// Every command name a shell user could type.
+priv fn commands(sh: Sh) -> Vec<str> needs { World } {
+    let seen: Set<str> = Set.new()
+    for b in BUILTINS { let _ = seen.insert(b.clone()) }
+    for f in sh.funcs.keys_view() { let _ = seen.insert(f.clone()) }
+    for a in sh.aliases.keys_view() { let _ = seen.insert(a.clone()) }
+    for d in get_or(sh, "PATH", "").split(":") {
+        for e in std.sys.Fs.list(if d.is_empty() { "." } else { d }) ?? [] { if !seen.contains(e.name) && is_exec_file("$d/${e.name}") { let _ = seen.insert(e.name.clone()) } }
+    }
+    seen.items()
+}

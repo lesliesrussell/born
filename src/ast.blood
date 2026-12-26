@@ -1,0 +1,86 @@
+// born-anb
+/// The syntax tree. Words stay in pieces until they're expanded.
+namespace born
+
+pub enum Part {
+    /// Unquoted text: glob characters are live.
+    Lit { s: str }
+    /// Quoted or escaped text.
+    Quo { s: str }
+    Dq { ps: Vec<Part> }
+    Param { p: Param }
+    Cmd { body: Box<Cmd> }
+    Arith { ps: Vec<Part> }
+    Proc { input: bool, body: Box<Cmd> }
+    Tilde { user: str }
+    /// `name=value` handed to `declare` and friends.
+    Asg { a: Box<Assign> }
+}
+
+pub enum Idx { No, At, Star, Sub { ps: Vec<Part> } }
+
+/// `${name[idx] op arg / arg2}`. `op` is the operator's first character, 0 for none, `L` for length,
+/// `K` for keys, `N` for names by prefix, `s` for substring, `@` for transformations.
+pub struct Param {
+    name: str
+    idx: Idx
+    op: u8
+    colon: bool
+    dbl: bool
+    ind: bool
+    anchor: u8
+    has2: bool
+    /// Written `$name`, without braces.
+    bare: bool
+    arg: Vec<Part>
+    arg2: Vec<Part>
+}
+
+priv fn new_param(move name: str) -> Param {
+    Param { name: move name, idx: .No, op: 0, colon: false, dbl: false, ind: false, anchor: 0, has2: false, bare: false, arg: [], arg2: [] }
+}
+
+pub struct Word { ps: Vec<Part> }
+
+pub struct Elem { key: Option<Word>, append: bool, val: Word }
+pub enum AVal { One { w: Word }, Many { items: Vec<Elem> } }
+pub struct Assign { name: str, idx: Option<Word>, append: bool, val: AVal }
+
+@derive(Copy, Eq)
+pub enum ROp { In, Out, App, Clob, InOut, DupIn, DupOut, Here, HereStr, Both, BothApp }
+pub struct Redir { fd: i32, var: str, op: ROp, w: Word }
+
+pub struct Simple { asg: Vec<Assign>, words: Vec<Word>, redirs: Vec<Redir>, line: u64, txt: str }
+pub struct AoItem { and: bool, c: Cmd }
+pub struct Item { c: Cmd, bg: bool, txt: str }
+pub struct Arm { cond: Cmd, body: Cmd }
+pub struct CaseArm { pats: Vec<Word>, body: Cmd, term: u8 }
+
+pub enum Cond {
+    Not { e: Box<Cond> }
+    And { l: Box<Cond>, r: Box<Cond> }
+    Or { l: Box<Cond>, r: Box<Cond> }
+    Un { op: u8, w: Word }
+    Bin { op: str, l: Word, r: Word }
+}
+
+pub enum Cmd {
+    Nop
+    Simple { s: Simple }
+    Pipe { cmds: Vec<Cmd>, neg: bool, timed: u8 }
+    AndOr { items: Vec<AoItem> }
+    List { items: Vec<Item> }
+    If { arms: Vec<Arm>, els: Vec<Cmd> }
+    Loop { until: bool, cond: Box<Cmd>, body: Box<Cmd> }
+    For { name: str, words: Vec<Word>, has_in: bool, body: Box<Cmd>, line: u64 }
+    ForA { init: Word, cond: Word, step: Word, body: Box<Cmd>, line: u64 }
+    Select { name: str, words: Vec<Word>, has_in: bool, body: Box<Cmd> }
+    Case { w: Word, arms: Vec<CaseArm>, line: u64 }
+    Group { body: Box<Cmd> }
+    Sub { body: Box<Cmd>, line: u64 }
+    Func { name: str, body: Box<Cmd>, src: str }
+    Test { e: Cond, line: u64 }
+    ArithC { w: Word, line: u64 }
+    Coproc { name: str, body: Box<Cmd> }
+    With { c: Box<Cmd>, redirs: Vec<Redir> }
+}
