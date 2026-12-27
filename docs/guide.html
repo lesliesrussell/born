@@ -72,6 +72,8 @@ install -m 755 build/born ~/.local/bin/born</pre></div>
 <tr><td><code>~/.born_history</code></td><td>The commands you typed. <code>HISTFILE</code> names another file.</td></tr>
 <tr><td><code>$BASH_ENV</code></td><td>By scripts and <code>-c</code>, if it is set.</td></tr>
 </table></div>
+<!-- born-oln -->
+<p>As in bash, <code>exit</code> in one of these files leaves the shell, and most errors skip only the line they are on. In scripts and <code>-c</code>, a fatal one such as <code>${name?}</code> ends the file, and the shell goes on without the rest of it.</p>
 <p>A good first <code>~/.bornrc</code>:</p>
 <div class="box" data-copy><pre data-sh>PS1='\w \$ '
 set -o vi                     # leave out for emacs keys
