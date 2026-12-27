@@ -830,7 +830,9 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
         }
     }
     // `a=1 export a`, `a=1 local a`: what the command declares keeps the value.
-    let words = argv.slice(if name == "command" && argv.len() > 1 { 1 } else { 0 }, argv.len())
+    let at: u64 = 0
+    while at + 1 < argv.len() && argv[at] is "command" | "builtin" { at += 1 }
+    let words = argv.slice(at, argv.len())
     let verb = words[0].clone()
     let decl = !is_fn && verb is "export" | "readonly" | "declare" | "typeset" | "local"
     let flags = ""
@@ -996,7 +998,11 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     sh.src = move from
     sh.line = line
     if sh.frames.try_pop() is .Some(f) {
-        if f.opts is .Some(o) { sh.o = o }
+        if f.opts is .Some(o) {
+            // born-fjs
+            if sh.o.posix != o.posix { let _ = opt_set(mut sh, "posix", o.posix) }
+            sh.o = o
+        }
         restore(mut sh, f.saved.clone())
     }
     sh.args = move args
@@ -1073,6 +1079,14 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
         }
         child_init(mut sh)
         exec_child(mut sh, s, path, argv)
+    }
+    // born-fjs
+    // The child has its own copy. A trap that runs meanwhile belongs to the shell, and sees the shell's values.
+    if !s.asg.is_empty() {
+        if sh.pre.try_pop() is .Some(p) {
+            restore(mut sh, p.saved.clone())
+            sh.pre.push(Pre { depth: p.depth, saved: [] })
+        }
     }
     let txt = if sh.o.monitor { std.text.join(argv, " ") } else { "" }
     wait_fg(mut sh, pid, [pid], txt)?
@@ -1633,10 +1647,10 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
     }
     // born-0vo
     // The processes of a pipeline are the job; anything else gets a shell of its own.
-    if c is .Pipe { cmds, neg: _, timed } { if timed == 0 && cmds.len() > 1 { return pipe_all(mut sh, cmds, .Some(txt.clone()))? } }
+    if c is .Pipe { cmds, neg, timed } { if timed == 0 && cmds.len() > 1 { return pipe_all(mut sh, cmds, .Some(if neg && txt.starts_with("! ") { txt[2..].clone() } else { txt.clone() }))? } }
     // born-fjs
     // As in bash, `! a &` ends with the status of `a`.
-    if c is .Pipe { cmds, neg, timed } { if neg && timed == 0 && cmds.len() == 1 { return start_bg(mut sh, cmds[0], if txt.starts_with("! ") { txt[2..].clone() } else { txt.clone() })? } }
+    if c is .Pipe { cmds, neg, timed } { if neg && timed == 0 && cmds.len() == 1 { return start_bg(mut sh, cmds[0], if cmds[0] is .Simple(_) && txt.starts_with("! ") { txt[2..].clone() } else { txt.clone() })? } }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     // born-vih

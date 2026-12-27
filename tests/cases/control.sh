@@ -229,3 +229,8 @@ X
 a=5; a=6 exec 3>f$a; echo $a; (a=7 exec /usr/bin/env >g$a); grep ^a= g*; unset a; x=0; a=$((x++)) /bin/echo q >h$x; a=1 b=$a /bin/echo q >i$b$a; a=1 : >"j${a:=2}"; echo $a; a=1 nosuch >k$a 2>/dev/null; a=3 eval 'echo no' 2>/dev/null >/nope/x; echo $? $a; set -o posix; a=4 : >l$a; echo $a; ls
 ### eval-trace-depth
 printf 'echo s\neval "echo t"\n' >e; exec 2>&1; f() { eval 'return 3'; }; set -x; . ./e; f; for i in 1 2; do eval break; done; a=1 eval 'eval :'; :
+### traps-ignore-assignments-of-the-running-command
+trap 'a=got' USR1; a=0; (sleep .1; kill -USR1 $$) & a=1 /bin/sleep .3; echo $a; wait
+trap '/bin/date >/dev/null; type date >/dev/null; echo $?' USR1; (sleep .1; kill -USR1 $$) & PATH=/nope /bin/sleep .3; wait
+f() { local b=5; trap 'echo $b; b=6' USR1; (sleep .1; kill -USR1 $$) & b=1 /bin/sleep .3; echo $b; wait; }; f
+"$BASH" -c 'trap "echo \$a" EXIT; a=0; a=1 /bin/sh -c "kill -TERM \$PPID; sleep .1"' 2>/dev/null; echo $?; "$BASH" -c 'trap "stop=1" INT; stop=0 /bin/sh -c "kill -INT \$PPID; sleep .1"; echo $stop'

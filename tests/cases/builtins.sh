@@ -256,3 +256,8 @@ a=0; a=1 eval 'declare -g a=5'; echo $a; a=0; a=1 declare -g a=5; echo $a; a=0; 
 set -o posix; echo "[$POSIXLY_CORRECT]"; POSIXLY_CORRECT=1 /usr/bin/true; shopt -qo posix; echo $?; f() { local POSIXLY_CORRECT; }; f; shopt -qo posix; echo $?; set +o posix; echo "[$POSIXLY_CORRECT]"; POSIXLY_CORRECT=2; set -o posix; echo $POSIXLY_CORRECT; unset POSIXLY_CORRECT; shopt -qo posix; echo $?; "$BASH" --posix -c 'echo $POSIXLY_CORRECT'
 ### length-without-locale
 unset LANG LC_ALL LC_CTYPE; x=é; echo ${#x}; LANG=; echo ${#x}; LC_ALL=C; echo ${#x}; unset LC_ALL; echo ${#x}; env -i "$BASH" --norc -c 'x=é; echo ${#x}'
+### posix-variable-and-local-options
+f() { local -; set -o posix; }; f; echo ${POSIXLY_CORRECT-u}; set -o posix; f() { local -; set +o posix; }; f; echo ${POSIXLY_CORRECT-u}; POSIXLY_CORRECT=1 /usr/bin/true; shopt -qo posix; echo $?
+f() { a=1 builtin local a=3; echo $a; }; a=0; f; echo $a
+### jobs-negated
+! sleep .2 & jobs | sed 's/  *$//'; wait; ! sleep .2 | sleep .2 & jobs; wait
