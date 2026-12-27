@@ -55,6 +55,8 @@ install -m 755 build/born ~/.local/bin/born</pre></div>
 <tr><td><code>born -n script.sh</code></td><td>Checks the syntax and runs nothing.</td></tr>
 <tr><td><code>born -x script.sh</code></td><td>Prints each command before it runs.</td></tr>
 <tr><td><code>born -l</code></td><td>Starts as a login shell.</td></tr>
+<!-- born-3tx -->
+<tr><td><code>born -i -c 'command'</code></td><td>Runs the command as a prompt would, with your <code>~/.bornrc</code> and its aliases, then leaves.</td></tr>
 <tr><td><code>born --norc</code></td><td>Starts without your <code>~/.bornrc</code>.</td></tr>
 <!-- born-vih -->
 <tr><td><code>born --noprofile</code></td><td>A login shell starts without your <code>~/.born_profile</code>.</td></tr>

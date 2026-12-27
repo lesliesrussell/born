@@ -2409,7 +2409,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             // In a background job this brings back ignoring, but without a trap of its own it ends it.
             let mute = sh.quiet > 0 && (n == 2 || n == 3) && sh.traps.contains_str(key)
             let _ = sh.traps.shift_remove(key)
-            if n > 0 { if sh.o.interactive && (n == 15 || sh.tty >= 0 && n is 3 | 18 | 21 | 22) {
+            if n > 0 { if sh.o.interactive && n is 3 | 15 | 18 | 21 | 22 {
                 // born-0kk
                 // A prompt lives through these.
                 let _ = Sys.signal_raw(n, 1)
@@ -3277,7 +3277,12 @@ priv fn job_with(sh: Sh, id: u64, pid: i32) -> Option<u64> {
 /// At a prompt, `wait` reports the jobs that it saw end.
 priv fn announce(mut sh: Sh, id: u64, pid: i32) needs { Sys } {
     if !sh.o.interactive || sh.comping { return }
-    if job_with(sh, id, pid) is .Some(k) { if job_done(sh.jobs[k]) { puts(2, job_line(sh, k, false)) } }
+    if job_with(sh, id, pid) is .Some(k) { if job_done(sh.jobs[k]) {
+        // born-3tx
+        // With `-i -c`, only a job that a signal ended is worth a line.
+        let sig = sh.jobs[k].sts[sh.jobs[k].sts.len() - 1] & 127
+        if !sh.from_c || sig != 0 && sig != 2 && sig != 13 && !sh.o.posix { puts(2, job_line(sh, k, false)) }
+    } }
 }
 
 /// Takes a job that has been waited for off the list, remembering its status.

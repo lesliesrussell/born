@@ -133,3 +133,133 @@ done; POSIXLY_CORRECT=1 r "$s" -l -c 'echo main'; done
 for a in "-i" "--norc -i" "-l -i" "--posix -i"; do echo "- $a"; echo 'echo main; shopt -o posix' | HOME=$PWD BASH_ENV=$PWD/benv ENV=$PWD/env ./sh $a 2>/dev/null; done
 echo 'echo main; shopt -o posix' | HOME=$PWD ENV=$PWD/env "$BASH" --posix -l -i 2>/dev/null
 echo 'set +o posix' >env; for s in "$BASH" ./sh; do echo 'shopt -o posix' | HOME=$PWD ENV=$PWD/env "$s" --posix -i 2>/dev/null; echo 'shopt -o posix' | HOME=$PWD ENV=$PWD/env "$s" -o posix -l -i 2>/dev/null; done
+### prompt-with-a-command
+# born-3tx
+echo 'echo "rc [$PS1] $-"; alias hi="echo alias-ok"; (exit 3)' >.bashrc; cp .bashrc .bornrc; cp .bashrc env; ln -sf "$BASH" sh
+while IFS= read -r l; do for s in "$BASH" ./sh; do
+echo "- $l"; HOME=$PWD ENV=$PWD/env "$s" -i -c "${l//@N/$'\n'}" a b 2>/dev/null </dev/null; echo "= $?"
+done; done <<'END'
+echo $-; echo $?
+hi
+. ./nofile; echo end
+: ${zz?bad}; echo end
+set -u; echo $zz; echo end
+echo $((1/0)); echo end
+echo a; echo $((1/0)); echo b
+readonly r=1; r=2; echo end
+readonly r=1; r=2
+echo a; if; echo b
+shopt expand_aliases huponexit; set -o | grep -E "monitor|hist|emacs|posix"
+echo "$PS1|$PS2" | wc -c; echo $PROMPT_COMMAND; echo ${HISTFILE+set}; echo $HISTCMD
+history; history | wc -l
+sleep .05 & wait; echo w
+sleep .05 & jobs | sed 's/  */ /g'; wait %1; echo $?
+trap 'echo bye $?' EXIT; exit 3
+trap 'echo bye $?' EXIT; false
+trap 'echo bye $?' EXIT; echo $((1/0))
+kill -TERM $$; echo survived
+kill -INT $$; echo survived
+kill -QUIT $$; echo survived
+set -e; false; echo end
+exec /nofile; echo end
+exec 9</nofile; echo end
+echo "$0 $1 $BASH_EXECUTION_STRING $LINENO"
+return; echo end
+logout; echo end
+echo !!; echo end
+echo "a!b"; echo end
+fc -l; echo $?
+(echo $-; . ./nofile; echo sub)
+shopt -s extglob; echo @(x|y)
+shift 1 2; echo end
+break; echo end
+export 1x=2; echo end
+eval "if"; echo end
+nocmd; echo $?
+f() { : ${zz?bad}; echo in; }; f; echo end
+x=$(. ./nofile; echo $-); echo $x
+cd /nofile; echo $?
+select x in a b; do echo $x; done <<<1
+read x <<<q; echo $x
+echo a
+echo $((1/0))@Necho b
+. ./nofile@Necho b
+: ${zz?bad}@Necho b
+echo a@Nif;@Necho b
+alias q="echo Q"@Nq
+alias q="echo Q"; q
+readonly r=1@Nr=2@Necho b
+sleep .05 &@Nsleep .1@Necho b
+sleep .05 & sleep .1; echo b
+sleep .05 & sleep .1; jobs | sed 's/  */ /g'; echo b
+exit 4@Necho b
+echo a;
+if true
+echo 'a
+eval 'echo $((1/0))'; echo b
+eval 'kill -INT $$'; echo b
+trap 'echo int' INT; kill -INT $$; echo b
+trap 'echo t' TERM; kill -TERM $$; echo b
+f() { return 3; }; f
+(sleep .1; exit 3); echo $?
+echo x | cat | tr x y
+PROMPT_COMMAND='echo pc'; echo a@Necho b
+PS1='p> '; echo a
+echo $LINENO@Necho $LINENO@N. ./nofile
+cd /@Npwd
+history -s foo; history | sed 's/  */ /g'; fc -l 2>&1 | head -2
+shift 1 2@Necho $?
+kill -INT $$@Necho b $?
+for i in 1 2; do kill -INT $$; done; echo b
+f() { kill -INT $$; echo in; }; f; echo b
+trap 'echo bye $?' EXIT; kill -INT $$; echo b
+sleep .3 & kill -INT $$; echo b
+eval "echo 'a"; echo b $?
+eval "echo 'a"@Necho b $?
+echo 'a
+trap 'echo bye $?' EXIT; eval "echo 'a"
+echo "a
+echo $(echo a
+echo a@Necho ${x
+{ echo a
+for i in 1; do
+case x in
+f() {
+cat <<X@Na
+trap 'echo bye $?' EXIT@Nif;
+(echo $PS1; set -o | grep -E "emacs|hist|monitor|vi "; shopt expand_aliases)
+echo x | { echo $-; cat; }
+(sleep .05 & wait; jobs)
+(sleep .05 & echo q; wait)
+sleep .05 &
+sleep .05 | cat & sleep .1; jobs | sed 's/  */ /g'
+sleep .05 & sleep .1; wait %1; echo $?; jobs
+sleep .05 & sleep .1@Nsleep .05@Njobs | sed 's/  */ /g'
+set -b; sleep .05 & sleep .1; echo b
+nocmd | cat
+nocmd &@Nwait
+/nofile/x; ./nofile; echo $?
+echo $((1/0)) | cat; echo b
+(echo $((1/0)); echo s); echo b
+(: ${zz?bad}; echo s); echo b $?
+set -o posix; . ./nofile; echo end
+set -e; . ./nofile; echo end
+disown; fg; bg; echo $?
+sleep .05 & fg
+sleep .05 & fg %1; echo $?
+set +m; sleep .05 & wait; echo $-
+set -m; echo $-; sleep .05 & wait
+history -s 'echo a' 'b'; fc -l; history
+exit@Necho b
+logout
+declare -p PS1 PS2; unset PS1; echo ${PS1-u}
+PS2=x; if@N
+ulimit -n >/dev/null; umask >/dev/null; type hi
+trap 'echo hup' HUP; kill -HUP $$; echo b
+trap '' INT; kill -INT $$; echo b
+trap - INT; kill -INT $$; echo b
+trap : TERM; trap - TERM; kill -TERM $$; echo b
+trap; trap -p INT; echo b
+END
+HOME=$PWD "$BASH" --norc -i -c 'hi; echo "$1"' a b 2>/dev/null; echo $?
+PS1=mine "$BASH" --norc -i -c 'echo "$PS1"' 2>/dev/null; (set -m; echo $-; set +m; echo $-); set -m; (echo $-)

@@ -168,6 +168,8 @@ pub struct Sh {
     bail: bool
     /// The EXIT trap is running.
     leaving: bool
+    /// Did the parent of this child have job control? `$-` still says so.
+    lent: bool
     /// The `eval`, `.` or trap that runs is itself being tested.
     calm: bool
     /// The signals that were blocked before a fork that holds them all back.
@@ -273,7 +275,8 @@ priv fn strict(sh: Sh) -> bool { sh.o.posix && !sh.o.interactive && !sh.prompted
 
 /// For errors that end the whole line, and with `-c` everything.
 priv fn top_ctl(mut sh: Sh, n: i32) -> Ctl {
-    if !sh.from_c || sh.o.interactive || sh.leaving { return .Discard(n | TOP) }
+    // born-3tx
+    if !sh.from_c || sh.o.interactive && sh.starting || sh.leaving { return .Discard(n | TOP) }
     // The locals of the functions left are gone when the EXIT trap runs.
     sh.unwind = true
     .Exit(1)
@@ -301,7 +304,7 @@ priv fn warn(sh: Sh, msg: str) needs { Sys } {
 
 // born-q7l
 /// Is this an interactive shell, or a child of one?
-priv fn at_tty(sh: Sh) -> bool { sh.o.interactive || sh.modes is .Some(_) }
+priv fn at_tty(sh: Sh) -> bool { sh.o.interactive || sh.prompted || sh.modes is .Some(_) }
 
 /// How error messages begin.
 priv fn me(sh: Sh) -> str {
@@ -1239,7 +1242,7 @@ priv fn opt_get(sh: Sh, n: str) -> bool {
         "ignoreeof" => sh.o.ignoreeof,
         "interactive-comments" => true,
         "keyword" => sh.o.keyword,
-        "monitor" => sh.o.monitor,
+        "monitor" => sh.o.monitor || sh.lent,
         "noclobber" => sh.o.noclobber,
         "noexec" => sh.o.noexec,
         "noglob" => sh.o.noglob,
@@ -1274,7 +1277,11 @@ priv fn opt_set(mut sh: Sh, n: str, v: bool) -> bool {
         "ignoreeof" => { sh.o.ignoreeof = v },
         "interactive-comments" | "nolog" => {},
         "keyword" => { sh.o.keyword = v },
-        "monitor" => { sh.o.monitor = v },
+        "monitor" => {
+            sh.o.monitor = v
+            // born-3tx
+            sh.lent = false
+        },
         "noclobber" => { sh.o.noclobber = v },
         "noexec" => { sh.o.noexec = v },
         "noglob" => { sh.o.noglob = v },
@@ -1315,8 +1322,8 @@ priv fn opt_letter(c: u8) -> str {
 /// `$-`.
 priv fn opt_flags(sh: Sh) -> str {
     let s = ""
-    for c in b"abefhkmnptuvxBCEHPT" { if opt_get(sh, opt_letter(c)) { s.push(std.text.from_scalar(c.to_u32())) } }
-    if sh.o.interactive { s.push("i") }
+    // born-3tx
+    for c in b"abefhikmnptuvxBCEHPT" { if if c == 'i' { sh.o.interactive || sh.prompted } else { opt_get(sh, opt_letter(c)) } { s.push(std.text.from_scalar(c.to_u32())) } }
     if sh.from_c { s.push("c") }
     if sh.reads { s.push("s") }
     s

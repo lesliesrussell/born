@@ -133,7 +133,7 @@ priv fn fc(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let picked: Vec<u64> = [j for j in first..(last + 1)]
     if back { picked = [first + last - j for j in picked] }
     if list {
-        for j in picked { if !put(1, if bare { "\t ${h[j]}\n" } else { "${j + 1}\t ${h[j]}\n" }) { return 1 } }
+        for j in picked { if !put(1, "${if bare { "" } else { "${j + 1}" }}\t${if sh.o.posix { "" } else { " " }}${h[j]}\n") { return 1 } }
         return 0
     }
     if ed.is_empty() { ed = get_or(sh, "FCEDIT", "") }

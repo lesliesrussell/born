@@ -609,6 +609,8 @@ priv fn bang(sh: Sh, s: str) -> Option<str> fails { Missing } {
 /// Reports background jobs that ended since the last prompt.
 priv fn tell_jobs(mut sh: Sh) needs { World } {
     reap(mut sh)
+    // born-3tx
+    if sh.from_c { return }
     for i in 0..sh.jobs.len() {
         if job_done(sh.jobs[i]) { puts(2, job_line(sh, i, false)) } else if sh.jobs[i].stopped && !sh.jobs[i].told {
             // born-fjs
@@ -656,7 +658,7 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
             sh.last_arg = arg
             sh.nag = nag
         }
-        let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, if text.is_empty() { "\\s-\\v\\$$ " } else { "> " })
+        let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, "")
         let shown = try { prompt_text(mut sh, ps, true)? } catch { Ctl.Exit(_) => "$$ ", Ctl.Return(_) => "$$ ", Ctl.Discard(_) => "$$ ", Ctl.Break(_) => "$$ ", Ctl.Continue(_) => "$$ " }
         // born-q7l
         sh.begun = if text.is_empty() { "" } else { "$text\n" }

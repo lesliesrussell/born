@@ -1279,3 +1279,67 @@ set -e; readonly r=0; (eval "r=1" || echo o; echo n); echo m
 umask 1022; umask g=u; umask; umask -p; umask 00000022; umask
 END
 for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### loops-over-bad-names-and-open-brackets
+echo ')' >x3; cat >lines <<'END'
+for 1x in a b; do echo in; done; echo "b $?"
+for a-b in a; do echo in; done || echo or; echo b
+echo a; for 1x in a; do echo in; done; echo b
+f() { for 1x in a; do echo in; done; echo "b $?"; }; f
+if false; then for 1x in a; do :; done; fi; echo b
+select 1x in a; do echo in; done <<<1; echo "b $?"
+for $x in a; do echo in; done; echo b
+for "x" in a; do echo in; done; echo "b $?"
+for 1x; do echo in; done; echo "b $?"
+set -e; for 1x in a; do echo in; done; echo b
+set -e; for 1x in a; do echo in; done || echo or; echo b
+for 1x in $(echo sub >&2); do echo in; done; echo "b $?"
+for ((i=0;i<1;i++)) do echo $i; done; for 1x in a
+trap 'echo err' ERR; for 1x in a; do echo in; done; echo b
+for x-y in a; do echo in; done; echo c; if
+set -o posix; (for 1x in a; do :; done; echo c); echo b $?
+set -o posix; trap 'echo bye $?' EXIT; for 1x in a; do :; done
+set -o posix; f() { local v=in; for 1x in a; do :; done; }; v=out; trap 'echo $v' EXIT; f
+for 1x in a; do :; done | cat; echo ${PIPESTATUS[@]}
+for a[1 in x; do :; done; declare a[1; declare 'a[1 2]=3'; echo b
+a[1
+a[1
+x=(a
+eval "x=(a"; echo $?
+a[1; echo b
+eval 'a[1'; echo $?
+eval 'a[1'$'\n'']=5'; echo ${a[1]}
+echo a[1; [ 1 = 1 ]; echo $?
+{ a[1; }
+if a[1; then :; fi
+x=$(a[1); echo b
+. ./q; echo $?
+if
+echo $(a
+eval if; echo $?
+eval 'echo "a'; echo $?
+x=$(x=(a); echo b
+(eval "x=(a"; echo $?); echo $?
+eval "x=(a" || echo $?; echo n
+trap 'echo bye $?' EXIT; eval "x=(a"; echo n
+echo 'x=(a' >q; . ./q; echo $?
+eval 'echo $(a'; echo $?
+eval 'echo ${x'; echo $?
+eval 'echo `a'; echo $?
+eval "echo 'a"; echo $?
+eval '( a'; echo $?
+eval '{ a'; echo $?
+eval '((1'; echo $?
+eval 'echo $((1'; echo $?
+eval '[[ a'; echo $?
+eval 'case a in'; echo $?
+eval 'echo "$(a'; echo $?
+eval 'echo "${x'; echo $?
+echo 'echo "a' >q; . ./q; echo $?
+echo 'if' >q; . ./q; echo $?
+eval 'x=(a'; echo $?
+f() { eval 'x=(a'; echo in; }; f; echo b
+set -e; eval 'x=(a'; echo b
+set -e; eval 'echo "a'; echo b
+set -e; eval 'x=(a' || echo or; echo b
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done

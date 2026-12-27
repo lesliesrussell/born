@@ -132,6 +132,8 @@ priv fn child_init(mut sh: Sh) needs { World } {
     sh.o.interactive = false
     // born-suh
     sh.watch = sh.watch || sh.o.monitor
+    // born-3tx
+    sh.lent = sh.lent || sh.o.monitor
     sh.o.monitor = false
     let keep: Map<str, str> = Map.new()
     sh.traps.for_each { k, v =>
@@ -380,6 +382,13 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
         } else if !sh.o.interactive {
             die(mut sh, s)
         } else if s == 2 {
+            // born-3tx
+            // It ends the whole text of `-i -c`.
+            if sh.tty < 0 || sh.from_c { puts(2, "\n") }
+            if sh.from_c && !sh.starting {
+                sh.unwind = true
+                fail .Exit(1)
+            }
             fail .Discard(130)
         }
         // born-0kk
@@ -522,6 +531,19 @@ priv fn cond_text(e: Cond) -> str {
 
 // born-0kk
 /// One of the three expressions of `for ((..))`. An empty one counts as 1.
+// born-3tx
+/// A loop over something that can't be a variable.
+priv fn bad_loop(mut sh: Sh, name: str, line: u64) -> i32 needs { World } fails { Ctl } {
+    sh.line = line
+    warn(sh, "`$name': not a valid identifier")
+    if strict(sh) {
+        sh.unwind = sh.from_c
+        sh.bail = !sh.from_c
+        fail .Exit(2)
+    }
+    1
+}
+
 priv fn for_part(mut sh: Sh, w: Word, line: u64) -> Option<i64> needs { World } fails { Ctl } {
     if !sh.traps.is_empty() {
         sh.line = line
@@ -606,6 +628,8 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             v
         },
         .For { name, words, has_in, body, line } => {
+            // born-3tx
+            if !valid_name(name) { return bad_loop(mut sh, name, line)? }
             sh.line = line
             let list: Vec<str> = []
             if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = args_all(sh.args) }
@@ -667,7 +691,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             sh.loops -= 1
             v
         },
-        .Select { name, words, has_in, body } => exec_select(mut sh, name, words, has_in, body.view())?,
+        .Select { name, words, has_in, body } => if !valid_name(name) { bad_loop(mut sh, name, sh.line)? } else { exec_select(mut sh, name, words, has_in, body.view())? },
         .Case { w, arms, line } => {
             sh.line = line
             if !sh.traps.is_empty() {
@@ -1943,7 +1967,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     if sh.o.monitor && sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
     sh.pipest = [exit_of(s) for s in sts]
     let raw = sts[sts.len() - 1]
-    if sh.sigs && !sh.o.interactive && raw & 127 != 2 && !sh.traps.contains_str("INT") {
+    if sh.sigs && (!sh.o.interactive || sh.tty < 0) && raw & 127 != 2 && !sh.traps.contains_str("INT") {
         // The child dealt with an interrupt itself, so it was not meant for us.
         fetch_signals(mut sh)
         sh.pending.retain { s => s != 2 }
@@ -1962,7 +1986,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     }
     let sig = raw & 127
     if sig != 0 && sig != 13 {
-        if sig == 2 { if sh.o.interactive {
+        if sig == 2 { if sh.o.interactive && sh.tty >= 0 {
             puts(2, "\n")
             // born-ule
             // The signal went to the command's own group; a trap here still wants to know.
@@ -1973,7 +1997,10 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
                 fail .Discard(130)
             }
             if !sh.pending.contains(2) { sh.pending.push(2) }
-        } } else if sh.o.interactive { puts(2, "${sig_text(sig)}\n") } else { warn(sh, "${pids[pids.len() - 1]} ${sig_text(sig)}") }
+        } } else if sh.o.interactive && sh.from_c && sh.tty >= 0 {
+            // born-3tx
+            if !sh.o.posix { puts(2, "${sig_text(sig)}${" ".repeat(std.num.max(27, sig_text(sig).len() + 1) - sig_text(sig).len())}$txt\n") }
+        } else if sh.o.interactive { puts(2, "${sig_text(sig)}\n") } else { warn(sh, "${pids[pids.len() - 1]} ${sig_text(sig)}") }
     }
     exit_of(raw)
 }
@@ -2183,7 +2210,8 @@ priv fn eval_lines(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fail
     sh.direct = false
     let p = new_parser(text.clone(), line)
     p.last = true
-    let st: i32 = 0
+    // born-3tx
+    let st: i32 = if sh.o.interactive && sh.from_c && !sh.starting && sh.nest == 0 { sh.last } else { 0 }
     let loops = sh.loops
     // born-0kk
     let calm = sh.noerr
@@ -2205,11 +2233,25 @@ priv fn eval_lines(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fail
             },
             Syn.More(what) => {
                 sh.line = p.line
-                let w = if what.is_empty() { "syntax error: unexpected end of file" } else { "unexpected EOF while looking for matching `$what'" }
-                puts(2, "${me(sh)}${sh.ctx}line ${sh.line}: $w\n")
-                sh.last = 2
-                sh.broke = true
-                return 2
+                let w = if what.is_empty() { "syntax error: unexpected end of file" } else { "unexpected EOF while looking for matching `${if what == "$${" { "}" } else if what is "$$(" | "=(" { ")" } else { what }}'" }
+                // born-3tx
+                puts(2, "${me(sh)}${if sh.o.interactive { "" } else { "${sh.ctx}line ${sh.line}: " }}$w\n")
+                // An open quote is a lesser error than an unfinished command.
+                let mild = what is "'" | "\"" | "`" | "$${" | "]" || what == ")" && p.src.contains("((")
+                sh.broke = !mild || sh.nest == 0
+                if sh.o.interactive && sh.from_c && !sh.starting && sh.nest == 0 {
+                    if what == "$$(" { return 1 }
+                    // For `-i -c`, bash keeps an earlier failure.
+                    if mild && sh.last != 0 { return sh.last }
+                }
+                // An array that stays open is a failed assignment.
+                if what == "=(" {
+                    if sh.subshell > 0 { fail .Discard(1) }
+                    if sh.o.errexit && !calm && !sh.o.interactive { fail .Exit(2) }
+                    if strict(sh) { fail .Exit(if sh.from_c { 127 } else { 1 }) }
+                }
+                sh.last = if what == "=(" { 1 } else { 2 }
+                return sh.last
             },
         }
         if sh.o.verbose {
@@ -2248,7 +2290,11 @@ priv fn eval_lines(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fail
                     sh.pend.clear()
                     // born-ule
                     // Ctrl-C stops the whole line, not only the text of an `eval`, `fc` or `source`.
-                    if n == 130 { fail .Discard(n) }
+                    if n == 130 {
+                        // born-3tx
+                        if !(sh.o.interactive && sh.from_c && !sh.starting && sh.nest == 0) { fail .Discard(n) }
+                        st = 1
+                    }
                 },
                 _ => { fail e },
             },

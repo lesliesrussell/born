@@ -55,6 +55,12 @@ GROUPS = {
         'set -o posix; readonly r=0\rfor r in 1 2; do p $r; done; p a $?\r(eval "if"; p b $?); p c $?\r(. ./nofile; p d $?); p e $?\rx=$(eval "if"; echo f$?); p "$? $x"\r{ . ./nofile; p g $?; } | cat',
         'set -o posix; readonly r=0\r(: </nofile; p n); p a $?\r(export r=1; p n); p b $?\r(if export r=1; then :; fi; p c); p d $?\r(set -Z; p n); p e $?\r(exec </nofile; p n); p f $?\r(exit x; p n); p g $?',
         'set -o posix; readonly r=0\rif x=$(exec 9</nofile; echo a); then p t $x; fi\rif x=$(: 9</nofile; echo a); then p u $x; fi\r(builtin eval "if"; p b $?); p c $?\r(builtin . ./nofile; p d $?); p e $?\r(builtin export r=1; p f $?); p g $?',
+        # born-3tx
+        '"$BASH" -i -c "p \\$-; sleep 9 & sleep .1; kill -STOP \\$!; sleep .3; exit 4; p on; exit 5"; p $?',
+        '"$BASH" -i -c "sleep 9; p no"\r\0\x03p $?',
+        '"$BASH" -i -c "sleep 9\rp yes \\$?"\r\0\x03\0p $?',
+        '"$BASH" -i -c "trap \'p bye\' EXIT; kill -INT \\$\\$; p no"; p $?',
+        '"$BASH" -i -c "sleep .1 & wait; jobs >&9; kill -TERM \\$\\$; p \\$(p \\$- >&2; jobs)"',
         'trap : TERM; trap - TERM\rkill -TERM $$; sleep .1; p a\rtrap : QUIT; trap - QUIT; kill -QUIT $$; sleep .1; p b',
         '"$BASH" --norc -i\rsleep 9 &\rsleep .1; kill -STOP $!; sleep .3\rjobs\rexit 4\rp $?',
         '"$BASH" --norc -i\rsleep 9 &\rsleep .1; kill -STOP $!; sleep .3\rcommand jobs\rexit 4\rp $?',

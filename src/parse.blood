@@ -399,12 +399,13 @@ priv fn skip_to(mut p: Parser, to: u64) {
     }
 }
 
+// born-3tx
+/// The variable of a loop. A bad name is an error only when the loop runs.
 priv fn name_tok(mut p: Parser) -> str fails { Syn } {
     let s = p.pos
     while !eof(p) && !is_meta(cur(p)) { p.pos += 1 }
     let n = cut(p, s, p.pos)
     if n.is_empty() { fail unexpected(p, "") }
-    if !valid_name(n) { fail .Bad("`$n': not a valid identifier") }
     n
 }
 
@@ -573,7 +574,7 @@ priv fn alias(mut p: Parser) {
 }
 
 /// `name=`, `name+=` or `name[..]=` starting at the cursor: where the operator is.
-priv fn assign_at(p: Parser) -> Option<u64> {
+priv fn assign_at(p: Parser, decl: bool) -> Option<u64> fails { Syn } {
     if !is_name0(cur(p)) { return .None }
     let e = p.pos
     while is_name(at(p, e)) { e += 1 }
@@ -586,13 +587,19 @@ priv fn assign_at(p: Parser) -> Option<u64> {
                 depth -= 1
                 if depth == 0 { break }
             }
-            if c == '\n' { return .None }
+            if c == '\n' && decl { return .None }
             if c == '\\' { e += 1 }
             if c == '\'' || c == '"' {
                 e += 1
                 while e < p.src.len() && at(p, e) != c { e += if c == '"' && at(p, e) == '\\' { 2 } else { 1 } }
             }
             e += 1
+        }
+        // born-3tx
+        // `name[` waits for its bracket, whatever stands in between.
+        if e >= p.src.len() {
+            if decl { return .None }
+            fail .More("]")
         }
         e += 1
     }
@@ -617,7 +624,8 @@ priv fn assign(mut p: Parser) -> Assign fails { Syn } {
         let items: Vec<Elem> = []
         while true {
             nls(mut p)
-            if eof(p) { fail .More(")") }
+            // born-3tx
+            if eof(p) { fail .More("=(") }
             if cur(p) == ')' {
                 p.pos += 1
                 break
@@ -729,7 +737,7 @@ priv fn simple(mut p: Parser, from: u64) -> Cmd fails { Syn } {
         if redir(mut p, mut s.redirs)? { continue }
         let c = cur(p)
         if is_meta(c) && !((c == '<' || c == '>') && at(p, p.pos + 1) == '(') { break }
-        if (s.words.is_empty() || decl) && assign_at(p).is_some() {
+        if (s.words.is_empty() || decl) && assign_at(p, !s.words.is_empty())?.is_some() {
             let a = assign(mut p)?
             if s.words.is_empty() { s.asg.push(move a) } else { s.words.push(Word { ps: [.Asg(Box.new(move a))] }) }
             continue
@@ -1239,7 +1247,7 @@ priv fn dollar(mut p: Parser, dq: bool) -> Option<Part> fails { Syn } {
         }
         p.pos += 2
         let b = clist(mut p, true)?
-        if eof(p) { fail .More(")") }
+        if eof(p) { fail .More("$$(") }
         expect_ch(mut p, ')', ")")?
         return .Some(.Cmd(Box.new(move b)))
     }
@@ -1346,7 +1354,7 @@ priv fn brace_param(mut p: Parser, dq: bool) -> Param fails { Syn } {
         p.pos += 1
         return q
     }
-    if eof(p) { fail .More("}") }
+    if eof(p) { fail .More("$${") }
     if q.op != 0 { return bad_subst(mut p, start)? }
     p.pos += 1
     let o2 = cur(p)
@@ -1406,7 +1414,7 @@ priv fn brace_param(mut p: Parser, dq: bool) -> Param fails { Syn } {
         },
         _ => { return bad_subst(mut p, start)? },
     }
-    if eof(p) { fail .More("}") }
+    if eof(p) { fail .More("$${") }
     if cur(p) != '}' { return bad_subst(mut p, start)? }
     p.pos += 1
     q
@@ -1416,7 +1424,7 @@ priv fn brace_param(mut p: Parser, dq: bool) -> Param fails { Syn } {
 priv fn bad_subst(mut p: Parser, start: u64) -> Param fails { Syn } {
     p.pos = start
     while !eof(p) && cur(p) != '}' { p.pos += 1 }
-    if eof(p) { fail .More("}") }
+    if eof(p) { fail .More("$${") }
     let q = new_param(cut(p, start, p.pos))
     q.op = 'B'
     p.pos += 1
