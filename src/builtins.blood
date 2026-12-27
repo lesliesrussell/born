@@ -146,12 +146,15 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "type" => b_type(mut sh, av),
         "command" => b_command(mut sh, av)?,
         "builtin" => {
-            if av.len() < 2 { return 0 }
-            if !sh.builtins.contains(av[1]) {
-                warn(sh, "builtin: ${av[1]}: not a shell builtin")
+            // born-suh
+            let i: u64 = if av.len() > 1 && av[1] == "--" { 2 } else { 1 }
+            if av.len() <= i { return 0 }
+            if i == 1 && av[1].starts_with("-") && av[1].len() > 1 { return usage(sh, "builtin", "${av[1]}: invalid option") }
+            if !sh.builtins.contains(av[i]) {
+                warn(sh, "builtin: ${av[i]}: not a shell builtin")
                 return 1
             }
-            builtin(mut sh, av[1], av.slice(1, av.len()))?
+            builtin(mut sh, av[i], av.slice(i, av.len()))?
         },
         "enable" => b_enable(mut sh, av),
         "alias" => b_alias(mut sh, av),
@@ -1332,6 +1335,8 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
                 let keep: u32 = 0
                 if sh.vars.get_view_str(name) is .Some(v) { keep = v.flags & F_EXPORT }
                 sh.vars.insert(name.clone(), Var { val: .Unset, flags: keep })
+                // born-suh
+                settle(mut sh, name)
             }
         }
         if !(is_local && in_fn && !global) && on & F_REF == 0 { name = deref(sh, name) }
@@ -2105,7 +2110,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         let order: Vec<str> = ["EXIT"]
         for n in 1..=31i32 { order.push(sig_name(n)) }
         order.append_move(["DEBUG", "ERR", "RETURN"])
-        for n in 1..=31i32 { if n != 9 && n != 17 && !sh.traps.contains_str(sig_name(n)) && deaf_to(mut sh, n) {
+        for n in 1..=31i32 { if n != 9 && n != 17 && !(n == 20 && sh.mute) && !sh.traps.contains_str(sig_name(n)) && deaf_to(mut sh, n) {
             sh.traps.insert(sig_name(n), "")
             // born-b7o
             if !sh.was.is_empty() { sh.was.insert(sig_name(n), "") }
@@ -2558,12 +2563,23 @@ priv fn reap(mut sh: Sh) needs { Sys } {
     let mon = sh.o.monitor
     // born-vih
     let done: Vec<(i32, i32)> = []
+    // born-suh
+    let turn = sh.turn
     for j in mut sh.jobs {
         for k in 0..j.pids.len() {
             if j.sts[k] >= 0 { continue }
             let raw = wait_raw(j.pids[k], if mon { 3 } else { 1 })
             if raw < 0 { continue }
-            if raw & 255 == 127 && raw != 127 << 8 { j.stopped = true } else {
+            if raw & 255 == 127 && raw != 127 << 8 {
+                // born-suh
+                j.sts[k] = -100 - (raw >> 8 & 255)
+                if !j.stopped {
+                    turn += 1
+                    j.turn = turn
+                }
+                j.stopped = true
+                j.hurt = true
+            } else {
                 j.sts[k] = raw
                 // born-0vo
                 let live = false
@@ -2573,7 +2589,36 @@ priv fn reap(mut sh: Sh) needs { Sys } {
             done.push((j.pids[k], raw))
         }
     }
+    sh.turn = turn
     for d in done { collected(mut sh, d.0, d.1) }
+}
+
+// born-suh
+/// Where `%+` and `%-` are: stopped jobs come first, then whatever was started or stopped last. A job that died
+/// while it was stopped is neither.
+priv fn top_jobs(sh: Sh) -> (Option<u64>, Option<u64>) {
+    let a: Option<u64> = .None
+    let b: Option<u64> = .None
+    for i in 0..sh.jobs.len() {
+        if sh.jobs[i].hurt && job_done(sh.jobs[i]) { continue }
+        if a is .Some(x) && !job_before(sh.jobs[i], sh.jobs[x]) {
+            if b is .Some(y) && !job_before(sh.jobs[i], sh.jobs[y]) { continue }
+            b = .Some(i)
+        } else {
+            b = a
+            a = .Some(i)
+        }
+    }
+    (a, b)
+}
+priv fn job_before(a: Job, b: Job) -> bool { if a.stopped != b.stopped { a.stopped } else { a.turn > b.turn } }
+
+/// Notes that a job was told to go on.
+priv fn job_wakes(mut j: Job) {
+    j.stopped = false
+    j.told = false
+    j.hurt = false
+    for k in 0..j.sts.len() { if j.sts[k] < 0 { j.sts[k] = -1 } }
 }
 
 priv fn job_done(j: Job) -> bool {
@@ -2589,13 +2634,29 @@ priv fn job_raw(j: Job) -> i32 {
     raw
 }
 
+// born-suh
+priv fn ended_text(raw: i32) -> str {
+    if raw & 127 != 0 { return sig_text(raw & 127) }
+    let c = exit_of(raw)
+    if c == 0 { "Done" } else { "Exit $c" }
+}
+
+/// What `jobs -l` says of one process.
+priv fn proc_state(j: Job, k: u64) -> str {
+    if !job_done(j) && !j.stopped { return "Running" }
+    match j.sts[k] {
+        -117 => "Suspended (signal): 17",
+        -118 => "Suspended: 18",
+        -121 => "Stopped (tty input): 21",
+        -122 => "Stopped (tty output): 22",
+        raw => if raw < 0 { "Running" } else { ended_text(raw) },
+    }
+}
+
 priv fn job_state(j: Job) -> str {
     if job_done(j) {
         // born-0vo
-        let raw = job_raw(j)
-        if raw & 127 != 0 { return sig_text(raw & 127) }
-        let c = exit_of(raw)
-        return if c == 0 { "Done" } else { "Exit $c" }
+        return ended_text(job_raw(j))
     }
     if j.stopped { "Stopped" } else { "Running" }
 }
@@ -2609,8 +2670,10 @@ priv fn job_index(sh: Sh, spec: str) -> Option<u64> {
         return .None
     }
     let s = spec[1..].clone()
-    if s.is_empty() || s == "+" || s == "%" { return .Some(n - 1) }
-    if s == "-" { return .Some(if n > 1 { n - 2 } else { 0 }) }
+    // born-suh
+    let top = top_jobs(sh)
+    if s.is_empty() || s == "+" || s == "%" { return .Some(top.0 ?? n - 1) }
+    if s == "-" { return .Some(top.1 ?? top.0 ?? n - 1) }
     if whole(s) is .Some(id) {
         for i in 0..n { if sh.jobs[i].id == id.to_u64() { return .Some(i) } }
         return .None
@@ -2623,9 +2686,10 @@ priv fn job_index(sh: Sh, spec: str) -> Option<u64> {
 
 priv fn job_line(sh: Sh, i: u64, pids: bool) -> str {
     let j: view Job = sh.jobs[i]
-    let n = sh.jobs.len()
-    let mark = if i + 1 == n { "+" } else if i + 2 == n { "-" } else { " " }
-    let s = job_state(j)
+    // born-suh
+    let top = top_jobs(sh)
+    let mark = if top.0 == .Some(i) { "+" } else if top.1 == .Some(i) { "-" } else { " " }
+    let s = if pids { proc_state(j, 0) } else { job_state(j) }
     let amp = if s == "Running" { " &" } else { "" }
     let gap = " ".repeat(if s.len() < 27 { 27 - s.len() } else { 1 })
     if !pids { return "[${j.id}]$mark  $s$gap${j.txt}$amp\n" }
@@ -2635,9 +2699,12 @@ priv fn job_line(sh: Sh, i: u64, pids: bool) -> str {
     let split = parts.len() == j.pids.len()
     // born-x8f
     let out = "[${j.id}]$mark ${pid_text(j.pids[0])} $s$gap${if split { parts[0].clone() } else { j.txt.clone() }}"
-    for k in 1..j.pids.len() { out.push("\n     ${pid_text(j.pids[k])}${" ".repeat(26)}${if split { "| ${parts[k]}" } else { "|" }}") }
+    for k in 1..j.pids.len() { out.push("\n     ${pid_text(j.pids[k])}${if j.sts[k] == j.sts[0] { " ".repeat(26) } else { " ${padded(proc_state(j, k))}" }}${if split { "| ${parts[k]}" } else { "|" }}") }
     "$out$amp\n"
 }
+
+// born-suh
+priv fn padded(s: str) -> str { "$s${" ".repeat(if s.len() < 27 { 27 - s.len() } else { 1 })}" }
 
 // born-x8f
 /// A process number, at least five wide.
@@ -2901,12 +2968,13 @@ priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails {
         warn(sh, "$name: ${if av.len() > 1 { av[1].clone() } else { "current" }}: no such job")
         return 1
     }
-    sh.jobs[i].stopped = false
-    sh.jobs[i].told = false
+    // born-suh
+    let top = top_jobs(sh)
+    job_wakes(mut sh.jobs[i])
     let pg = sh.jobs[i].pgid
     if name == "bg" {
         sh.jobs[i].bg = true
-        puts(1, "[${sh.jobs[i].id}]+ ${sh.jobs[i].txt} &\n")
+        puts(1, "[${sh.jobs[i].id}]${if top.0 == .Some(i) { "+" } else if top.1 == .Some(i) { "-" } else { " " }} ${sh.jobs[i].txt} &\n")
         let _ = Sys.kill(-pg, 19) ?? 0
         return 0
     }
@@ -2914,6 +2982,7 @@ priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails {
     puts(1, "${j.txt}\n")
     if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, pg) }
     let _ = Sys.kill(-pg, 19) ?? 0
+    sh.fg_id = j.id
     wait_fg(mut sh, pg, j.pids, j.txt)?
 }
 
@@ -2982,8 +3051,8 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         // born-fjs
         if sig == 19 { for x in 0..sh.jobs.len() {
             if sh.jobs[x].pids.contains(pid) || sh.jobs[x].pgid == -pid {
-                sh.jobs[x].stopped = false
-                sh.jobs[x].told = false
+                // born-suh
+                job_wakes(mut sh.jobs[x])
             }
         } }
         // A stopped job must run to notice that it has been told to end.

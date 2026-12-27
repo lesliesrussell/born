@@ -60,8 +60,8 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   transpose in the line editor, and history modifiers such as `!!:s/a/b/` (`!!`, `!$`, `!*`, `!n`, `!text`,
   `!?text?`, `!!:2` and `^a^b^` work).
 - `IFS` splits only on single-byte characters.
-- In the C locale (`LC_ALL=C`) `${#x}` counts bytes, as in bash, but patterns, `${x:1:2}` and the like still go by
-  characters.
+- In the C locale (`LC_ALL=C`) `${#x}` counts bytes, as in bash, but patterns, `${x:1:2}`, `read -n` and the like
+  still go by characters.
 - A command substitution held in a variable is not run when arithmetic evaluates that variable
   (`a='b[$(cmd)]'; ((a))` is an error). bash runs it.
   Likewise a subscript inside an argument of `declare`, `unset` and the like (`unset "m[$k]"`, and also `read`, `printf -v`, `[ -v ]`) takes only `$name`

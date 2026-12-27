@@ -218,7 +218,8 @@ priv fn ex_parts(mut sh: Sh, ps: Vec<Part>, mut a: Acc, q: bool, sl: bool) needs
 }
 
 priv fn tilde_dir(sh: Sh, user: str) -> str needs { World } {
-    if user.is_empty() { return get_or(sh, "HOME", "~") }
+    // born-suh
+    if user.is_empty() { return if sh.home is .Some(h) { h.clone() } else { get_or(sh, "HOME", "~") } }
     if user == "+" { return get_or(sh, "PWD", "~+") }
     if user == "-" { return get_or(sh, "OLDPWD", "~-") }
     if user == "root" { return if is_dir("/var/root") { "/var/root" } else { "/root" } }
@@ -894,6 +895,8 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         warn(sh, "cannot make pipe for command substitution")
         fail .Discard(1)
     }
+    // born-suh
+    if !sh.jobs.is_empty() { reap(mut sh) }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     // born-vih

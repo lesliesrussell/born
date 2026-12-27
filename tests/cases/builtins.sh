@@ -262,3 +262,23 @@ f() { local -; set -o posix; }; f; echo ${POSIXLY_CORRECT-u}; set -o posix; f() 
 f() { a=1 builtin local a=3; echo $a; }; a=0; f; echo $a
 ### jobs-negated
 ! sleep .2 & jobs | sed 's/  *$//'; wait; ! sleep .2 | sleep .2 & jobs; wait
+# born-suh
+### local-in-eval-under-assignment
+a=0; f() { a=1 eval 'local a; unset a; echo "[$a]"'; echo "[$a]"; }; f; echo $a; f() { a=1 eval 'local a=3; unset a; a=4; echo "[$a]"'; echo "[$a]"; }; f; echo $a; f() { a=1 eval 'g; local a; unset a'; echo $a; }; g() { local a; a=4; }; f; echo $a; f() { local a=5; a=1 eval 'local a; unset a; echo "[$a]"'; echo "[$a]"; }; f; echo $a
+f() { a=1 eval 'a=2 local a; echo $a'; echo $a; }; f; echo $a; f() { a=1 eval 'a=2 local a=3; echo $a'; echo $a; }; f; echo $a; f() { local a=5; a=1 eval 'a=2 local a; echo $a'; echo $a; }; f; echo $a; f() { a=1 eval 'local a; echo $a; a=2 local a; echo $a'; echo $a; }; f; echo $a; f() { a=1 eval 'a=2 eval "local a; echo \$a"; echo $a'; echo $a; }; f; echo $a
+f() { a=1 eval 'local a=7; g; h() { unset a; echo $a; }; h; echo $a'; echo $a; }; g() { echo $a; }; f; echo $a; f() { a=1 eval 'local a=3; local a; echo $a; declare a=9; echo $a; unset a; unset a; echo "[$a]"'; echo $a; }; f; echo $a; f() { a=1 eval 'unset a; echo $a; local a=4; unset a; echo "[$a]"'; echo "[$a]"; }; f; echo $a
+echo 'local a=3; echo $a; unset a; echo "[$a]"' >e; f() { a=1 . ./e; echo $a; }; f; echo $a; f() { a=1 eval 'local -a a=(1 2); echo ${#a[@]}'; echo $a; a=1 eval 'local -n a=b; b=7; echo $a'; echo $a; }; f; echo $a; f() { a=1 eval 'local a=3 b=4; declare -p a; readonly a; export b'; echo $a $b; a=6; }; f; echo $a
+### declared-through-command-and-builtin
+a=1 command -- export a; echo "[$a]"; b=2 command -p export b; echo "[$b]"; c=3 command -p -- export c; echo "[$c]"; d=4 builtin -- export d; echo "[$d]"; e=5 command -v export e; echo "[$e]"; builtin --; echo $?; builtin -x 2>/dev/null; echo $?; builtin -- echo a
+### posix-variable-more
+p() { shopt -qo posix; echo $?; }; f() { local POSIXLY_CORRECT; p; POSIXLY_CORRECT=2; p; }; set -o posix; f; p; set +o posix; f; p; POSIXLY_CORRECT=1 eval p; p; true; echo $POSIXLY_CORRECT; set +o posix; POSIXLY_CORRECT=1 true; p; POSIXLY_CORRECT=1 command :; p; POSIXLY_CORRECT=1 :; p
+### options-in-the-environment
+unset BASHOPTS SHELLOPTS 2>/dev/null; for v in posix errexit:nounset noglob '' ignoreeof:privileged monitor; do echo "- $v"; env SHELLOPTS=$v "$BASH" --norc -c 'echo "$SHELLOPTS ${POSIXLY_CORRECT-u} $-"; env | grep SHELLOPTS'; done; env SHELLOPTS=braceexpand:bogus:posix "$BASH" +o posix -c 'echo "$SHELLOPTS"' 2>/dev/null; env SHELLOPTS=xtrace "$BASH" -c '/usr/bin/env' 2>/dev/null | grep SHELLOPTS
+env BASHOPTS=nullglob:bogus "$BASH" -c 'shopt nullglob; echo no*such; env | grep -c "BASHOPTS=.*nullglob"'; export SHELLOPTS; set -f; env | grep SHELLOPTS; "$BASH" -c 'echo $-'; read SHELLOPTS <<<a; echo $?; (SHELLOPTS=x; echo no); echo $?
+### background-timed-and-negated-twice
+{ time ! true & wait $!; echo $?; time ! false & wait $!; echo $?; ! time true & wait $!; echo $?; } 2>/dev/null; ! ! ! true & wait $!; echo $?; ! ! sleep .1 & jobs; wait; !  sleep .1 & jobs; wait; ! ! sleep .1 | sleep .1 & jobs; wait
+### jobs-long-states
+p() { jobs -l | sed 's/ *[0-9]\{3,\}/ P/'; }; true | false & sleep .1; p; true | cat | true & sleep .1; p; false | sleep .3 & sleep .1; p; wait; set -m; true | sleep 1 | sleep 1 & sleep .1; kill -STOP %1; sleep .1; p; kill -CONT %1; sleep .1; p; kill %1; sleep .1; p; sleep 1 & kill -TTIN %1; sleep .1; p; kill -9 %1; sleep .1; jobs; sleep 1 & sleep 1 & kill -TSTP %1; sleep .1; p; jobs; kill -CONT %1; sleep .1; jobs; jobs %-; kill -9 %+; kill -9 %2
+### jobs-in-subshells
+sleep .5 & f() { jobs; }; f | cat; jobs | cat; command jobs | cat; eval jobs | cat; if jobs; then :; fi | cat; true | jobs; true | { jobs; }; echo -; (f); (jobs) & wait $!; f & wait $!; { jobs; } & wait $!; jobs & wait $!
+x=$(jobs); echo "1$x"; x=$( (jobs) ); echo "2$x"; x=$(f); echo "3$x"; x=$({ jobs; }); echo "4$x"; x=$(jobs | cat); echo "5$x"; cat <(jobs); (kill %1; echo $?) 2>/dev/null; (wait %1; echo $?) 2>/dev/null; (wait; echo $?); (disown %1; echo $?) 2>/dev/null; (sleep .1 & jobs); jobs
