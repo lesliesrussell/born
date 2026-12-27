@@ -2633,9 +2633,17 @@ priv fn job_line(sh: Sh, i: u64, pids: bool) -> str {
     // `-l`: a line for each process, with its part of the pipeline if the text can be told apart.
     let parts = pipe_parts(j.txt)
     let split = parts.len() == j.pids.len()
-    let out = "[${j.id}]$mark ${j.pids[0]} $s$gap${if split { parts[0].clone() } else { j.txt.clone() }}"
-    for k in 1..j.pids.len() { out.push("\n     ${j.pids[k]}${" ".repeat(26)}${if split { "| ${parts[k]}" } else { "|" }}") }
+    // born-x8f
+    let out = "[${j.id}]$mark ${pid_text(j.pids[0])} $s$gap${if split { parts[0].clone() } else { j.txt.clone() }}"
+    for k in 1..j.pids.len() { out.push("\n     ${pid_text(j.pids[k])}${" ".repeat(26)}${if split { "| ${parts[k]}" } else { "|" }}") }
     "$out$amp\n"
+}
+
+// born-x8f
+/// A process number, at least five wide.
+priv fn pid_text(pid: i32) -> str {
+    let t = "$pid"
+    "${" ".repeat(if t.len() < 5 { 5 - t.len() } else { 0 })}$t"
 }
 
 /// The commands of a pipeline's text, cut at each `|` that stands in no quotes, brackets or compound command.

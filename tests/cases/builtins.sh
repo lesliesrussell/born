@@ -124,9 +124,10 @@ for s in 'trap "echo q" USR1; kill -USR1 $$' '(trap "echo q" USR1; kill -USR1 $B
 ### wait-with-child-trap
 trap ': $((n++))' CHLD; sleep .2 & sleep .1 & wait; echo $? $n; sleep .1 & wait $!; echo $?
 # born-376
+# born-x8f
 ### wait-trap-changes-jobs
 for t in wait 'jobs >/dev/null' 'wait -n' 'wait $p' '(exit 2)'; do "$BASH" -c "trap '$t' CHLD; (sleep .1; exit 4) & p=\$!; wait \$p; echo \$?; sleep .1 & wait; echo \$?"; echo "= $?"; done 2>/dev/null
-trap 'jobs >/dev/null' CHLD; sleep .1 & sleep .2 & (sleep .3; exit 6) & wait $!; echo $?; trap - CHLD; (exit 3) & wait; wait $! 2>/dev/null; echo $?; (exit 3) & wait -n; wait $!; echo $?
+trap 'jobs >/dev/null' CHLD; sleep .1 & sleep .2 & (sleep .3; exit 6) & wait $!; echo $?; trap - CHLD; (sleep .1; exit 3) & wait; wait $! 2>/dev/null; echo $?; (exit 3) & sleep .1; wait; wait $!; echo $?; (sleep .1; exit 3) & wait -n; wait $!; echo $?
 ### child-trap-forks
 for s in "trap '(exit 2)' CHLD; (exit 5)" "trap /usr/bin/true CHLD; x=\$(echo a)" "trap '(:)' CHLD; (trap - CHLD; :) | (:)" "trap '(:)' CHLD; (exit 5); echo \$?"; do "$BASH" -c "$s"; echo "= $?"; done
 ### background-trap-reset
