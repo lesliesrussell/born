@@ -123,6 +123,14 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
     p.key = .Some("${arith_deep(mut sh, key, a.depth + 1)?}")
 }
 
+// born-4ad
+/// Was this variable ever assigned to? `a=()` counts, `declare -a a` alone does not.
+priv fn given_value(mut sh: Sh, name: str) -> bool needs { World } {
+    let t = deref(sh, name)
+    if sh.vars.get_view_str(t) is .Some(v) { return !(v.val is .Unset) && !flag_on(v, F_BLANK) }
+    lookup(mut sh, t).is_some()
+}
+
 priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl } {
     if a.skip > 0 { return 0 }
     let v: Option<str> = .None
@@ -135,11 +143,10 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
         }
     } else {
         v = lookup(mut sh, p.name)
-        if v.is_none() && sh.o.nounset {
-            warn(sh, "${p.name}: unbound variable")
-            fail fatal_ctl(sh)
-        }
     }
+    // born-4ad
+    // An element that isn't there counts as 0, but only in a variable that was given a value.
+    if v.is_none() && sh.o.nounset && !given_value(mut sh, p.name) { unbound(sh, p.name)? }
     let t = v ?? ""
     if t.is_empty() { return 0 }
     arith_deep(mut sh, t, a.depth + 1)?

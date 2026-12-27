@@ -105,3 +105,52 @@ printf '#!/bin/sh\necho shebang $1\n' > t; chmod +x t; ./t ok; PATH=.:$PATH; t p
 (exec echo replaced; echo no); (exec 2>/dev/null; ls nonexist; echo $?); (exec > out; echo tofile); cat out; (exec nosuch_x; echo no) ; echo $?
 ### time
 { time true; } 2>&1 | grep -c real; TIMEFORMAT=%R; { time sleep 0.01; } 2>&1 | grep -c '^0\.0'
+# born-4ad
+### nounset-elements
+while IFS= read -r l; do echo "- $l"; (set -u; eval "$l") 2>&1 | sed 's/.*: line [0-9]*: //'; done <<'END'
+declare -A s; ((s[a]+=1)); echo ok $?
+declare -A s; echo $((s[a]+1)); echo ok
+declare -A s=([b]=1); echo $((s[a]+1)); echo ok
+declare -A s=([b]=1); ((s[a]+=1)); echo ok $?
+declare -A s=([b]=1); ((s[a]=1)); echo ok ${s[a]}
+declare -A s=([b]=1); ((s[a]++)); echo ok $?
+a=(1); echo $((a[5])); echo ok
+a=(); echo $((a[0])); echo ok
+a=(); echo $((a)); echo ok
+declare -a a; echo $((a[2])); echo ok
+echo $((zz[2])); echo ok
+((zz[2]+=1)); echo ok ${zz[2]}
+a=(1); a[3]=2; echo $((a[2]+1)) $((a[-1])); echo ok
+declare -A s; echo $((s)); echo ok
+declare -A s=([0]=4); echo $((s)); echo ok
+declare -A s; let s[a]+=1; echo ok $?
+declare -A s; [[ s[a] -eq 0 ]]; echo ok $?
+declare -A s; f(){ local -n r=s; echo $((r[k])); }; f; echo ok
+x=y; echo $((x)); echo ok
+x="s[q]"; declare -A s; echo $((x)); echo ok
+declare -A s; a=(1 2); echo ${a[s[q]]}; echo ok
+v=5; echo $((v[1])); echo ok
+v=5; echo $((v[0])); echo ok
+declare -i n; echo $((n)); echo ok
+x=; echo $((x)); echo ok
+declare -A s; ((0 && s[a])); echo ok
+declare -A s=([a]=); echo $((s[a])); echo ok
+declare -A s; for ((i=0;i<s[a];i++)); do :; done; echo ok
+declare -A s; (( ${s[a]:-0} + 1)); echo ok $?
+a=(1 2); i=7; ((a[i]++)); echo ok ${a[7]}
+declare -A s; k=a; ((s[$k]++)); echo ok $?
+declare -A s; echo $((s[a]=2)) $((s[a])); echo ok
+a=([3]=1); echo $((a)); echo ok
+declare -A s=([b]=1); echo $((s)); echo ok
+a=(1); unset "a[0]"; echo $((a)) $((a[0])); echo ok
+echo $((FUNCNAME[5])); echo ok
+echo $((PIPESTATUS[7])) $((RANDOM[3])) $((LINENO[3])); echo ok
+f(){ local -a q; echo $((q[1])); }; f; echo ok
+f(){ local q; echo $((q[1])); }; f; echo ok
+export q; echo $((q[0])); echo ok
+declare -a a; a+=(); echo $((a[1])); echo ok
+declare -A s; unset "s[x]"; echo $((s[x])); echo ok
+declare -a s; unset "s[2]"; echo $((s[2])); echo ok
+declare -n r=nope; echo $((r[1])); echo ok
+mapfile -t m </dev/null; echo $((m[0])); echo ok
+END

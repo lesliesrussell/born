@@ -768,6 +768,8 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
         return false
     }
     let k: i64 = if is_assoc(sh, name) { 0 } else { arith(mut sh, key)? }
+    // born-4ad
+    if has_flag(sh, name, F_BLANK) && k >= 0 { return true }
     match move take_val(mut sh, name) {
         .Map(m) => {
             let b = move m

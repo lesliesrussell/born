@@ -324,7 +324,6 @@ status 1</pre></div>
 <li>Associative arrays keep the order in which you added keys. bash's order is arbitrary.</li>
 <li><code>IFS</code> splits only on single-byte characters.</li>
 <li>Commands hidden in arithmetic and subscripts don't run. See <a href="#safety">Safety</a>.</li>
-<li>With <code>set -u</code>, arithmetic on a map entry that isn't set, as in <code>((count[$key] += 1))</code>, counts from 0. bash reports an unbound variable.</li>
 <li><code>declare -f</code> and <code>type</code> print a function as it was written, not in a new layout.</li>
 <li><code>$!</code> after <code>a | b &amp;</code> is a shell that waits for the pipeline, not its last command.</li>
 <li>A <code>DEBUG</code> trap does not fire for the commands of a pipeline.</li>
