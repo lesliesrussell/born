@@ -31,6 +31,9 @@ pub struct Args { v: Vec<str>, at: u64 }
 pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<str, str> } }
 pub struct Var { val: Val, flags: u32 }
 
+// born-vih
+/// What `a=1 f` covers while the function runs, whose frame is at `depth`.
+pub struct Pre { depth: u64, saved: Vec<Saved> }
 pub struct Saved { name: str, old: Option<Var> }
 pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
 pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
@@ -112,13 +115,20 @@ pub struct Sh {
     // born-376
     /// Special variables that `unset` has made ordinary.
     plain: Set<str>
-    /// The CHLD trap is running. The children it starts itself don't set it off again:
-    /// `forks` counts those started, `ends` those that ended meanwhile.
+    // born-vih
+    /// The CHLD trap is running. The children it starts itself, kept in `own`, don't set it off again.
     reaping: bool
-    forks: u64
-    ends: u64
-    /// The signals (INT, QUIT) that this background job goes back to ignoring when their trap is reset.
-    quiet: Vec<i32>
+    own: Set<i32>
+    /// Children that ended and still have to set off the CHLD trap.
+    ended: u64
+    /// A CHLD signal came: there may be children to collect.
+    chld: bool
+    /// `declare -g` is at work on the globals.
+    outer: bool
+    /// Assignments in front of running functions, outermost first.
+    pre: Vec<Pre>
+    /// A background job, which starts out ignoring INT and QUIT: 1 while it is set up, then 2.
+    quiet: i32
     /// This child is one simple command of a pipeline or a background job of the main shell.
     direct: bool
     // born-oln
@@ -604,7 +614,7 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
     // born-376
     if sh.plain.contains(name) {
         // Special no more.
-    } else if (name == "SECONDS" || name == "RANDOM") && is_mine(sh, name) {
+    } else if (name == "SECONDS" || name == "RANDOM") && is_mine(sh, name) && !sh.outer {
         // A local is an ordinary variable.
     } else if name == "SECONDS" {
         sh.t0 = std.time.wall_ns() / 1000000000 - (whole(get_or(sh, "SECONDS", "0")) ?? 0)
@@ -845,10 +855,34 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
                 return true
             }
         }
+        // born-vih
+        for p in 0..sh.pre.len() {
+            if sh.pre[p].depth != f { continue }
+            for k in 0..sh.pre[p].saved.len() {
+                if sh.pre[p].saved[k].name == name {
+                    if sh.pre[p].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
+                    return true
+                }
+            }
+        }
     }
     let _ = sh.vars.shift_remove(name)
     if name == "PATH" { sh.hashed.clear() }
     true
+}
+
+// born-vih
+/// Was `name` assigned in front of the call of the innermost function?
+priv fn is_pre(sh: Sh, name: str) -> bool {
+    for p in sh.pre { if p.depth + 1 == sh.frames.len() { for s in p.saved { if s.name == name { return true } } } }
+    false
+}
+
+/// Is `name` a local of the innermost function?
+priv fn is_here(sh: Sh, name: str) -> bool {
+    if sh.frames.is_empty() { return false }
+    for s in sh.frames[sh.frames.len() - 1].saved { if s.name == name { return true } }
+    false
 }
 
 // born-376

@@ -41,6 +41,7 @@ priv fn wait_sh(mut sh: Sh, pid: i32, opts: i32) -> i32 needs { World } fails { 
             continue
         }
         if r < 0 { return 127 << 8 }
+        collected(mut sh, pid, st.v)
         return st.v
     }
     0
@@ -52,9 +53,23 @@ priv fn sweep(mut sh: Sh) needs { Sys } {
     let left: Vec<i32> = []
     for p in std.mem.take(mut sh.orphans) {
         let raw = wait_raw(p, 1)
-        if raw < 0 { left.push(p) } else { sh.gone.insert(p, exit_of(raw)) }
+        if raw < 0 { left.push(p) } else {
+            collected(mut sh, p, raw)
+            sh.gone.insert(p, exit_of(raw))
+        }
     }
     sh.orphans = move left
+}
+
+// born-vih
+/// Notes that a child has started.
+priv fn started(mut sh: Sh, pid: i32) { if sh.reaping { let _ = sh.own.insert(pid) } }
+
+/// Notes that a child was collected. If it ended, the CHLD trap will run for it.
+priv fn collected(mut sh: Sh, pid: i32, raw: i32) {
+    if raw & 255 == 127 || (sh.traps.lookup_str("CHLD") ?? "").is_empty() { return }
+    if !sh.own.is_empty() && sh.own.remove(pid) { return }
+    sh.ended += 1
 }
 
 /// Moves finished jobs out of the list, keeping their statuses for `wait`.
@@ -70,7 +85,11 @@ priv fn retire(mut sh: Sh) {
 priv fn child_init(mut sh: Sh) needs { World } {
     sh.subshell += 1
     sh.direct = false
+    // born-vih
     sh.reaping = false
+    sh.own.clear()
+    sh.ended = 0
+    sh.chld = false
     sh.borrowed = true
     sh.orphans.clear()
     for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
@@ -99,6 +118,13 @@ priv fn child_init(mut sh: Sh) needs { World } {
     sh.sigs = false
     sh.pending.clear()
     sh.in_trap = false
+    // born-vih
+    // A fresh background job ignores these even where its parent had a trap.
+    if sh.quiet == 1 {
+        let _ = Sys.signal_raw(2, 1)
+        let _ = Sys.signal_raw(3, 1)
+        sh.quiet = 2
+    }
 }
 
 /// The rest of a forked child's life: run `c`, then exit with its status.
@@ -152,7 +178,7 @@ priv fn leave(mut sh: Sh, code0: i32) -> i32 needs { World } {
         if !t.is_empty() {
             // born-ule
             sh.hist_own = false
-            return try {
+            code = try {
                 let _ = eval_text(mut sh, t, 1)?
                 code
             } catch {
@@ -161,6 +187,11 @@ priv fn leave(mut sh: Sh, code0: i32) -> i32 needs { World } {
                 Ctl.Discard(_) => code,
                 Ctl.Break(_) => code,
                 Ctl.Continue(_) => code,
+            }
+            // born-vih
+            if sh.sigs {
+                let r = try poll_signals(mut sh)
+                if r is .Err(.Exit(n)) { code = n }
             }
         }
     }
@@ -191,6 +222,9 @@ priv const DEADLY: [i32; 11] = [1, 2, 13, 14, 15, 24, 25, 26, 27, 30, 31]
 
 /// Runs the EXIT trap, then lets signal `s` do what it would have done.
 priv fn die(mut sh: Sh, s: i32) needs { World } {
+    // born-vih
+    // QUIT reset in a background job is for its commands; the shell itself lives on.
+    if s == 3 && sh.quiet > 0 { return }
     sh.pending.clear()
     let _ = leave(mut sh, 128 + s)
     let _ = Sys.signal_raw(s, 0)
@@ -212,40 +246,39 @@ priv fn fetch_signals(mut sh: Sh) needs { Sys } {
     if !sh.sigs { return }
     let b = Vec.zeroed_u8(32)
     let n = Sys.read(SIG_R, mut b) ?? 0
-    for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { sh.pending.push(b[i].to_i32()) }
+    for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { 
+        // born-vih
+        // Signals merge, so the children are counted as they are collected.
+        if b[i] == 20 { sh.chld = true } else { sh.pending.push(b[i].to_i32()) }
+    }
+}
+
+// born-vih
+/// Runs the CHLD trap once for each child that ended.
+priv fn child_traps(mut sh: Sh) needs { World } fails { Ctl } {
+    while sh.ended > 0 {
+        sh.ended -= 1
+        let t = sh.traps.lookup_str("CHLD") ?? ""
+        sh.reaping = true
+        let r = try run_trap(mut sh, t)
+        sh.reaping = false
+        if r is .Err(.Exit(_)) { sh.ended = 0 }
+        r?
+    }
 }
 
 /// Runs the traps of signals that arrived since the last look.
 priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
     if !sh.sigs { return }
     fetch_signals(mut sh)
+    // born-vih
+    if sh.chld {
+        sh.chld = false
+        reap(mut sh)
+        sweep(mut sh)
+    }
+    if sh.ended > 0 && !sh.reaping { child_traps(mut sh)? }
     while sh.pending.try_remove(0) is .Some(s) {
-        // born-376
-        if s == 20 {
-            if sh.reaping {
-                sh.ends += 1
-                continue
-            }
-            // Once for each child that ended, but not for those the trap itself starts.
-            let n: u64 = 1
-            for x in sh.pending { if x == 20 { n += 1 } }
-            sh.pending.retain { x => x != 20 }
-            while n > 0 {
-                n -= 1
-                sh.forks = 0
-                sh.ends = 0
-                let t = sh.traps.lookup_str("CHLD") ?? ""
-                sh.reaping = true
-                let r = try run_trap(mut sh, t)
-                fetch_signals(mut sh)
-                for x in sh.pending { if x == 20 { sh.ends += 1 } }
-                sh.pending.retain { x => x != 20 }
-                if sh.ends > sh.forks { n += sh.ends - sh.forks }
-                sh.reaping = false
-                r?
-            }
-            continue
-        }
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
             run_trap(mut sh, t)?
         } else if !sh.o.interactive {
@@ -475,8 +508,8 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         .Sub { body: b, line } => {
             let pid = Sys.fork()
             if pid < 0 { fork_failed(sh)? }
-            // born-376
-            sh.forks += 1
+            // born-vih
+            if pid > 0 { started(mut sh, pid) }
             if pid == 0 {
                 if sh.o.monitor { let _ = Sys.setpgid(0, 0) }
                 sh.loops = 0
@@ -758,9 +791,13 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
             set_flags(mut sh, a.name, F_EXPORT, 0)
         }
         sh.o.xtrace = traced
+        // born-vih
+        let covers = is_fn && !old.is_empty()
+        if covers { sh.pre.push(Pre { depth: sh.frames.len(), saved: std.mem.take(mut old) }) }
         let r = if is_fn { try call_func(mut sh, name, argv) } else { try builtin(mut sh, name, argv) }
         undo(mut sh, base)
         drop_procs(mut sh, mark)
+        if covers { if sh.pre.try_pop() is .Some(p) { old = p.saved.clone() } }
         if !old.is_empty() { restore(mut sh, move old) }
         st = r?
     } else {
@@ -892,8 +929,8 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
     }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
-    // born-376
-    sh.forks += 1
+    // born-vih
+    if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
         if sh.o.monitor {
             let _ = Sys.setpgid(0, 0)
@@ -1361,8 +1398,8 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl 
         }
         let pid = Sys.fork()
         if pid < 0 { fork_failed(sh)? }
-        // born-376
-        sh.forks += 1
+        // born-vih
+        if pid > 0 { started(mut sh, pid) }
         if pid == 0 {
             if sh.o.monitor {
                 let _ = Sys.setpgid(0, pg)
@@ -1468,16 +1505,15 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
     }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
-    // born-376
-    sh.forks += 1
+    // born-vih
+    if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
         if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else {
             // born-b7o
             // The job may still trap these: they are not ignored since the shell started.
             let _ = deaf_to(mut sh, 2)
             let _ = deaf_to(mut sh, 3)
-            // Where the parent traps INT, a reset makes it deadly again.
-            for n in [2i32, 3] { if (sh.traps.lookup_str(sig_name(n)) ?? "").is_empty() { sh.quiet.push(n) } }
+            sh.quiet = 1
             let _ = Sys.signal_raw(2, 1)
             let _ = Sys.signal_raw(3, 1)
             // Unless something was redirected into us, do not compete for the script's input.
@@ -1505,8 +1541,8 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     let _ = Sys.pipe(mut b) ?? 0
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
-    // born-376
-    sh.forks += 1
+    // born-vih
+    if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
         let _ = Sys.close(a.r)
         let _ = Sys.close(b.w)
@@ -1584,6 +1620,9 @@ priv fn line_at(s: str, i: u64) -> str {
 
 /// Parses and runs `text` in this shell: `eval`, `source`, traps, `-c` and scripts.
 priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails { Ctl } {
+    // born-vih
+    // What `eval` and `.` run is no longer the child's one simple command.
+    sh.direct = false
     let p = new_parser(text.clone(), line)
     p.last = true
     let st: i32 = 0
@@ -1748,7 +1787,11 @@ priv fn unary(mut sh: Sh, op: u8, s: str) -> bool needs { World } fails { Ctl } 
                 let n = s[..b].clone()
                 let k = s[(b + 1)..(s.len() - 1)].clone()
                 if k == "@" || k == "*" { return !values(sh, n).is_empty() }
-                let key = if is_assoc(sh, n) { k } else { "${arith(mut sh, k)?}" }
+                // born-vih
+                // `[[ -v m[$k] ]]` gives the key itself, `[ -v 'm["a b"]' ]` one still to be read.
+                if is_assoc(sh, n) && elem(sh, n, k).is_some() { return true }
+                let key = open_key(sh, k, is_assoc(sh, n))?
+                if !is_assoc(sh, n) { key = "${arith(mut sh, key)?}" }
                 return elem(sh, n, key).is_some()
             }
             lookup(mut sh, s).is_some()

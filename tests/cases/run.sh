@@ -113,3 +113,11 @@ printf 'echo ${x?bad}\necho next\nreadonly q=1; q=2\necho next2\n' >rc; echo 'ec
 # born-b7o
 ### trap-p-ignored-at-start
 for s in INT 'INT QUIT TERM'; do "$BASH" -c "trap '' $s; exec \"$BASH\" -c 'trap \"\" HUP; (trap -p); trap \"echo a\" USR1; (trap -p); x=\$(trap -p); echo \"\$x\"; trap -p | cat; (trap \"echo b\" USR2; trap -p; (trap -p)); trap -p'"; done
+# born-vih
+### eval-in-pipeline-status
+for s in "eval 'echo \${x?m}' | cat" 'f() { echo ${x?m}; }; eval f | cat' 'f() { echo ${x?m}; }; f | cat' 'echo ${x?m} | cat' "echo 'echo \${x?m}' >q; . ./q | cat" "eval 'echo \${x?m}' & wait \$!"; do "$BASH" -c "$s; echo \$? \${PIPESTATUS[@]}" x 2>/dev/null; done
+echo 'echo ${x?m}' >env; BASH_ENV=env "$BASH" -c 'echo ${PIPESTATUS[@]} $?' 2>/dev/null
+### signal-in-exit-trap
+for s in 'trap "echo u" USR1; trap "kill -USR1 \$BASHPID; echo x" EXIT; echo a' 'trap "echo u" USR1; trap "kill -USR1 \$BASHPID" EXIT; echo a' 'trap "exit 5" USR1; trap "kill -USR1 \$BASHPID" EXIT'; do "$BASH" -c "$s"; echo "= $?"; done
+### noprofile
+echo 'echo pr' >.born_profile; cp .born_profile .bash_profile; r() { echo 'echo in; shopt -q login_shell; echo $?' | HOME=$PWD "$BASH" "$@"; }; r -l; r --norc -l; r --noprofile -l; r --noprofile

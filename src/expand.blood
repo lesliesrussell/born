@@ -896,8 +896,8 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
     }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
-    // born-376
-    sh.forks += 1
+    // born-vih
+    if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
         let _ = Sys.close(p.r)
         if p.w != 1 {
@@ -941,8 +941,8 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
     let theirs = if input { p.w } else { p.r }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
-    // born-376
-    sh.forks += 1
+    // born-vih
+    if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
         let _ = Sys.close(mine)
         let _ = Sys.dup2(theirs, if input { 1 } else { 0 }) ?? 0

@@ -149,3 +149,41 @@ for s in INT QUIT; do "$BASH" -c "trap 'echo x' $s; { trap - $s; /bin/sh -c 'kil
 ### local-scalar-to-array
 f() { local s=5; local -A s; declare -p s; }; f; f() { local s=5; declare -a s; declare -p s; }; f; f() { declare -g s=5; declare -gA s; declare -p s; }; f
 declare -a a=(1); declare +a a=(2) 2>/dev/null; echo $?; declare -p a; declare +a a=3 2>/dev/null; echo $?; declare -p a
+# born-vih
+### declare-global-under-local
+while IFS= read -r l; do echo "- $l"; "$BASH" -c "$l" x 2>/dev/null; echo "= $?"; done <<'END'
+f() { local g=1; declare -gA g=([a]=1); declare -p g; }; f; declare -p g
+f() { local g=1; declare -g g=2; declare -gx g; declare -gi g+=3; declare -p g; }; f; declare -p g
+g=7; f() { local g=1; declare -ga g; declare -p g; }; f; declare -p g
+f() { local -A g=([q]=1); declare -ga g=(5); declare -p g; }; f; declare -p g
+g=7; f() { local g=1; h; echo $g; }; h() { local g=2; declare -g g=3; echo $g; }; f; echo $g
+f() { local -n g=x; declare -g g=3; }; f; declare -p g
+f() { local g=1; declare -gr g=2; g=5; echo $g; declare -g g=3; echo $?; }; f; g=9; echo $g
+f() { local g=1; declare -g g=2; unset g; echo "[$g]"; }; f; echo $g
+f() { local g=1; declare -g g=2 h=3 g=4; echo $g$h; }; f; echo $g
+f() { g=2 k; echo "[$g]"; }; k() { declare -g g=5; echo "$g"; }; f; echo "[$g]"
+f() { local RANDOM=5; declare -g RANDOM=6; echo $RANDOM; }; f; ((RANDOM != 6)); echo $?
+f() { local PATH=/nope; declare -g PATH=/bin:/usr/bin; type ls; }; f; type ls
+END
+### assignment-before-function
+k() { local g; echo "[$g]"; declare -g g=7; }; g=2 k; echo "[$g]"; k() { unset g; echo "[$g]"; }; g=1; g=2 k; echo "[$g]"; k() { g=5; }; g=2 k; echo "[$g]"
+### readonly-attributes
+for s in 'r=1; readonly r' 'r=(1); readonly r'; do for o in -a -A -i -x -l -t -r -ra +x +i +a +A; do "$BASH" -c "$s; declare $o r; echo \"$o \$?\"; declare -p r" 2>/dev/null; done; done
+readonly r=1; f() { local r; echo $?; local -a r; echo $?; declare -i r; echo $?; declare -g r; echo $?; }; f 2>/dev/null; declare -p r
+f() { local -r q=1; local q; echo $?; g; }; g() { local q; echo $?; local q=3; echo $?; }; f 2>/dev/null; a=(1); declare -n a 2>/dev/null; echo $?
+### key-text-in-place-names
+declare -A m; read 'm["a b"]' <<<5; read "m['c']" <<<6; read 'm[d\ e]' <<<7; k='x y'; printf -v 'm[$k]' 8; printf -v 'm["z"]' 9; for x in 'a b' c 'd e' 'x y' z; do echo "${m[$x]}"; done; echo ${#m[@]}
+[ -v 'm["a b"]' ]; echo $?; test -v "m['c']"; echo $?; [ -v 'm[$k]' ]; echo $?; [[ -v m[$k] ]]; echo $?; [ -v 'm[no]' ]; echo $?; k='$x'; m[$k]=1; [[ -v m[$k] ]]; echo $?
+declare -A w; (exit 3) & wait -n -p 'w["q r"]'; echo $? "${!w[@]}"; a=(1); read 'a["1"]' <<<5; declare -p a; getopts a 'x y' -a 2>/dev/null; echo $?
+### key-text-runs-nothing
+declare -A m; k='$(touch RAN)`touch RAN`'; if [[ -n $BORN_VERSION ]]; then read "m[$k]" <<<1; read 'm[$k]' <<<1; printf -v "m[$k]" 1; [ -v "m[$k]" ]; a=(1); read "a[$k]" <<<1; [ -v "a[$k]" ]; fi 2>/dev/null; ls
+### wait-after-end
+(exit 3) & p=$!; sleep .1; wait; wait $p; echo $?; (exit 3) & a=$!; (exit 4) & b=$!; sleep .1; wait; wait $a 2>/dev/null; echo $?; wait $b; echo $?
+### child-trap-exact
+for i in 1 2 3 4 5; do n=0; trap '((n++))' CHLD; for j in 1 2 3 4 5 6; do (:) & done; wait; trap - CHLD; echo $n; done
+n=0; trap '((n++))' CHLD; /usr/bin/true | /usr/bin/true | /usr/bin/true; trap - CHLD; echo $n
+### background-reset-signals
+K='K() { /bin/sh -c "kill -$1 \$\$; echo c"; echo $?; }'
+for s in 'trap - INT; K INT' 'trap - QUIT; K QUIT; K INT' 'trap "echo q" INT; trap - INT; K INT; trap - INT; K INT' 'trap "" INT; trap - INT; K INT' 'trap - QUIT; kill -QUIT $BASHPID; echo a' '(trap - INT; K INT)' 'K INT; K QUIT'; do for p in : 'trap "echo x" INT' 'trap "echo x" QUIT'; do "$BASH" -c "$K; $p; { $s; } & wait \$!; echo \$?" 2>/dev/null; done; done
+### declare-plus-a-list
+declare +a z=(1 2) 2>/dev/null; echo $?; declare -p z; y=1; declare +a y=(3) 2>/dev/null; echo $?; declare -p y

@@ -310,7 +310,8 @@ priv fn b_printf(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } 
     }
     let s = o.into_str_lossy()
     if var.ends_with("]") && !var.ends_with("[]") && index_of(var, "[", 0) is .Some(b) {
-        set_elem(mut sh, var[..b].clone(), var[(b + 1)..(var.len() - 1)].clone(), move s, false)?
+        // born-vih
+        set_elem(mut sh, var[..b].clone(), open_key(sh, var[(b + 1)..(var.len() - 1)].clone(), is_assoc(sh, var[..b].clone()))?, move s, false)?
     } else if !valid_name(var) {
         warn(sh, "printf: `$var': not a valid identifier")
         return 2
@@ -1042,7 +1043,65 @@ priv fn show_func(sh: Sh, name: str) needs { Sys } {
     if sh.funcs.get_view_str(name) is .Some(f) { puts(1, "$name () \n${f.src}\n") }
 }
 
+// born-vih
+/// `declare` and its kin. With `-g`, the globals that locals hide come forward while it runs.
 priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    if cmd != "declare" && cmd != "typeset" || !in_func(sh) { return declare_all(mut sh, cmd, av)? }
+    let i: u64 = 1
+    let global = false
+    let print = false
+    while i < av.len() && av[i].len() > 1 && av[i] != "--" && (av[i].starts_with("-") || av[i].starts_with("+")) {
+        if av[i].contains("g") { global = true }
+        if av[i].contains("p") { print = true }
+        i += 1
+    }
+    if !global || print { return declare_all(mut sh, cmd, av)? }
+    let held: Vec<(str, Option<Var>)> = []
+    let seen: Set<str> = Set.new()
+    for k in i..av.len() {
+        let e: u64 = 0
+        while e < av[k].len() && is_name(av[k].byte(e)) { e += 1 }
+        let name = av[k][..e].clone()
+        if name.is_empty() || !seen.insert(name.clone()) { continue }
+        let now = sh.vars.lookup_str(name)
+        if swap_global(mut sh, name, now) is .Some(old) {
+            put_whole(mut sh, name, old.clone())
+            held.push((move name, move now))
+        }
+    }
+    sh.outer = true
+    let r = try declare_all(mut sh, cmd, av)
+    sh.outer = false
+    for h in held {
+        let _ = swap_global(mut sh, h.0, sh.vars.lookup_str(h.0))
+        put_whole(mut sh, h.0, h.1.clone())
+    }
+    r?
+}
+
+/// Puts `v` where the global `name` is kept while something hides it, and returns what was there.
+priv fn swap_global(mut sh: Sh, name: str, v: Option<Var>) -> Option<Option<Var>> {
+    for f in 0..sh.frames.len() {
+        for p in 0..sh.pre.len() {
+            if sh.pre[p].depth != f { continue }
+            for k in 0..sh.pre[p].saved.len() {
+                if sh.pre[p].saved[k].name == name { return .Some(std.mem.replace(mut sh.pre[p].saved[k].old, v.clone())) }
+            }
+        }
+        for k in 0..sh.frames[f].saved.len() {
+            if sh.frames[f].saved[k].name == name { return .Some(std.mem.replace(mut sh.frames[f].saved[k].old, v.clone())) }
+        }
+    }
+    .None
+}
+
+/// Makes `name` exactly `v`, or removes it.
+priv fn put_whole(mut sh: Sh, name: str, v: Option<Var>) {
+    if name == "PATH" { sh.hashed.clear() }
+    if v is .Some(x) { sh.vars.insert(name.clone(), x.clone()) } else { let _ = sh.vars.shift_remove(name) }
+}
+
+priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let on: u32 = 0
     let off: u32 = 0
     let global = false
@@ -1213,12 +1272,14 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         let list: Option<Pend> = .None
         if !sh.pend.is_empty() && sh.pend[0].name == name && val.is_none() { list = sh.pend.try_remove(0) }
         if is_local && in_fn && !global {
-            if has_flag(sh, name, F_RO) && (val.is_some() || list.is_some()) {
+            // born-vih
+            // A read-only global can't be hidden; the read-only local of a caller can.
+            if has_flag(sh, name, F_RO) && (!is_mine(sh, name) || is_here(sh, name) && (val.is_some() || list.is_some())) {
                 warn(sh, "$cmd: $name: readonly variable")
                 st = 1
                 continue
             }
-            if save_var(mut sh, name) {
+            if save_var(mut sh, name) && !is_pre(sh, name) {
                 let keep: u32 = 0
                 if sh.vars.get_view_str(name) is .Some(v) { keep = v.flags & F_EXPORT }
                 sh.vars.insert(name.clone(), Var { val: .Unset, flags: keep })
@@ -1232,6 +1293,12 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         }
         let was_ref = has_flag(sh, name, F_REF)
         if on & F_REF != 0 {
+            // born-vih
+            if sh.vars.get_view_str(name) is .Some(v0) && (v0.val is .Arr(_) || v0.val is .Map(_)) {
+                warn(sh, "$cmd: $name: reference variable cannot be an array")
+                st = 1
+                continue
+            }
             if val is .Some(v) && !valid_name(v) && !v.ends_with("]") {
                 warn(sh, "$cmd: `$v': invalid variable name for name reference")
                 st = 1
@@ -1261,6 +1328,12 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
             set_elem(mut sh, name, k, v.clone(), app)?
             continue
         }
+        // born-vih
+        if is_local && has_flag(sh, name, F_RO) && (kind != 0 || less != 0 || (on | off) & ~(F_EXPORT | F_TRACE | F_RO) != 0) {
+            warn(sh, "$cmd: $name: readonly variable")
+            st = 1
+            continue
+        }
         let bad = ""
         if sh.vars.get_view_str(name) is .Some(v0) {
             if kind == 'A' && v0.val is .Arr(_) { bad = "indexed to associative" }
@@ -1271,6 +1344,10 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
             st = 1
             // A list given is still assigned.
             if list.is_none() { continue }
+        } else if less == 'a' && list.is_some() && !is_assoc(sh, name) {
+            // born-vih
+            warn(sh, "$cmd: $name: cannot destroy array variables in this way")
+            st = 1
         }
         if !bad.is_empty() {
             warn(sh, "${if list.is_some() { "" } else { "$cmd: " }}$name: cannot convert $bad array")
@@ -1781,7 +1858,8 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         let v = ""
         if exact { if k == 0 { v = std.text.from_utf8_lossy(o) } } else if k + 1 == names.len() { v = rest_field(o, prot, ifs, p) } else { v = next_field(o, prot, ifs, mut p) ?? "" }
         if names[k].ends_with("]") && index_of(names[k], "[", 0) is .Some(b) {
-            set_elem(mut sh, names[k][..b].clone(), names[k][(b + 1)..(names[k].len() - 1)].clone(), move v, false)?
+            // born-vih
+            set_elem(mut sh, names[k][..b].clone(), open_key(sh, names[k][(b + 1)..(names[k].len() - 1)].clone(), is_assoc(sh, names[k][..b].clone()))?, move v, false)?
         } else {
             set(mut sh, names[k], move v)?
         }
@@ -2013,10 +2091,13 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             }
         }
         if act == "-" {
+            // born-vih
+            // In a background job this brings back ignoring, but without a trap of its own it ends it.
+            let mute = sh.quiet > 0 && (n == 2 || n == 3) && sh.traps.contains_str(key)
             let _ = sh.traps.shift_remove(key)
-            if n > 0 { if n == 2 && sh.o.interactive || sh.deadly.contains(n) { catch_signal(mut sh, n) } else {
+            if n > 0 { if n == 2 && sh.o.interactive || sh.deadly.contains(n) || n == 3 && sh.quiet > 0 && !mute { catch_signal(mut sh, n) } else {
                 // born-b7o
-                let _ = Sys.signal_raw(n, if sh.quiet.contains(n) { 1 } else { 0 })
+                let _ = Sys.signal_raw(n, if mute { 1 } else { 0 })
             } }
         } else {
             sh.traps.insert(key.clone(), act.clone())
@@ -2276,6 +2357,11 @@ priv fn b_getopts(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     set(mut sh, "OPTIND", "$ind")?
     sh.getopt_at = next
     if arg is .Some(v) { set(mut sh, "OPTARG", v.clone())? } else { let _ = unset_var(mut sh, "OPTARG", false)? }
+    // born-vih
+    if !valid_name(av[2]) {
+        warn(sh, "getopts: `${av[2]}': not a valid identifier")
+        return 1
+    }
     set(mut sh, av[2], move out)?
     0
 }
@@ -2413,6 +2499,8 @@ priv fn own_jobs(mut sh: Sh) {
 priv fn reap(mut sh: Sh) needs { Sys } {
     if sh.borrowed { return }
     let mon = sh.o.monitor
+    // born-vih
+    let done: Vec<(i32, i32)> = []
     for j in mut sh.jobs {
         for k in 0..j.pids.len() {
             if j.sts[k] >= 0 { continue }
@@ -2421,9 +2509,11 @@ priv fn reap(mut sh: Sh) needs { Sys } {
             if raw & 255 == 127 && raw != 127 << 8 { j.stopped = true } else {
                 j.sts[k] = raw
                 j.stopped = false
+                done.push((j.pids[k], raw))
             }
         }
     }
+    for d in done { collected(mut sh, d.0, d.1) }
 }
 
 priv fn job_done(j: Job) -> bool {
@@ -2508,6 +2598,8 @@ priv fn wait_one(mut sh: Sh, pid: i32) -> Option<i32> needs { World } {
     let code: i32 = 0
     try { let _ = Sys.waitpid(pid, mut st, 0)? } catch { std.os.Errno { code: e } => { code = e } }
     if code == 4 { return .None }
+    // born-vih
+    if code == 0 { collected(mut sh, pid, st.v) }
     .Some(if code != 0 { 127 << 8 } else { st.v })
 }
 
@@ -2546,11 +2638,10 @@ priv fn job_done_with(mut sh: Sh, id: u64, pids: Vec<i32>, v: i32) {
 /// Runs the trap of a signal that arrived while waiting, and names it.
 priv fn interrupted(mut sh: Sh) -> Option<i32> needs { World } fails { Ctl } {
     fetch_signals(mut sh)
-    if sh.pending.is_empty() { return .None }
     // born-376
     // The end of a child is what `wait` is for: its trap runs, and the waiting goes on.
     let s: Option<i32> = .None
-    for x in sh.pending { if s.is_none() && x != 20 { s = .Some(x) } }
+    if !sh.pending.is_empty() { s = .Some(sh.pending[0]) }
     poll_signals(mut sh)?
     s
 }
@@ -2566,6 +2657,15 @@ priv fn held_back(mut sh: Sh) -> bool needs { World } {
         }
     }
     false
+}
+
+// born-vih
+/// Stores the process id for `wait -p`.
+priv fn set_pid(mut sh: Sh, place: str, pid: i32) needs { World } fails { Ctl } {
+    if place.ends_with("]") && index_of(place, "[", 0) is .Some(b) {
+        let n = place[..b].clone()
+        set_elem(mut sh, n, open_key(sh, place[(b + 1)..(place.len() - 1)].clone(), is_assoc(sh, n))?, "$pid", false)?
+    } else { set(mut sh, place, "$pid")? }
 }
 
 priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
@@ -2596,7 +2696,7 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                     let pid = sh.jobs[k].pids[0]
                     // born-376
                     job_done_with(mut sh, sh.jobs[k].id, sh.jobs[k].pids.clone(), v)
-                    if !var.is_empty() { set(mut sh, var, "$pid")? }
+                    if !var.is_empty() { set_pid(mut sh, var, pid)? }
                     return v
                 }
                 live = true
@@ -2607,6 +2707,11 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         }
     }
     if args.is_empty() {
+        // born-vih
+        // The last background job stays known if it had ended before this.
+        reap(mut sh)
+        let known = sh.bgpid
+        for j in sh.jobs { if j.pids.contains(known) && !job_done(j) { known = 0 } }
         while !sh.jobs.is_empty() {
             if sh.jobs[0].stopped { break }
             // born-376
@@ -2615,7 +2720,7 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             let v = wait_job(mut sh, 0)?
             if v < 0 { return -v }
             // Only the wait that a trap interrupted still wants the status.
-            if sh.reaping { job_done_with(mut sh, id, pids, v) } else if job_with(sh, id, pids[0]) is .Some(k) { let _ = sh.jobs.try_remove(k) }
+            if sh.reaping || pids.contains(known) { job_done_with(mut sh, id, pids, v) } else if job_with(sh, id, pids[0]) is .Some(k) { let _ = sh.jobs.try_remove(k) }
         }
         // The last process substitution counts as a background job.
         let last = sh.bgpid
@@ -2634,7 +2739,7 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             let pid = pids[pids.len() - 1]
             v = wait_job(mut sh, k)?
             if v < 0 { return -v }
-            if !var.is_empty() { set(mut sh, var, "$pid")? }
+            if !var.is_empty() { set_pid(mut sh, var, pid)? }
             // A second `wait` for the same process gives the same answer.
             job_done_with(mut sh, id, pids, v)
         } else if sh.orphans.contains((whole(a) ?? -1).to_i32()) {

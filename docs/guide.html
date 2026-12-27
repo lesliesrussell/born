@@ -56,6 +56,8 @@ install -m 755 build/born ~/.local/bin/born</pre></div>
 <tr><td><code>born -x script.sh</code></td><td>Prints each command before it runs.</td></tr>
 <tr><td><code>born -l</code></td><td>Starts as a login shell.</td></tr>
 <tr><td><code>born --norc</code></td><td>Starts without your <code>~/.bornrc</code>.</td></tr>
+<!-- born-vih -->
+<tr><td><code>born --noprofile</code></td><td>A login shell starts without your <code>~/.born_profile</code>.</td></tr>
 <tr><td><code>born --rcfile file</code></td><td>Reads another file in its place.</td></tr>
 </table></div>
 <p>The options of <code>set</code> work here too, as in <code>born -eu script.sh</code>, and so do <code>-o option</code> and <code>-O shopt</code>.</p>
@@ -309,7 +311,7 @@ status 1</pre></div>
 <p>In bash, arithmetic runs a command that it finds in the value of a variable:</p>
 <div class="box"><pre data-sh>input='b[$(rm -rf ~/work)]'   # imagine this came from a file
 ((input))                     # bash runs it. born reports an error</pre></div>
-<p>The same goes for a subscript given to <code>declare</code>, <code>unset</code> and the like as text. born fills in <code>$name</code> and <code>${name}</code> there and nothing else.</p>
+<p>The same goes for a subscript given to <code>declare</code>, <code>unset</code> and the like as text. born fills in <code>$name</code> and <code>${name}</code> there and nothing else. The same rule holds for <code>read</code>, <code>printf -v</code> and <code>[ -v ]</code>.</p>
 <p>This is no sandbox. A script still does whatever it says.</p>
 </section>
 

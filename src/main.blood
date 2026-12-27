@@ -21,7 +21,7 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
         shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, held: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false
         sigs: false, pending: [], procs: [], orphans: [], parks: [], fed: false, deadly: [], touched: [], deaf: [], was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, hist_own: false, fc_deep: 0, comps: Map.new(), comping: false, begun: "", compopts: [], vi: vi_new(), cut: "", reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
         rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
-        tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", starting: false, plain: Set.new(), direct: false, reaping: false, forks: 0, ends: 0, quiet: [], args_set: false, cmd: ""
+        tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", starting: false, plain: Set.new(), direct: false, reaping: false, own: Set.new(), ended: 0, chld: false, quiet: 0, outer: false, pre: [], args_set: false, cmd: ""
     }
     for v in std.sys.Env.vars() {
         if v.0.starts_with("BASH_FUNC_") && v.0.ends_with("%%") {
@@ -72,7 +72,7 @@ priv fn own_path() -> str needs { World } {
     if p.starts_with("/") { p } else { "${cwd()}/$p" }
 }
 
-priv const USAGE: str = "usage: born [-abefhkmnptuvxBCEHPT] [-o option] [-O shopt] [-il] [--norc] [--rcfile file] [-c command | -s | file] [arg ...]"
+priv const USAGE: str = "usage: born [-abefhkmnptuvxBCEHPT] [-o option] [-O shopt] [-il] [--norc] [--noprofile] [--rcfile file] [-c command | -s | file] [arg ...]"
 
 pub fn main() -> u8 { provide { World } { start() } }
 
@@ -96,6 +96,8 @@ priv fn source_file(mut sh: Sh, path: str) -> Option<i32> needs { World } {
         .Err(.Exit(n)) => .Some(n),
         .Err(.Discard(n)) => {
             sh.last = n & 255
+            // born-vih
+            if n == FILE_END { sh.pipest = [1] }
             .None
         },
         .Err(_) => .None,
@@ -127,6 +129,7 @@ priv fn start() -> u8 needs { World } {
     let stdin = false
     let force_i = false
     let norc = false
+    let noprof = false
     let rc = "${get_or(sh, "HOME", "")}/.bornrc"
     if i < av.len() && av[i] == "-" { i += 1 }
     while i < av.len() && av[i].len() > 1 && (av[i].starts_with("-") || av[i].starts_with("+")) {
@@ -142,10 +145,16 @@ priv fn start() -> u8 needs { World } {
                 puts(1, "$USAGE\n")
                 return 0
             },
-            "--norc" | "--noprofile" | "--noediting" => {
+            "--norc" => {
                 norc = true
                 continue
             },
+            // born-vih
+            "--noprofile" => {
+                noprof = true
+                continue
+            },
+            "--noediting" => continue,
             "--login" => {
                 login = true
                 continue
@@ -187,6 +196,9 @@ priv fn start() -> u8 needs { World } {
             }
         }
     }
+    // born-vih
+    if login { shopt_set(mut sh, "login_shell", true) }
+    login = login && !noprof
     if cmd {
         if i >= av.len() {
             puts(2, "born: -c: option requires an argument\n")
@@ -202,7 +214,7 @@ priv fn start() -> u8 needs { World } {
             sh.src = sh.arg0.clone()
             sh.args = args_of(av.slice(i + 2, av.len()))
         }
-        if startup(mut sh, login && !norc) is .Some(n) { return leave(mut sh, n).to_u8() }
+        if startup(mut sh, login) is .Some(n) { return leave(mut sh, n).to_u8() }
         return run_top(mut sh, text).to_u8()
     }
     if i < av.len() && !stdin {
@@ -227,12 +239,12 @@ priv fn start() -> u8 needs { World } {
         }
         sh.arg0 = move given
         sh.src = move path
-        if startup(mut sh, login && !norc) is .Some(n) { return leave(mut sh, n).to_u8() }
+        if startup(mut sh, login) is .Some(n) { return leave(mut sh, n).to_u8() }
         return run_top(mut sh, b.into_str_lossy()).to_u8()
     }
     if i < av.len() { sh.args = args_of(av.slice(i, av.len())) }
     if force_i || Sys.isatty(0) == 1 && Sys.isatty(2) == 1 { return interactive(mut sh, login, if norc { "" } else { rc }).to_u8() }
-    if startup(mut sh, login && !norc) is .Some(n) { return leave(mut sh, n).to_u8() }
+    if startup(mut sh, login) is .Some(n) { return leave(mut sh, n).to_u8() }
     from_stdin(mut sh).to_u8()
 }
 
@@ -245,7 +257,6 @@ priv fn startup(mut sh: Sh, login: bool) -> Option<i32> needs { World } {
 }
 
 priv fn profile(mut sh: Sh) -> Option<i32> needs { World } {
-    shopt_set(mut sh, "login_shell", true)
     source_file(mut sh, "${get_or(sh, "HOME", "")}/.born_profile")
 }
 
