@@ -1197,3 +1197,46 @@ END
 for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
 ### logout
 mkdir h; export HOME=$PWD/h; for l in 'logout 3; echo $?' 'f(){ logout 3; }; f; echo no' "trap 'echo t' EXIT; logout 3" 'logout x; echo $?' '(logout 3); echo $?'; do for o in -l ''; do "$BASH" $o -c "$l" 2>/dev/null; echo "=$?"; done; done; echo 'logout 3; echo no' | "$BASH" -l; echo "=$?"
+### umask-readonly-and-subshells
+echo ')' >x3; cat >lines <<'END'
+umask ''; echo $?; umask -S ''; echo $?; umask -S 022; umask; umask -p -S u=rx; umask; umask -S u=rwx; umask -p 022; umask; umask -p u=rx; umask -- ''; echo $?
+set -e; trap 'echo "X$? ${v-u}"' EXIT; f() { local v=in; a[1/0]=1; echo c; }; f
+set -e; trap 'echo "X$? ${v-u}"' EXIT; f() { local v=in; a[1/0]=1; echo c; }; f || echo o; echo n
+set -e; trap 'echo "X$? ${v-u}"' EXIT; f() { local v=in; a[1/0]=1; echo c; }; if f; then echo t; fi; echo n
+set -e; (trap 'echo "X$? ${v-u}"' EXIT; f() { local v=in; a[1/0]=1; echo c; }; f); echo n
+set -e; trap 'echo "X$? ${v-u}"' EXIT; f() { local v=in; shift 1 2; echo c; }; f; echo n
+set -e; readonly r=1; readonly r=2 || echo a; echo n
+set -e; readonly r=1; declare r=2 || echo b; echo n
+set -e; readonly r=1; let r=2 || echo c; echo n
+set -e; readonly r=1; let r=2; echo n
+set -e; readonly r=1; (( r=2 )) || echo c; echo n
+set -e; readonly r=1; typeset r=2 || echo c; echo n
+set -e; readonly r=1; f(){ local r=2 || echo c; echo k; }; f; echo n
+set -e; readonly r=1; declare -a r=(2) || echo c; echo n
+set -e; readonly r=1; f(){ declare -g r=2 || echo c; echo k; }; f; echo n
+set -e; readonly r=1; [[ r=2 -eq 2 ]] || echo c; echo n
+set -e; x=$( ( wait 1; echo 9:$? ); echo 10:$? ); echo "$x"; wait 1 || echo o; wait 1; echo n
+set -e; wait 1; echo n
+set -e; (wait 1; echo a); echo n
+mkdir -p e; echo echo l >e/l; . -p . e/l; echo $?; . -p e l; echo $?; . -p $PWD e/l; echo $?
+echo 'false; echo k; (exit 3)' >q; trap 'echo E $?' ERR; . ./q || echo o; readonly r=0; eval "r=1" && echo y; echo n
+trap 'echo E $?' ERR; readonly r=0; eval "r=1"; echo n
+readonly r=0; trap 'echo E $?' ERR; eval "r=1; echo k" || echo o; echo n
+trap 'echo E $?' ERR; exit x; echo n
+trap 'echo E $?' ERR; f(){ return x; }; f; echo n
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo no" ]]' DEBUG; echo yes | echo no; echo $? ${PIPESTATUS[@]}; true | echo no; echo $? ${PIPESTATUS[@]}; (exit 3) | echo no; echo $? ${PIPESTATUS[@]}; true | (exit 3) | echo no; echo $? ${PIPESTATUS[@]}; (exit 3) | true | echo no; echo $? ${PIPESTATUS[@]}
+export -p | grep OLDPWD; export | grep OLDPWD; declare -p OLDPWD; cd /; export -p | grep -c OLDPWD
+set -e; x=$(false; echo k); echo "$x"; shopt inherit_errexit; set -o posix; shopt inherit_errexit; set +o posix; shopt inherit_errexit
+shopt -u inherit_errexit; set -e; x=$(false; echo k); echo "$x"
+readonly r=1; declare -a r=(2) || echo c; echo n
+readonly r=1; f(){ declare -a r=(2) || echo c; echo n; }; f; echo m
+readonly r=1; f(){ declare -ga r=(2) || echo c; echo n; }; f; echo m
+readonly r=1; export r=(2) || echo c; echo n
+readonly r=1; readonly r=(2) || echo c; echo n
+readonly -a r=(1); set -e; declare r=2 || echo c; echo n
+set -e; readonly r=1; readonly r=(2) || echo c; echo n
+readonly r=1; eval 'declare r=(2); echo k'; echo n
+export OLDPWD; echo "${OLDPWD-u}"; cd -; echo $?; env | grep -c OLDPWD; [[ -v OLDPWD ]]; echo $?; echo ~-; unset OLDPWD; export -p | grep -c OLDPWD
+hash -p '/tmp/a;b' x; hash -l
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done

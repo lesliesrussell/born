@@ -62,6 +62,9 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
     // born-0kk
     set_flags(mut sh, "OPTIND", F_INT, 0)
     put_raw(mut sh, "OPTERR", "1")
+    // born-0kk
+    // Exported from the start, but only a directory counts.
+    if !is_dir(get_or(sh, "OLDPWD", "")) { sh.vars.insert("OLDPWD", Var { val: .Unset, flags: F_EXPORT }) }
     if !sh.vars.contains_str("SHELL") { put_raw(mut sh, "SHELL", pw_text(Sys.getpwuid(Sys.getuid()), PW_SHELL) ?? "/bin/sh") }
     if !sh.vars.contains_str("TERM") { put_raw(mut sh, "TERM", "dumb") }
     // born-q7l

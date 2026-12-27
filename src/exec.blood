@@ -1096,7 +1096,7 @@ priv fn redirect_plain(mut sh: Sh, s: Simple, outside: bool) -> bool needs { Wor
 priv fn posix_end(mut sh: Sh, argv: Vec<str>, st: i32) fails { Ctl } {
     if st == 0 || !sh.o.posix || sh.o.interactive { return }
     // The subshells of a prompt go on after an `eval` or `.` that failed as a whole.
-    if sh.grave == 2 && sh.prompted && (sh.noerr || argv[0] is "eval" | "." | "source") { return }
+    if sh.prompted && (sh.noerr || sh.grave == 2 && argv[0] != "export" && argv[0] != "readonly") { return }
     if sh.grave == 2 && !sh.eased {
         sh.bail = !sh.from_c
         fail .Exit(st)
@@ -1129,7 +1129,7 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
     let name = argv[0].clone()
     // born-0kk
     // Only an `exit` right after a refused one, or after `jobs`, leaves stopped jobs behind.
-    if sh.nag > 0 && !(name is "exit" | "logout" | "jobs") { sh.nag = 0 }
+    if name == "jobs" && sh.o.interactive { sh.nag = 1 } else if sh.nag > 0 && !(name is "exit" | "logout") { sh.nag = 0 }
     let last = argv[argv.len() - 1].clone()
     let is_fn = sh.funcs.contains_str(name)
     let st: i32 = 0
@@ -1151,7 +1151,7 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
         if !good? {
             drop_procs(mut sh, mark)
             // born-0kk
-            if !is_fn && sh.o.posix && !sh.o.interactive && is_posix_special(name) { fail .Exit(1) }
+            if !is_fn && sh.o.posix && !sh.o.interactive && !(sh.prompted && sh.noerr) && is_posix_special(name) { fail .Exit(1) }
             return 1
         }
         // born-0kk
@@ -1213,7 +1213,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     let nest = whole(get_or(sh, "FUNCNEST", "0")) ?? 0
     if nest > 0 && sh.frames.len() >= nest.to_u64() {
         warn(sh, "$name: maximum function nesting level exceeded ($nest)")
-        fail top_ctl(sh, 1)
+        fail top_ctl(mut sh, 1)
     }
     // Each depth of recursion borrows a private copy of the body and hands it back.
     let body: Option<Cmd> = .None
@@ -1440,8 +1440,8 @@ priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World
     let base = sh.parks.len()
     if !redirect_plain(mut sh, s, false)? {
         // born-0kk
-        if sh.o.posix && !sh.o.interactive { fail .Exit(1) }
-        if stay || argv.len() < 2 { return 1 }
+        if sh.o.posix && !sh.o.interactive && !(sh.prompted && sh.noerr) { fail .Exit(1) }
+        if stay || argv.len() < 2 || sh.prompted && sh.noerr && sh.o.posix { return 1 }
         fail .Exit(1)
     }
     let i: u64 = 1
@@ -1857,6 +1857,8 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
         }
         // born-0kk
         if skip {
+            // Nobody reads what the part before writes, but it may finish.
+            if prev >= 0 && i + 1 == n && job.is_none() { let _ = slurp(prev) }
             if prev >= 0 { let _ = Sys.close(prev) }
             if p.w >= 0 { let _ = Sys.close(p.w) }
             prev = p.r
@@ -2171,6 +2173,8 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
     p.last = true
     let st: i32 = 0
     let loops = sh.loops
+    // born-0kk
+    let calm = sh.noerr
     while true {
         p.ext = sh.so.extglob
         if sh.so.aliases && !sh.aliases.is_empty() { p.aliases = sh.aliases.clone() } else if !p.aliases.is_empty() { p.aliases = Map.new() }
@@ -2224,7 +2228,7 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                     if n & TOP != 0 && sh.nest > 0 { fail .Discard(n) }
                     st = n & 255
                     sh.last = st
-                    sh.noerr = false
+                    sh.noerr = calm
                     sh.loops = loops
                     sh.pend.clear()
                     // born-ule

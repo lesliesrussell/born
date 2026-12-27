@@ -270,7 +270,12 @@ priv const EASY: i32 = 2048
 priv fn strict(sh: Sh) -> bool { sh.o.posix && !sh.o.interactive && !sh.prompted }
 
 /// For errors that end the whole line, and with `-c` everything.
-priv fn top_ctl(sh: Sh, n: i32) -> Ctl { if sh.from_c && !sh.o.interactive && !sh.leaving { .Exit(1) } else { .Discard(n | TOP) } }
+priv fn top_ctl(mut sh: Sh, n: i32) -> Ctl {
+    if !sh.from_c || sh.o.interactive || sh.leaving { return .Discard(n | TOP) }
+    // The locals of the functions left are gone when the EXIT trap runs.
+    sh.unwind = true
+    .Exit(1)
+}
 
 /// The status of a child that ended with `Discard(n)`.
 priv fn dropped(sh: Sh, n: i32) -> i32 { if n & ~EASY == 1 && strict(sh) { fatal(sh) } else if n & TOP != 0 { 1 } else { n & 255 } }
@@ -280,7 +285,7 @@ priv fn subscript(mut sh: Sh, key: str) -> i64 needs { World } fails { Ctl } {
     match try arith(mut sh, key) {
         .Ok(n) => n,
         .Err(e) => match e {
-            .Discard(n) if n & ~EASY == 1 => { fail top_ctl(sh, 1) },
+            .Discard(n) if n & ~EASY == 1 => { fail top_ctl(mut sh, 1) },
             _ => { fail e },
         },
     }
@@ -1273,6 +1278,8 @@ priv fn opt_set(mut sh: Sh, n: str, v: bool) -> bool {
         "physical" => { sh.o.physical = v },
         "pipefail" => { sh.o.pipefail = v },
         "posix" => {
+            // born-0kk
+            if v { shopt_set(mut sh, "inherit_errexit", true) }
             sh.o.posix = v
             // born-fjs
             if !v { let _ = sh.vars.shift_remove("POSIXLY_CORRECT") } else if !sh.vars.contains_str("POSIXLY_CORRECT") { put_raw(mut sh, "POSIXLY_CORRECT", "y") }
