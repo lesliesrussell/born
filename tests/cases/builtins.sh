@@ -78,3 +78,27 @@ x=old; read -t 0 -u 7; echo $?; read -u 7 x; echo $? $x; read -t 1 -u 7 x; echo 
 (read -u 7 x; read x <&-; read x </) 2>&1 7<&- | sed 's/.*read: //'
 ### read-huge-count
 x=o; read -n 2147483648 x <<<ab; echo $? $x; read -N 99999999999 x <<<ab; echo $? $x; read -n 2147483647 x <<<ab; echo $? $x
+# born-7z4
+### subscript-text-quotes
+while IFS= read -r k; do (declare -A m; x=k; declare "m[$k]=1"; declare -p m; unset "m[$k]"; declare -p m) 2>&1 | sed 's/.*: line [0-9]*: //'; done <<'END'
+\\
+\\$x
+\$x
+a\\b
+\`
+\"
+\a
+a\ b
+\]
+"q"
+'q'
+"$x"
+'$x'
+"a b"c
+"a\b\"\$"
+a\$x"$x"
+$'a\tb'
+$x$x
+END
+### unset-empty-subscript
+a=(1 2 3); unset 'a[$nope]'; echo $?; declare -p a; a=(1 2 3); unset 'a["1"]'; declare -p a; unset 'a[]' 2>/dev/null; declare -p a; declare -A m=([@]=1 [b]=2); unset 'm["@"]'; declare -p m
