@@ -35,8 +35,8 @@ pub struct Var { val: Val, flags: u32 }
 /// What `a=1 f` covers while the function runs, whose frame is at `depth`. (A builtin has no frame.)
 // born-suh
 /// `mine`: those of them that a `local` run by the builtin has made its own; they go with it.
-/// `decl`: the command is itself a declaration.
-pub struct Pre { depth: u64, saved: Vec<Saved>, mine: Vec<str>, decl: bool }
+/// `decl`: the command is itself a declaration. `keep`: in POSIX mode a special builtin assigns for good.
+pub struct Pre { depth: u64, saved: Vec<Saved>, mine: Vec<str>, decl: bool, keep: bool }
 pub struct Saved { name: str, old: Option<Var> }
 pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
 pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
@@ -133,6 +133,8 @@ pub struct Sh {
     // born-suh
     /// Counts the times that a job was started or stopped, which decides what `%+` is.
     turn: u64
+    /// This child runs one command of a pipeline, which sees the jobs of its parent if it is `jobs`.
+    peek: bool
     /// The shell that this child came from has job control.
     watch: bool
     /// The number of the job that `fg` brought back, in case it is stopped again.
@@ -892,6 +894,11 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
                     settle(mut sh, name)
                     return true
                 }
+                // born-suh
+                if sh.pre[q].keep {
+                    let _ = sh.pre[q].saved.try_remove(k)
+                    break
+                }
                 if sh.pre[q].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
                 return true
             }
@@ -917,7 +924,11 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
             }
         }
         // born-vih
-        for p in 0..sh.pre.len() {
+        // born-suh
+        // The innermost comes last.
+        let p = sh.pre.len()
+        while p > 0 {
+            p -= 1
             if sh.pre[p].depth != f { continue }
             for k in 0..sh.pre[p].saved.len() {
                 if sh.pre[p].saved[k].name == name {
@@ -973,18 +984,19 @@ priv fn in_frame(sh: Sh, name: str) -> bool {
     false
 }
 
-/// The innermost assignment to `name` in front of a builtin that runs in this function; with `past`, not
-/// counting the declaration under way.
-priv fn cover_of(sh: Sh, name: str, past: bool) -> Option<u64> {
+/// The assignment to `name` in front of a builtin that runs in this function: the innermost, or with `outer` the
+/// outermost.
+priv fn cover_of(sh: Sh, name: str, outer: bool) -> Option<u64> {
     let n = fn_depth(sh)
+    let at: Option<u64> = .None
     let q = sh.pre.len()
     while q > 0 {
         q -= 1
         if sh.pre[q].depth < n { break }
-        if past && sh.pre[q].decl { continue }
-        for s in sh.pre[q].saved { if s.name == name { return .Some(q) } }
+        for s in sh.pre[q].saved { if s.name == name { at = .Some(q) } }
+        if at.is_some() && !outer { break }
     }
-    .None
+    at
 }
 
 // born-376

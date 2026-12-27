@@ -44,10 +44,17 @@ pub extern service SigSys {
     fn write(fd: i32, @ptr b: [u8], n: u64) -> i64 = "write";
 }
 
+// born-suh
+/// `siginfo_t`, which `waitid` fills in; `code` and `pid` share the second word.
+@repr(C)
+pub struct SigInfo { a: u64, who: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64 }
+
 pub extern service Sys {
     fn fork() -> i32 = "fork";
     fn execve(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
     fn waitpid(pid: i32, mut st: WaitStatus, opts: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    // born-suh
+    fn waitid(kind: i32, id: u32, mut info: SigInfo, opts: i32) -> i32 fails { std.os.Errno } = "waitid";
     fn pipe(mut p: FdPair) -> i32 fails { std.os.Errno } = "pipe";
     fn dup2(a: i32, b: i32) -> i32 fails { std.os.Errno } = "dup2";
     fn close(fd: i32) -> i32 = "close";

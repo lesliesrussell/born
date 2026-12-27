@@ -7,7 +7,7 @@ Package {
     caps: [.Fs, .Env, .Clock]
     ffi: Ffi {
         symbols: [
-            "fork", "execve", "waitpid", "pipe", "dup", "dup2", "close", "open", "read", "write", "lseek", "_exit"
+            "fork", "execve", "waitpid", "waitid", "pipe", "dup", "dup2", "close", "open", "read", "write", "lseek", "_exit"
             "getpid", "getppid", "getuid", "geteuid", "getgid", "getegid", "getpgrp", "setpgid", "tcsetpgrp", "tcgetpgrp"
             "kill", "signal", "siginterrupt", "poll", "fcntl", "getcwd", "chdir", "access", "stat", "lstat", "isatty"
             "umask", "mkstemp", "unlink", "tcgetattr", "tcsetattr", "cfmakeraw", "ioctl", "regcomp", "regexec"

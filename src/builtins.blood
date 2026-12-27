@@ -2141,7 +2141,12 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             continue
         }
         let n = sig_num(key)
-        if n > 0 && deaf_to(mut sh, n) { continue }
+        // born-suh
+        // A script without `#!` may trap what the shell before it ignored.
+        if n == 20 && sh.mute {
+            sh.mute = false
+            sh.deaf.retain { x => x != 20 }
+        } else if n > 0 && deaf_to(mut sh, n) { continue }
         if key == "EXIT" && act != "-" && !act.is_empty() && !sh.o.interactive {
             // A signal must not kill us before the trap has run.
             for d in DEADLY {
@@ -2578,7 +2583,6 @@ priv fn reap(mut sh: Sh) needs { Sys } {
                     j.turn = turn
                 }
                 j.stopped = true
-                j.hurt = true
             } else {
                 j.sts[k] = raw
                 // born-0vo
@@ -2594,15 +2598,15 @@ priv fn reap(mut sh: Sh) needs { Sys } {
 }
 
 // born-suh
-/// Where `%+` and `%-` are: stopped jobs come first, then whatever was started or stopped last. A job that died
-/// while it was stopped is neither.
+/// Where `%+` and `%-` are: at whatever was started or stopped last, as `rank_jobs` has it.
 priv fn top_jobs(sh: Sh) -> (Option<u64>, Option<u64>) {
     let a: Option<u64> = .None
     let b: Option<u64> = .None
     for i in 0..sh.jobs.len() {
-        if sh.jobs[i].hurt && job_done(sh.jobs[i]) { continue }
-        if a is .Some(x) && !job_before(sh.jobs[i], sh.jobs[x]) {
-            if b is .Some(y) && !job_before(sh.jobs[i], sh.jobs[y]) { continue }
+        if sh.jobs[i].hurt { continue }
+        let t = sh.jobs[i].turn
+        if a is .Some(x) && t < sh.jobs[x].turn {
+            if b is .Some(y) && t < sh.jobs[y].turn { continue }
             b = .Some(i)
         } else {
             b = a
@@ -2611,13 +2615,50 @@ priv fn top_jobs(sh: Sh) -> (Option<u64>, Option<u64>) {
     }
     (a, b)
 }
-priv fn job_before(a: Job, b: Job) -> bool { if a.stopped != b.stopped { a.stopped } else { a.turn > b.turn } }
+
+/// When a job goes to the background, stopped jobs come before running ones and later ones before earlier ones.
+/// Jobs that have ended are out of it.
+priv fn rank_jobs(mut sh: Sh) {
+    let t = sh.turn
+    for j in mut sh.jobs {
+        if job_done(j) { j.hurt = true } else if !j.stopped {
+            t += 1
+            j.turn = t
+        }
+    }
+    // Stopped jobs keep their order among themselves.
+    let order: Vec<u64> = []
+    let low: u64 = 0
+    while true {
+        let next: Option<u64> = .None
+        for i in 0..sh.jobs.len() {
+            if !sh.jobs[i].stopped || sh.jobs[i].hurt || sh.jobs[i].turn <= low { continue }
+            if next is .Some(x) && sh.jobs[x].turn < sh.jobs[i].turn { continue }
+            next = .Some(i)
+        }
+        let .Some(i) = next else { break }
+        low = sh.jobs[i].turn
+        order.push(i)
+    }
+    for i in order {
+        t += 1
+        sh.jobs[i].turn = t
+    }
+    sh.turn = t
+}
+
+/// Brings the states of jobs up to date, if any child has news. (One question to the system, however many jobs.)
+priv fn reap_any(mut sh: Sh) needs { Sys } {
+    if sh.jobs.is_empty() || sh.borrowed { return }
+    let w = SigInfo { a: 0, who: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0, k: 0, l: 0 }
+    let r = try { Sys.waitid(0, 0, mut w, if sh.o.monitor { 45 } else { 37 })? } catch { std.os.Errno { code: _ } => -1 }
+    if r != 0 || w.who >> 32 != 0 { reap(mut sh) }
+}
 
 /// Notes that a job was told to go on.
 priv fn job_wakes(mut j: Job) {
     j.stopped = false
     j.told = false
-    j.hurt = false
     for k in 0..j.sts.len() { if j.sts[k] < 0 { j.sts[k] = -1 } }
 }
 
@@ -2969,12 +3010,18 @@ priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails {
         return 1
     }
     // born-suh
+    if name == "bg" && !sh.jobs[i].stopped && !job_done(sh.jobs[i]) {
+        warn(sh, "bg: job ${sh.jobs[i].id} already in background")
+        return 0
+    }
     let top = top_jobs(sh)
     job_wakes(mut sh.jobs[i])
     let pg = sh.jobs[i].pgid
     if name == "bg" {
         sh.jobs[i].bg = true
         puts(1, "[${sh.jobs[i].id}]${if top.0 == .Some(i) { "+" } else if top.1 == .Some(i) { "-" } else { " " }} ${sh.jobs[i].txt} &\n")
+        // born-suh
+        rank_jobs(mut sh)
         let _ = Sys.kill(-pg, 19) ?? 0
         return 0
     }

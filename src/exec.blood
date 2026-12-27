@@ -143,20 +143,24 @@ priv fn child_init(mut sh: Sh) needs { World } {
 }
 
 // born-suh
-priv fn is_jobs(c: Cmd) -> bool {
-    let .Simple(s) = c else { return false }
-    for w in s.words {
-        let name = if w.ps.len() == 1 && w.ps[0] is .Lit(x) { x.clone() } else { "" }
-        if name != "command" { return name == "jobs" }
+/// Where the command name is, behind `command` and `builtin`.
+priv fn verb_at(argv: Vec<str>) -> u64 {
+    let at: u64 = 0
+    while at + 1 < argv.len() && argv[at] is "command" | "builtin" {
+        let c = argv[at] == "command"
+        at += 1
+        while c && at + 1 < argv.len() && argv[at] == "-p" { at += 1 }
+        if at + 1 < argv.len() && argv[at] == "--" { at += 1 }
     }
-    false
+    at
 }
 
 /// The rest of a forked child's life: run `c`, then exit with its status.
 priv fn run_child(mut sh: Sh, c: Cmd, piped: bool) needs { World } {
     // born-suh
     // A subshell has no jobs yet. Only `jobs | cmd` shows those of its parent, as `$(jobs)` does.
-    if !(piped && is_jobs(c)) { sh.jobs.clear() }
+    sh.peek = piped && c is .Simple(_)
+    if !sh.peek { sh.jobs.clear() }
     // A loop outside is out of reach. (`$(..)` is different: `break` there ends the substitution.)
     sh.loops = 0
     // born-376
@@ -860,14 +864,8 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
     // `POSIXLY_CORRECT=1 eval ..` is in POSIX mode already.
     if !is_fn && sh.o.posix && is_posix_special(name) { special = true }
     // `a=1 export a`, `a=1 local a`: what the command declares keeps the value.
-    let at: u64 = 0
-    while at + 1 < argv.len() && argv[at] is "command" | "builtin" {
-        // born-suh
-        let c = argv[at] == "command"
-        at += 1
-        while c && at + 1 < argv.len() && argv[at] == "-p" { at += 1 }
-        if at + 1 < argv.len() && argv[at] == "--" { at += 1 }
-    }
+    // born-suh
+    let at = verb_at(argv)
     let words = argv.slice(at, argv.len())
     let verb = words[0].clone()
     let decl = !is_fn && verb is "export" | "readonly" | "declare" | "typeset" | "local"
@@ -884,11 +882,17 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
         }
     }
     for o in old { had.push(in_frame(sh, o.name)) }
-    sh.pre.push(Pre { depth: sh.frames.len(), saved: old.clone(), mine: [], decl })
+    sh.pre.push(Pre { depth: sh.frames.len(), saved: old.clone(), mine: [], decl, keep: special })
     let r = try run_words(mut sh, s, move argv, tail, mark)
     let left: Vec<Saved> = []
     if sh.pre.try_pop() is .Some(p) { left = p.saved.clone() }
-    if special { left.clear() }
+    if special {
+        // born-suh
+        // It is there to stay, unless a `local` took it over and unset it.
+        let gone: Vec<Saved> = []
+        for x in left { if get(sh, x.name).is_none() { gone.push(x.clone()) } }
+        left = move gone
+    }
     if !is_fn {
         let inside = fn_depth(sh) > 0
         let keeps = decl && if verb is "export" | "readonly" { !flags.contains("n") } else { if inside { !flags.contains("g") } else { flags.contains("x") || flags.contains("r") } }
@@ -903,7 +907,7 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
                 // born-suh
                 // Under `a=1 eval 'a=2 local a'` the function's local gets the value, and stays hidden until `eval` ends.
                 if inside && !(verb is "export" | "readonly") && !flags.contains("g") {
-                    if cover_of(sh, n, false) is .Some(q) {
+                    if cover_of(sh, n, true) is .Some(q) {
                         for k in 0..sh.pre[q].saved.len() {
                             if sh.pre[q].saved[k].name != n { continue }
                             if made { covered(mut sh, sh.pre[q].saved[k].clone()) }
@@ -977,6 +981,12 @@ priv fn exchange(mut sh: Sh, mut p: Pre) needs { World } {
 }
 
 priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u64) -> i32 needs { World } fails { Ctl } {
+    // born-suh
+    if sh.peek {
+        sh.peek = false
+        let at = verb_at(argv)
+        if sh.funcs.contains_str(argv[0]) || argv[at] != "jobs" || argv.slice(0, at).contains("builtin") { sh.jobs.clear() }
+    }
     if sh.o.xtrace {
         trace(mut sh, std.text.join([quote_needed(x) for x in argv], " "))?
     }
@@ -1156,7 +1166,7 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
     if !s.asg.is_empty() {
         if sh.pre.try_pop() is .Some(p) {
             restore(mut sh, p.saved.clone())
-            sh.pre.push(Pre { depth: p.depth, saved: [], mine: [], decl: p.decl })
+            sh.pre.push(Pre { depth: p.depth, saved: [], mine: [], decl: p.decl, keep: p.keep })
         }
     }
     let txt = if !sh.o.monitor { "" } else if s.txt.is_empty() { std.text.join(argv, " ") } else { s.txt.clone() }
@@ -1589,7 +1599,7 @@ priv fn secs(ms: i64, digits: u64) -> str {
 priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { World } fails { Ctl } {
     // born-suh
     // `jobs | cmd` runs in a child, which cannot find out for itself what has ended.
-    if !sh.jobs.is_empty() { reap(mut sh) }
+    reap_any(mut sh)
     let n = cmds.len()
     let pids: Vec<i32> = []
     let prev: i32 = -1
@@ -1686,7 +1696,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
         sh.turn += 1
         let at = sh.jobs.len()
         while at > 0 && sh.jobs[at - 1].id > id { at -= 1 }
-        let _ = try sh.jobs.insert(at, Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -100 - (s >> 8 & 255) } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail, turn: sh.turn, hurt: true })
+        let _ = try sh.jobs.insert(at, Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -100 - (s >> 8 & 255) } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail, turn: sh.turn, hurt: false })
         puts(2, "\n[$id]+  Stopped                    $txt\n")
         if sh.loops > 0 { fail .Break(sh.loops) }
         return exit_of(raw)
@@ -1779,14 +1789,13 @@ priv fn hush(mut sh: Sh, first: bool) needs { World } {
 /// Puts started processes on the job list.
 priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
     own_jobs(mut sh)
-    // born-suh
-    // What has ended by now is not the current job any more.
-    for j in mut sh.jobs { if job_done(j) { j.hurt = true } }
     let id = next_job(sh)
     let last = pids[pids.len() - 1]
     // born-suh
     sh.turn += 1
     sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, told: false, bg: true, pf: sh.o.pipefail, turn: sh.turn, hurt: false })
+    // born-suh
+    rank_jobs(mut sh)
     sh.bgpid = last
     if sh.o.interactive { puts(2, "[$id] $last\n") }
     sh.pipest = [0]

@@ -896,7 +896,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         fail .Discard(1)
     }
     // born-suh
-    if !sh.jobs.is_empty() { reap(mut sh) }
+    reap_any(mut sh)
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     // born-vih
@@ -909,6 +909,8 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         }
         if !sh.so.inherit_errexit { sh.o.errexit = false }
         sh.nest += 1
+        // born-suh
+        sh.peek = false
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(p.w)
@@ -950,6 +952,8 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
         let _ = Sys.close(mine)
         let _ = Sys.dup2(theirs, if input { 1 } else { 0 }) ?? 0
         let _ = Sys.close(theirs)
+        // born-suh
+        sh.peek = false
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(theirs)

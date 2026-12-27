@@ -278,7 +278,19 @@ env BASHOPTS=nullglob:bogus "$BASH" -c 'shopt nullglob; echo no*such; env | grep
 ### background-timed-and-negated-twice
 { time ! true & wait $!; echo $?; time ! false & wait $!; echo $?; ! time true & wait $!; echo $?; } 2>/dev/null; ! ! ! true & wait $!; echo $?; ! ! sleep .1 & jobs; wait; !  sleep .1 & jobs; wait; ! ! sleep .1 | sleep .1 & jobs; wait
 ### jobs-long-states
-p() { jobs -l | sed 's/ *[0-9]\{3,\}/ P/'; }; true | false & sleep .1; p; true | cat | true & sleep .1; p; false | sleep .3 & sleep .1; p; wait; set -m; true | sleep 1 | sleep 1 & sleep .1; kill -STOP %1; sleep .1; p; kill -CONT %1; sleep .1; p; kill %1; sleep .1; p; sleep 1 & kill -TTIN %1; sleep .1; p; kill -9 %1; sleep .1; jobs; sleep 1 & sleep 1 & kill -TSTP %1; sleep .1; p; jobs; kill -CONT %1; sleep .1; jobs; jobs %-; kill -9 %+; kill -9 %2
+p() { jobs -l | sed 's/ *[0-9]\{3,\}/ P/'; }; true | false & sleep .1; p; true | cat | true & sleep .1; p; false | sleep .3 & sleep .1; p; wait; set -m; true | sleep 1 | sleep 1 & sleep .1; kill -STOP %1; sleep .1; p; kill -CONT %1; sleep .1; p; kill %1; sleep .1; p; sleep 1 & sleep .1; kill -TTIN %1; sleep .1; p; kill -9 %1; sleep .1; jobs; sleep 1 & sleep 1 & sleep .1; kill -TSTP %1; sleep .1; p; jobs; kill -CONT %1; sleep .1; jobs; jobs %-; kill -9 %+; kill -9 %2
 ### jobs-in-subshells
 sleep .5 & f() { jobs; }; f | cat; jobs | cat; command jobs | cat; eval jobs | cat; if jobs; then :; fi | cat; true | jobs; true | { jobs; }; echo -; (f); (jobs) & wait $!; f & wait $!; { jobs; } & wait $!; jobs & wait $!
 x=$(jobs); echo "1$x"; x=$( (jobs) ); echo "2$x"; x=$(f); echo "3$x"; x=$({ jobs; }); echo "4$x"; x=$(jobs | cat); echo "5$x"; cat <(jobs); (kill %1; echo $?) 2>/dev/null; (wait %1; echo $?) 2>/dev/null; (wait; echo $?); (disown %1; echo $?) 2>/dev/null; (sleep .1 & jobs); jobs
+### local-under-two-assignments
+a=0; f() { a=1 eval 'a=2 eval "a=3 local a; echo \$a"; echo $a'; echo $a; }; f; echo $a; f() { a=1 eval 'local a; a=2 eval "a=3 local a; echo \$a"; echo $a'; echo $a; }; f; echo $a; f() { a=1 eval 'a=2 eval "a=3 declare a=4; echo \$a"; echo $a'; echo $a; }; f; echo $a; f() { local a=9; a=1 eval 'a=2 eval "a=3 local a"; echo $a'; echo $a; }; f; echo $a
+echo 'a=3 local a; echo $a' >e; f() { a=1 eval 'a=2 . ./e; echo $a'; echo $a; }; f; echo $a; f() { IFS=: eval 'IFS=, eval "IFS=. local IFS"'; }; f; printf %q "$IFS"; echo
+h() { unset a; echo "[$a]"; unset a; echo "[$a]"; unset a; echo "[$a]"; }; f() { a=1 eval 'a=2 eval "a=3 h"; echo $a'; echo $a; }; f; echo $a; a=0; f() { a=1 eval 'local a=2; a=3 h; echo $a'; echo $a; }; f; echo $a
+### posix-special-locals-and-unset
+set -o posix; a=0; f() { a=1 eval 'local a; unset a; echo "[$a]"'; echo "[$a]"; }; f; echo "[$a]"; f() { a=1 eval 'local a=3'; echo "[$a]"; }; f; echo "[$a]"; f() { a=1 eval 'a=4'; }; f; echo $a; a=0; f() { local a=7; a=1 eval 'echo $a'; echo "[$a]"; }; f; echo $a; a=1 unset a; echo "[$a]"; b=5; b=1 eval 'unset b; echo "[$b]"'; echo "[$b]"; set +o posix; POSIXLY_CORRECT=1 unset POSIXLY_CORRECT; shopt -qo posix; echo $?
+### jobs-shown-through-a-pipe
+sleep .5 & \jobs | cat; "jobs" | cat; j=jobs; $j | cat; command -p jobs | cat; a=1 jobs | cat; builtin jobs | cat; $j -p | wc -l; echo $(jobs) | cat; jobs() { command jobs; }; jobs | cat; echo -; kill %1
+### current-job
+set -m; sleep 1 & sleep .1; kill -STOP %1; sleep .1; jobs; kill -9 %1; sleep .1; jobs; sleep 2 & sleep 2 & sleep 2 & sleep .1; kill -STOP %1; kill -STOP %2; sleep .1; jobs; kill -CONT %2; sleep .1; jobs; sleep 2 & jobs; kill -CONT %1; sleep .1; jobs; sleep 2 & jobs; bg %1; echo $?; jobs; kill %1 %2 %3 %4 %5
+### trap-chld-in-plain-script
+printf 'trap "echo c" CHLD; /usr/bin/true; trap -p CHLD; trap - CHLD; trap -p CHLD; echo "$@"\n' >s; chmod +x s; trap '' CHLD; ./s 1 '2 3'; env BASHOPTS=login_shell:nullglob "$BASH" --norc -c 'shopt login_shell nullglob'
