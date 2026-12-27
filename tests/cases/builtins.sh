@@ -72,3 +72,9 @@ old=$IFS; IFS=,; x="1,2,3"; set -- $x; IFS=$old; echo $# $2; p="a b"; echo $p
 echo ${PWD:+set} ${HOME:+set} ${OLDPWD-unset}; (unset HOME; cd 2>/dev/null; echo $?)
 ### shift-n
 set -- 1 2 3 4; shift 2; echo $1; shift 3; echo $? $1; shift 0; echo $1
+# born-c08
+### read-bad-descriptor
+x=old; read -t 0 -u 7; echo $?; read -u 7 x; echo $? $x; read -t 1 -u 7 x; echo $? $x; read -a x -u 7; echo $? $x; read x <&-; echo $? $x; read x </; echo $? $x; read -t 0 x <&-; echo $? $x; read -t .5 x <&-; echo $? $x; exec 7</dev/null; read -t 0 -u 7; echo $?; read -u 7 x; echo $? "[$x]"
+(read -u 7 x; read x <&-; read x </) 2>&1 7<&- | sed 's/.*read: //'
+### read-huge-count
+x=o; read -n 2147483648 x <<<ab; echo $? $x; read -N 99999999999 x <<<ab; echo $? $x; read -n 2147483647 x <<<ab; echo $? $x

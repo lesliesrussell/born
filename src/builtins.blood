@@ -1513,6 +1513,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let ask = ""
     let wait: i64 = -1
     let fd: i32 = 0
+    let named = false
     let i: u64 = 1
     while i < av.len() && av[i].starts_with("-") && av[i].len() > 1 {
         if av[i] == "--" {
@@ -1547,7 +1548,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 'n' | 'N' => {
                     // born-5rb
                     let n = whole(v.trim()) ?? -1
-                    if n < 0 {
+                    if n < 0 || n > 2147483647 {
                         warn(sh, "read: $v: invalid number")
                         return 1
                     }
@@ -1569,12 +1570,20 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                         return 1
                     }
                     fd = n.to_i32()
+                    named = true
                 },
                 _ => {},
             }
         }
         i += 1
     }
+    // born-c08
+    let shut = (Sys.fcntl(fd, 1, 0) ?? -1) < 0
+    if shut && named {
+        warn(sh, "read: $fd: invalid file descriptor: ${errno_text(9)}")
+        return 1
+    }
+    if shut && wait == 0 { return 1 }
     // born-5rb
     if wait == 0 {
         // Only asks whether there is something to read.
@@ -1602,6 +1611,7 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let at0: u64 = 0
     let esc = false
     let chars: u64 = 0
+    let failed = false
     let end_ns = std.time.wall_ns() + std.num.min(wait, 1000000000000) * 1000000
     while chars < max {
         if at0 >= have {
@@ -1625,13 +1635,18 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             let eintr = false
             let n = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => {
                 eintr = code == 4
-                if !eintr { warn(sh, "read: read error: $fd: ${errno_text(code)}") }
+                // born-c08
+                if !eintr {
+                    warn(sh, "read: $fd: read error: ${errno_text(code)}")
+                    failed = true
+                }
                 0
             } }
             if eintr {
                 woken(mut sh, fd, saved, tty && (silent || max != std.u64.MAX))?
                 continue
             }
+            if failed { break }
             if n <= 0 {
                 st = 1
                 break
@@ -1667,6 +1682,8 @@ priv fn b_read(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     }
     if seek && at0 < have { let _ = Sys.lseek(fd, at0.to_i64() - have.to_i64(), 1) }
     if tty && (silent || max != std.u64.MAX) { let _ = Sys.tcsetattr(fd, 1, saved) }
+    // The variables keep their values.
+    if failed { return 1 }
     let ifs = get_or(sh, "IFS", " \t\n")
     if !arr.is_empty() {
         let out: Vec<str> = []
