@@ -57,6 +57,7 @@ GROUPS = {
         'set -o posix; readonly r=0\rif x=$(exec 9</nofile; echo a); then p t $x; fi\rif x=$(: 9</nofile; echo a); then p u $x; fi\r(builtin eval "if"; p b $?); p c $?\r(builtin . ./nofile; p d $?); p e $?\r(builtin export r=1; p f $?); p g $?',
         'trap : TERM; trap - TERM\rkill -TERM $$; sleep .1; p a\rtrap : QUIT; trap - QUIT; kill -QUIT $$; sleep .1; p b',
         '"$BASH" --norc -i\rsleep 9 &\rsleep .1; kill -STOP $!; sleep .3\rjobs\rexit 4\rp $?',
+        '"$BASH" --norc -i\rsleep 9 &\rsleep .1; kill -STOP $!; sleep .3\rcommand jobs\rexit 4\rp $?',
         'sleep .05 & { sleep .3; p x; jobs | wc -l >&9; } 2>&9',
         'sleep 9 & { kill $!; sleep .2; p x; for i in 1 2; do sleep .01; p $i; done; } 2>&9',
         'sleep .05 & { sleep .3 && p x; p y; } 2>&9',

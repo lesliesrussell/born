@@ -1240,3 +1240,42 @@ export OLDPWD; echo "${OLDPWD-u}"; cd -; echo $?; env | grep -c OLDPWD; [[ -v OL
 hash -p '/tmp/a;b' x; hash -l
 END
 for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### inherited-errexit-and-tested-eval
+echo ')' >x3; rm -f sh; cat >lines <<'END'
+f() { local -; set -o posix; }; set -e; f; x=$(false; echo a); echo "$x"; echo z; shopt inherit_errexit
+f() { local -; shopt -s inherit_errexit; }; f; shopt inherit_errexit
+shopt -s inherit_errexit; f() { local -; set -o posix; shopt -u inherit_errexit; }; f; shopt inherit_errexit
+f() { local -; set +o posix; shopt inherit_errexit; }; set -o posix; f; shopt inherit_errexit
+POSIXLY_CORRECT=1; shopt inherit_errexit; unset POSIXLY_CORRECT; shopt inherit_errexit; shopt -o posix
+POSIXLY_CORRECT=1 "$BASH" -c 'shopt inherit_errexit; shopt -o posix'
+POSIXLY_CORRECT=1 eval 'shopt inherit_errexit'; shopt inherit_errexit
+"$BASH" --posix -c 'shopt inherit_errexit'
+"$BASH" -o posix -c 'shopt inherit_errexit; set +o posix; shopt inherit_errexit'
+shopt -s extdebug lastpipe; skip() { [[ $BASH_COMMAND != *no* ]]; }; trap skip DEBUG; echo no | echo yes; echo $? ${PIPESTATUS[@]}; echo no | (exit 3); echo $? ${PIPESTATUS[@]}; true | echo no; echo $? ${PIPESTATUS[@]}; echo no | echo no; echo $? ${PIPESTATUS[@]}
+readonly a=(1); f() { readonly a=(7); echo in; }; f; echo n
+readonly a=(1); f() { export a=(7); echo in; }; f; echo n
+readonly a=(1); f() { declare -g a=(7); echo in; }; f; echo n
+readonly a=(1); f() { declare -ga a=(7); echo in; }; f; echo n
+readonly a=(1); f() { declare a=(7); echo in; }; f; echo n
+readonly a=(1); declare x=1 a=(2) y=3; echo n
+set -e; readonly r=0; if eval "r=1"; then echo t; fi; echo n
+set -e; readonly r=0; eval "r=1" || echo o; echo n
+set -e; readonly r=0; eval "r=1; echo k" && echo o; echo n
+set -e; readonly r=0; if eval "f(){ r=1; }; f"; then echo t; fi; echo n
+umask 1777; umask; umask -S; umask 7777; umask; umask 01777; umask; umask 17777; echo $?; umask 10000; echo $?; umask u=rwx; umask; umask 08; echo $?
+unset OLDPWD; cd /tmp; export -p | grep -c OLDPWD; cd /; declare -p OLDPWD
+declare +x OLDPWD; cd /tmp; declare -p OLDPWD
+unset PWD; cd /tmp; declare -p PWD
+hash -p '/tmp/a;b' x; hash -lt x; hash -t x
+ln -sf "$BASH" sh; ./sh -c 'shopt -o posix; echo $POSIXLY_CORRECT; shopt inherit_errexit'; echo $?
+set -e; readonly r=0; f(){ r=1; }; if f; then echo t; fi; echo n
+set -e; readonly r=0; f(){ r=1; }; f || echo o; echo n
+set -e; readonly r=0; f(){ local v=in; eval 'r=1'; echo k; }; v=out; trap 'echo "$v $?"' EXIT; f || echo o; echo n
+set -e; readonly r=0; echo 'r=1; echo k' >q; . ./q || echo o; echo n
+set -e; readonly r=0; eval 'eval "r=1"; echo k' || echo o; echo n
+set -e; readonly r=0; if eval ': ${!zz}; echo k'; then echo t; fi; echo n
+set -e; readonly r=0; if eval 'false; echo k'; then echo t; fi; eval 'false'; echo n
+set -e; readonly r=0; (eval "r=1" || echo o; echo n); echo m
+umask 1022; umask g=u; umask; umask -p; umask 00000022; umask
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done

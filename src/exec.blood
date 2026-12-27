@@ -465,7 +465,7 @@ priv fn stuck(mut sh: Sh, e: Ctl) -> Option<Ctl> {
             sh.bail = true
             .Some(.Exit(n))
         },
-        .Discard(n) if sh.o.errexit && n != 130 && n & (TOP | EASY) == 0 => {
+        .Discard(n) if sh.o.errexit && !sh.calm && n != 130 && n & (TOP | EASY) == 0 => {
             sh.bail = true
             .Some(.Exit(n & 255))
         },
@@ -1129,7 +1129,7 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
     let name = argv[0].clone()
     // born-0kk
     // Only an `exit` right after a refused one, or after `jobs`, leaves stopped jobs behind.
-    if name == "jobs" && sh.o.interactive { sh.nag = 1 } else if sh.nag > 0 && !(name is "exit" | "logout") { sh.nag = 0 }
+    if sh.o.interactive && argv[verb_at(argv)] == "jobs" { sh.nag = 1 } else if sh.nag > 0 && !(name is "exit" | "logout") { sh.nag = 0 }
     let last = argv[argv.len() - 1].clone()
     let is_fn = sh.funcs.contains_str(name)
     let st: i32 = 0
@@ -1235,7 +1235,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     if sh.funcs.get_view_str(name) is .Some(f) { if f.file != sh.src { sh.src = f.file.clone() } }
     // born-0kk
     open_scope(mut sh, true)
-    sh.frames.push(Frame { name: name.clone(), line, src: from.clone(), opts: .None, is_fn: true, hid: false, given: if sh.debugging { .Some(argv.slice(1, argv.len())) } else { .None } })
+    sh.frames.push(Frame { name: name.clone(), line, src: from.clone(), opts: .None, inherit: false, is_fn: true, hid: false, given: if sh.debugging { .Some(argv.slice(1, argv.len())) } else { .None } })
     // Without functrace (errtrace for ERR) these traps belong to the scope that set them.
     let outer: Vec<(str, str)> = []
     if !sh.traps.is_empty() {
@@ -1263,6 +1263,8 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
         if f.opts is .Some(o) {
             // born-fjs
             if sh.o.posix != o.posix { let _ = opt_set(mut sh, "posix", o.posix) }
+            // born-0kk
+            shopt_set(mut sh, "inherit_errexit", f.inherit)
             sh.o = o
         }
     }
@@ -1908,7 +1910,9 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
         sh.pipest = [0]
         return 0
     }
-    let st = wait_fg(mut sh, pg, pids, sh.last_txt.clone())?
+    // born-0kk
+    if pids.is_empty() { sh.pipest = [] }
+    let st: i32 = if pids.is_empty() { 0 } else { wait_fg(mut sh, pg, pids, sh.last_txt.clone())? }
     if last_st is .Some(v) {
         sh.pipest.push(v)
         st = v
@@ -2166,6 +2170,14 @@ priv fn line_at(s: str, i: u64) -> str {
 
 /// Parses and runs `text` in this shell: `eval`, `source`, traps, `-c` and scripts.
 priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails { Ctl } {
+    // born-0kk
+    let was = std.mem.replace(mut sh.calm, sh.noerr)
+    let r = try eval_lines(mut sh, text, line)
+    sh.calm = was
+    r?
+}
+
+priv fn eval_lines(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails { Ctl } {
     // born-vih
     // What `eval` and `.` run is no longer the child's one simple command.
     sh.direct = false
@@ -2217,12 +2229,15 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 .Discard(n) if sh.subshell == 0 => {
                     // born-2li
                     // Ctrl-C at the prompt comes back to the prompt, `set -e` or not.
-                    if sh.o.errexit && n != 130 && n & (TOP | EASY) == 0 { fail .Exit(n & 255) }
+                    if sh.o.errexit && !calm && n != 130 && n & (TOP | EASY) == 0 { fail .Exit(n & 255) }
                     // born-oln
                     if n == FILE_END { fail .Discard(n) }
                     // born-0kk
                     if n & ~EASY == 1 && strict(sh) {
-                        if n != 1 && sh.from_c && !sh.starting { fail .Exit(127) }
+                        if (n != 1 || calm) && sh.from_c && !sh.starting {
+                            sh.unwind = true
+                            fail .Exit(127)
+                        }
                         fail fatal_ctl(sh)
                     }
                     if n & TOP != 0 && sh.nest > 0 { fail .Discard(n) }

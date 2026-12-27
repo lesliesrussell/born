@@ -31,7 +31,7 @@ pub struct Args { v: Vec<str>, at: u64 }
 pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<str, str> } }
 pub struct Var { val: Val, flags: u32 }
 
-pub struct Frame { name: str, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool, given: Option<Vec<str>> }
+pub struct Frame { name: str, line: u64, src: str, opts: Option<Opts>, inherit: bool, is_fn: bool, hid: bool, given: Option<Vec<str>> }
 pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
 
 @derive(Copy)
@@ -168,6 +168,8 @@ pub struct Sh {
     bail: bool
     /// The EXIT trap is running.
     leaving: bool
+    /// The `eval`, `.` or trap that runs is itself being tested.
+    calm: bool
     /// The signals that were blocked before a fork that holds them all back.
     mask: Option<i32>
     /// This is a subshell of an interactive shell.
@@ -764,7 +766,11 @@ priv fn settle(mut sh: Sh, name: str) needs { World } {
             let v = get(sh, name)
             if v.is_none() { shopt_set(mut sh, "dotglob", false) } else if v != .Some("") { shopt_set(mut sh, "dotglob", true) }
         },
-        "POSIXLY_CORRECT" => { sh.o.posix = get(sh, name).is_some() },
+        "POSIXLY_CORRECT" => {
+            sh.o.posix = get(sh, name).is_some()
+            // born-0kk
+            if sh.o.posix { shopt_set(mut sh, "inherit_errexit", true) }
+        },
         _ => {},
     }
 }

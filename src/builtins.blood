@@ -914,8 +914,6 @@ priv fn change_dir(mut sh: Sh, who: str, to: str, physical: bool) -> i32 needs {
     }
     set(mut sh, "OLDPWD", old)?
     set(mut sh, "PWD", if physical { cwd() } else { path })?
-    set_flags(mut sh, "PWD", F_EXPORT, 0)
-    set_flags(mut sh, "OLDPWD", F_EXPORT, 0)
     0
 }
 
@@ -1427,6 +1425,8 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             // born-0vo
             let n = fn_depth(sh)
             sh.frames[n - 1].opts = .Some(sh.o)
+            // born-0kk
+            sh.frames[n - 1].inherit = sh.so.inherit_errexit
             continue
         }
         let e: u64 = 0
@@ -1522,7 +1522,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             // born-0kk
             if !is_local { sh.grave = 2 }
             if (cmd == "export" || cmd == "readonly") && sh.o.errexit { fail .Exit(1) }
-            if list.is_some() && !in_fn {
+            if list.is_some() && (!in_fn || !is_local || cmd is "export" | "readonly" || global && kind == 0) {
                 // Here an array ends the line.
                 sh.pend.clear()
                 fail .Discard(1 | EASY | MILD)
@@ -1876,7 +1876,7 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     let src = std.mem.replace(mut sh.src, path.clone())
     let ctx = std.mem.replace(mut sh.ctx, "")
     let line = sh.line
-    sh.frames.push(Frame { name: "source", line, src: src.clone(), opts: .None, is_fn: false, hid: false, given: if !sh.debugging { .None } else if given { .Some(args_all(sh.args)) } else { .Some([path.clone()]) } })
+    sh.frames.push(Frame { name: "source", line, src: src.clone(), opts: .None, inherit: false, is_fn: false, hid: false, given: if !sh.debugging { .None } else if given { .Some(args_all(sh.args)) } else { .Some([path.clone()]) } })
     sh.sourced += 1
     sh.args_set = false
     // born-fjs
@@ -2409,7 +2409,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             // In a background job this brings back ignoring, but without a trap of its own it ends it.
             let mute = sh.quiet > 0 && (n == 2 || n == 3) && sh.traps.contains_str(key)
             let _ = sh.traps.shift_remove(key)
-            if n > 0 { if sh.o.interactive && sh.tty >= 0 && n is 3 | 15 | 18 | 21 | 22 {
+            if n > 0 { if sh.o.interactive && (n == 15 || sh.tty >= 0 && n is 3 | 18 | 21 | 22) {
                 // born-0kk
                 // A prompt lives through these.
                 let _ = Sys.signal_raw(n, 1)
@@ -2669,7 +2669,7 @@ priv fn b_hash(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 st = 1
                 continue
             }
-            if show { puts(1, if list { "builtin hash -p ${quote_needed(p)} ${quote_needed(a)}\n" } else if many { "$a\t$p\n" } else { "$p\n" }) } else { let _ = sh.hashed.shift_remove(a) }
+            if show { puts(1, if list { "builtin hash -p $p $a\n" } else if many { "$a\t$p\n" } else { "$p\n" }) } else { let _ = sh.hashed.shift_remove(a) }
             continue
         }
         if path is .Some(p) {
@@ -2787,14 +2787,14 @@ priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
     if is_digit(a.byte(0)) {
         let v: u16 = 0
         for k in 0..a.len() {
-            if a.byte(k) < '0' || a.byte(k) > '7' || k > 4 {
+            if a.byte(k) < '0' || a.byte(k) > '7' || v > 511 {
                 warn(sh, "umask: $a: octal number out of range")
                 return 1
             }
             v = v * 8 + (a.byte(k) - '0').to_u16()
         }
-        let _ = Sys.umask(v & 511)
-        if sym { puts(1, "${mask_text(v & 511)}\n") }
+        let _ = Sys.umask(v)
+        if sym { puts(1, "${mask_text(v)}\n") }
         return 0
     }
     let allow = ~old & 511
