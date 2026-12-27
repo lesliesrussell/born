@@ -643,9 +643,10 @@ priv fn settle(mut sh: Sh, name: str) needs { World } {
                 let l = get_or(sh, "LC_ALL", "")
                 if l.is_empty() { l = get_or(sh, c.1, "") }
                 if l.is_empty() { l = get_or(sh, "LANG", "") }
+                // Without any of them, bash still counts characters.
+                if c.0 == 2 { sh.bytes = l == "C" || l == "POSIX" }
                 if l.is_empty() { l = "C" }
                 let _ = Sys.setlocale(c.0, cs(l))
-                if c.0 == 2 { sh.bytes = l == "C" || l == "POSIX" }
             }
         },
         "PATH" => sh.hashed.clear(),
@@ -1126,7 +1127,11 @@ priv fn opt_set(mut sh: Sh, n: str, v: bool) -> bool {
         "onecmd" => { sh.o.onecmd = v },
         "physical" => { sh.o.physical = v },
         "pipefail" => { sh.o.pipefail = v },
-        "posix" => { sh.o.posix = v },
+        "posix" => {
+            sh.o.posix = v
+            // born-fjs
+            if !v { let _ = sh.vars.shift_remove("POSIXLY_CORRECT") } else if !sh.vars.contains_str("POSIXLY_CORRECT") { put_raw(mut sh, "POSIXLY_CORRECT", "y") }
+        },
         "privileged" => { sh.o.privileged = v },
         "verbose" => { sh.o.verbose = v },
         "vi" => {

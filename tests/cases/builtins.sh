@@ -249,3 +249,10 @@ touch .h v s; GLOBIGNORE=v eval 'echo *'; echo *; GLOBIGNORE=v; echo *; GLOBIGNO
 ! true & wait $!; echo $?; ! false & wait $!; echo $?; ! (exit 3) & wait $!; echo $?; { ! true; } & wait $!; echo $?; true && ! true & wait $!; echo $?
 ### jobs-long
 p() { jobs -l | sed 's/[0-9]\{3,\}/P/'; }; sleep .2 | sleep .3 & p; wait; sleep .2 | tr '|' "|" | sleep .2 & p; wait; sleep .1 & p; wait
+### locals-under-assignment-before
+a=0; f() { a=1 eval 'declare -g a=6; local a'; }; f; echo $a; a=0; f() { a=1 eval 'local a'; echo "[$a]"; }; f; echo $a; echo 'local a' >e; f() { a=1 . ./e; echo "[$a]"; }; f; echo $a; f() { a=1 command local a; echo "[$a]"; }; f; echo $a; f() { local a=5; a=1 local a; echo $a; a=2 eval 'local a=3'; echo $a; }; f; echo $a; f() { a=1 eval 'unset a; local a=4'; echo $a; }; f; echo $a
+a=0; a=1 eval 'declare -g a=5'; echo $a; a=0; a=1 declare -g a=5; echo $a; a=0; a=1 declare -g a; echo $a; f() { a=1 declare -g a=5; echo $a; }; f; echo $a; b=1 command export b; echo $b
+### posix-variable
+set -o posix; echo "[$POSIXLY_CORRECT]"; POSIXLY_CORRECT=1 /usr/bin/true; shopt -qo posix; echo $?; f() { local POSIXLY_CORRECT; }; f; shopt -qo posix; echo $?; set +o posix; echo "[$POSIXLY_CORRECT]"; POSIXLY_CORRECT=2; set -o posix; echo $POSIXLY_CORRECT; unset POSIXLY_CORRECT; shopt -qo posix; echo $?; "$BASH" --posix -c 'echo $POSIXLY_CORRECT'
+### length-without-locale
+unset LANG LC_ALL LC_CTYPE; x=é; echo ${#x}; LANG=; echo ${#x}; LC_ALL=C; echo ${#x}; unset LC_ALL; echo ${#x}; env -i "$BASH" --norc -c 'x=é; echo ${#x}'

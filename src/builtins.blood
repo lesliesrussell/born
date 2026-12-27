@@ -123,7 +123,10 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             let i: u64 = if av.len() > 1 && av[1] == "--" { 2 } else { 1 }
             let line = sh.line
             let ctx = std.mem.replace(mut sh.ctx, "eval: ")
+            // born-fjs
+            sh.nest += 1
             let r = try eval_text(mut sh, std.text.join(av.slice(i, av.len()), " "), line)
+            sh.nest -= 1
             sh.ctx = move ctx
             r?
         },
@@ -1083,7 +1086,7 @@ priv fn show_func(sh: Sh, name: str) needs { Sys } {
 // born-vih
 /// `declare` and its kin. With `-g`, the globals that locals hide come forward while it runs.
 priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
-    if cmd != "declare" && cmd != "typeset" || !in_func(sh) { return declare_all(mut sh, cmd, av)? }
+    if cmd != "declare" && cmd != "typeset" || !in_func(sh) && sh.pre.is_empty() { return declare_all(mut sh, cmd, av)? }
     let i: u64 = 1
     let global = false
     let print = false
@@ -1630,7 +1633,10 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     sh.frames.push(Frame { name: "source", saved: [], line, src: src.clone(), opts: .None, is_fn: false, hid: false })
     sh.sourced += 1
     sh.args_set = false
+    // born-fjs
+    sh.nest += 1
     let r = try eval_text(mut sh, text, 1)
+    sh.nest -= 1
     sh.sourced -= 1
     if sh.traps.contains_str("RETURN") && r.is_ok() { hook(mut sh, "RETURN")? }
     if sh.frames.try_pop() is .Some(f) { for s in f.saved { hoist(mut sh, s) } }

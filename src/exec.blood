@@ -830,12 +830,14 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
         }
     }
     // `a=1 export a`, `a=1 local a`: what the command declares keeps the value.
-    let decl = !is_fn && name is "export" | "readonly" | "declare" | "typeset" | "local"
+    let words = argv.slice(if name == "command" && argv.len() > 1 { 1 } else { 0 }, argv.len())
+    let verb = words[0].clone()
+    let decl = !is_fn && verb is "export" | "readonly" | "declare" | "typeset" | "local"
     let flags = ""
     let names: Vec<str> = []
     let had: Vec<bool> = []
     if decl {
-        for w in argv.slice(1, argv.len()) {
+        for w in words.slice(1, words.len()) {
             if names.is_empty() && w.starts_with("-") { flags.push(w) } else if !w.starts_with("+") {
                 let e: u64 = 0
                 while e < w.len() && is_name(w.byte(e)) { e += 1 }
@@ -849,14 +851,25 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
     let left: Vec<Saved> = []
     if sh.pre.try_pop() is .Some(p) { left = p.saved.clone() }
     if special { left.clear() }
-    if decl {
-        let keeps = if name is "export" | "readonly" { !flags.contains("n") } else { fn_depth(sh) == 0 && (flags.contains("x") || flags.contains("r")) }
+    if !is_fn {
+        let inside = fn_depth(sh) > 0
+        let keeps = decl && if verb is "export" | "readonly" { !flags.contains("n") } else { if inside { !flags.contains("g") } else { flags.contains("x") || flags.contains("r") } }
         for i in 0..old.len() {
-            if !names.contains(old[i].name) { continue }
-            let made = !had[i] && is_here(sh, old[i].name)
-            // A new local hides what was there before the assignment.
-            if made { covered(mut sh, old[i]) }
-            if keeps || made { left.retain { x => x.name != old[i].name } }
+            let n = old[i].name.clone()
+            let was: Option<Saved> = .None
+            for x in left { if x.name == n { was = .Some(x.clone()) } }
+            // Nothing is left to put back once it has been unset.
+            let .Some(o) = was else { continue }
+            let made = !had[i] && is_here(sh, n)
+            if decl && names.contains(n) {
+                // A new local hides what was there before the assignment.
+                if made { covered(mut sh, o) }
+                if made || keeps && (!inside || verb is "export" | "readonly" || had[i]) { left.retain { x => x.name != n } }
+            } else if made {
+                // One made by `eval` or `.` goes when the assignment does.
+                let d = fn_depth(sh)
+                sh.frames[d - 1].saved.retain { x => x.name != n }
+            }
         }
     }
     restore(mut sh, move left)
@@ -869,6 +882,29 @@ priv fn covered(mut sh: Sh, s: Saved) {
     if n == 0 { return }
     for k in 0..sh.frames[n - 1].saved.len() {
         if sh.frames[n - 1].saved[k].name == s.name { sh.frames[n - 1].saved[k].old = s.old.clone() }
+    }
+}
+
+/// Redirections of a command don't see the assignments in front of it.
+priv fn redirect_plain(mut sh: Sh, s: Simple) -> bool needs { World } fails { Ctl } {
+    if s.asg.is_empty() || s.redirs.is_empty() { return redirect(mut sh, s.redirs)? }
+    let .Some(p) = sh.pre.try_pop() else { return redirect(mut sh, s.redirs)? }
+    let swap = p.clone()
+    exchange(mut sh, mut swap)
+    let r = try redirect(mut sh, s.redirs)
+    exchange(mut sh, mut swap)
+    sh.pre.push(move swap)
+    r?
+}
+
+/// Trades the variables with what is saved of them.
+priv fn exchange(mut sh: Sh, mut p: Pre) needs { World } {
+    for k in 0..p.saved.len() {
+        let name = p.saved[k].name.clone()
+        let now = sh.vars.lookup_str(name)
+        let was = std.mem.replace(mut p.saved[k].old, move now)
+        if was is .Some(v) { sh.vars.insert(name.clone(), v.clone()) } else { let _ = sh.vars.shift_remove(name) }
+        settle(mut sh, name)
     }
 }
 
@@ -887,7 +923,7 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
             return r?
         }
         let base = sh.parks.len()
-        if !redirect(mut sh, s.redirs)? {
+        if !redirect_plain(mut sh, s)? {
             drop_procs(mut sh, mark)
             return 1
         }
@@ -1045,7 +1081,7 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
 /// In the child: assignments, redirections, then the new program. Never returns.
 priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) needs { World } {
     let ok = try {
-        let good = redirect(mut sh, s.redirs)?
+        let good = redirect_plain(mut sh, s)?
         sh.o.xtrace = false
         good
     } catch { Ctl.Exit(_) => false, Ctl.Return(_) => false, Ctl.Discard(_) => false, Ctl.Break(_) => false, Ctl.Continue(_) => false }
@@ -1096,7 +1132,7 @@ priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
 priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let stay = sh.o.interactive || sh.subshell == 0 && (sh.shopts.lookup_str("execfail") ?? false)
     let base = sh.parks.len()
-    if !redirect(mut sh, s.redirs)? {
+    if !redirect_plain(mut sh, s)? {
         if stay || argv.len() < 2 { return 1 }
         fail .Exit(1)
     }
@@ -1600,7 +1636,7 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
     if c is .Pipe { cmds, neg: _, timed } { if timed == 0 && cmds.len() > 1 { return pipe_all(mut sh, cmds, .Some(txt.clone()))? } }
     // born-fjs
     // As in bash, `! a &` ends with the status of `a`.
-    if c is .Pipe { cmds, neg, timed } { if neg && timed == 0 && cmds.len() == 1 { return start_bg(mut sh, cmds[0], txt)? } }
+    if c is .Pipe { cmds, neg, timed } { if neg && timed == 0 && cmds.len() == 1 { return start_bg(mut sh, cmds[0], if txt.starts_with("! ") { txt[2..].clone() } else { txt.clone() })? } }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     // born-vih

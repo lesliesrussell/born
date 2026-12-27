@@ -170,7 +170,8 @@ priv fn start() -> u8 needs { World } {
                 continue
             },
             "--posix" => {
-                sh.o.posix = true
+                // born-fjs
+                let _ = opt_set(mut sh, "posix", true)
                 continue
             },
             "--rcfile" | "--init-file" => {

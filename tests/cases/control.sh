@@ -222,3 +222,10 @@ printf 'b=1\nb=2 c=$((1/0)) eval :\necho $? $b\nb=3 c=$((1/0)) /bin/echo hi\nech
 x=0; a=$((x++)) /bin/echo q; echo $x; a=${y:=5} /bin/echo q; echo $y; a=$((x++)) nosuch 2>/dev/null; echo $? $x; a=$(echo err >&2) /bin/echo hi 2>/dev/null
 a=1; a=2 b=$a /usr/bin/env | grep '^b='; a=2 /bin/echo $a; PATH=/nope ls 2>/dev/null; echo $?; PATH=/bin:$PATH type ls; (a=3 exec /usr/bin/env) | grep ^a=; echo $a
 PS4='+ '; { set -x; a=$((x++)) b='c d' /bin/echo q; set +x; } 2>&1; echo $x
+### redirections-ignore-assignments-before
+LOG=out; LOG=new /bin/echo hi >$LOG; LOG=n2 eval 'echo $LOG' >>$LOG; f() { echo f$LOG; }; LOG=n3 f >>$LOG; cat out; a=0; a=1 cat <<<$a; a=1 eval 'cat; echo $a' <<<$a; g() { cat; echo $a; }; a=1 g <<<$a; a=1 cat <<X
+$a
+X
+a=5; a=6 exec 3>f$a; echo $a; (a=7 exec /usr/bin/env >g$a); grep ^a= g*; unset a; x=0; a=$((x++)) /bin/echo q >h$x; a=1 b=$a /bin/echo q >i$b$a; a=1 : >"j${a:=2}"; echo $a; a=1 nosuch >k$a 2>/dev/null; a=3 eval 'echo no' 2>/dev/null >/nope/x; echo $? $a; set -o posix; a=4 : >l$a; echo $a; ls
+### eval-trace-depth
+printf 'echo s\neval "echo t"\n' >e; exec 2>&1; f() { eval 'return 3'; }; set -x; . ./e; f; for i in 1 2; do eval break; done; a=1 eval 'eval :'; :
