@@ -132,3 +132,4 @@ echo "- $a"; r "$s" $a -c 'echo main; shopt -o posix; shopt inherit_errexit'
 done; POSIXLY_CORRECT=1 r "$s" -l -c 'echo main'; done
 for a in "-i" "--norc -i" "-l -i" "--posix -i"; do echo "- $a"; echo 'echo main; shopt -o posix' | HOME=$PWD BASH_ENV=$PWD/benv ENV=$PWD/env ./sh $a 2>/dev/null; done
 echo 'echo main; shopt -o posix' | HOME=$PWD ENV=$PWD/env "$BASH" --posix -l -i 2>/dev/null
+echo 'set +o posix' >env; for s in "$BASH" ./sh; do echo 'shopt -o posix' | HOME=$PWD ENV=$PWD/env "$s" --posix -i 2>/dev/null; echo 'shopt -o posix' | HOME=$PWD ENV=$PWD/env "$s" -o posix -l -i 2>/dev/null; done
