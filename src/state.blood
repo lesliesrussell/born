@@ -680,6 +680,9 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
     check_ro(sh, name)?
     if is_assoc(sh, name) {
         if !append { put_val(mut sh, name, .Map(std.OrderedMap.new())) }
+        // born-4ad
+        // Even `+=()` gives it a value.
+        set_flags(mut sh, name, 0, F_BLANK)
         let i: u64 = 0
         while i < items.len() {
             if items[i].key is .Some(k) {
@@ -769,7 +772,10 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
     }
     let k: i64 = if is_assoc(sh, name) { 0 } else { arith(mut sh, key)? }
     // born-4ad
-    if has_flag(sh, name, F_BLANK) && k >= 0 { return true }
+    if has_flag(sh, name, F_BLANK) {
+        if k < 0 { warn(sh, "unset: [$key]: bad array subscript") }
+        return k >= 0
+    }
     match move take_val(mut sh, name) {
         .Map(m) => {
             let b = move m
@@ -795,6 +801,23 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
         },
         other => put_val(mut sh, name, move other),
     }
+    true
+}
+
+// born-4ad
+/// `unset 'a[@]'` empties an indexed array and leaves it declared.
+priv fn unset_all(mut sh: Sh, name0: str) -> bool needs { World } {
+    let name = deref(sh, name0)
+    if has_flag(sh, name, F_RO) {
+        warn(sh, "unset: $name: cannot unset: readonly variable")
+        return false
+    }
+    let .Some(v) = sh.vars.get_view_str(name) else { return true }
+    if v.val is .Str(_) {
+        warn(sh, "unset: $name: not an array variable")
+        return false
+    }
+    if v.val is .Arr(_) && !flag_on(v, F_BLANK) { put_val(mut sh, name, arr_of([])) }
     true
 }
 

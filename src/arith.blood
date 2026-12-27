@@ -128,6 +128,8 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
 priv fn given_value(mut sh: Sh, name: str) -> bool needs { World } {
     let t = deref(sh, name)
     if sh.vars.get_view_str(t) is .Some(v) { return !(v.val is .Unset) && !flag_on(v, F_BLANK) }
+    // bash always has these, though born keeps nothing in them.
+    if t is "BASH_ARGC" | "BASH_ARGV" | "BASH_SOURCE" | "HISTCMD" { return true }
     lookup(mut sh, t).is_some()
 }
 

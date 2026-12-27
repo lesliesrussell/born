@@ -153,4 +153,18 @@ declare -A s; unset "s[x]"; echo $((s[x])); echo ok
 declare -a s; unset "s[2]"; echo $((s[2])); echo ok
 declare -n r=nope; echo $((r[1])); echo ok
 mapfile -t m </dev/null; echo $((m[0])); echo ok
+a=(1 2); unset 'a[@]'; ((a[0]++)); echo ${a[0]}
+a=(1 2); unset 'a[*]'; echo $((a)) $((a[0])); [[ a[0] -eq 0 ]]; echo $?
+declare -A c; c+=(); ((c[k]++)); echo ${c[k]}
+echo $((BASH_ARGC[7])) $((BASH_ARGV[7])) $((HISTCMD[0])); echo ok
+declare -a a; declare -a a; echo $((a[0])); echo ok
+declare -a a; declare 'a[1]'; echo $((a[0])); echo ok
+declare -a x; unset 'x[-1]'; echo $((x[1])); echo ok
+declare -a a; unset 'a[@]'; echo $((a[1])); echo ok
+a=(1); declare -a a; echo $((a[7])); echo ok
 END
+### unset-whole-array
+a=(1 2); unset 'a[*]'; declare -p a; declare -a b; unset 'b[@]'; declare -p b; declare -ax c=(1); unset 'c[@]'; declare -p c
+d=5; unset 'd[@]' 2>/dev/null; echo $? $d; readonly e=(1); unset 'e[@]' 2>/dev/null; echo $? ${e[0]}; unset 'zz[@]'; echo $?
+f() { local a=(1); unset 'a[@]'; declare -p a; }; f; g=(1 2); declare -n r=g; unset 'r[@]'; declare -p g; declare -A m; m+=(); declare -p m
+declare -a h; declare -a h; declare -p h; declare -A i; unset 'i[x]'; declare -p i; j=(1 2); unset 'j[@]'; j+=(9); echo ${!j[@]} ${j[@]}
