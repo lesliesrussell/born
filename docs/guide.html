@@ -330,7 +330,6 @@ status 1</pre></div>
 <li><code>declare -f</code> and <code>type</code> print a function as it was written, not in a new layout.</li>
 <li>Processes that a <code>CHLD</code> trap starts itself don't set the trap off again.</li>
 <li><code>BASH_ARGC</code> and <code>BASH_ARGV</code> are always empty, and <code>declare -p</code> doesn't show variables the shell makes up, such as <code>PIPESTATUS</code>.</li>
-<li><code>$!</code> after <code>a | b &amp;</code> is a shell that waits for the pipeline, not its last command.</li>
 <li>A <code>DEBUG</code> trap does not fire for the commands of a pipeline.</li>
 <li>A script is read whole before it runs, so one that appends to itself doesn't see the addition.</li>
 <li>An <code>EXIT</code> or signal trap uses descriptors 1020 and 1021.</li>

@@ -49,8 +49,8 @@ pub struct Opts {
 @derive(Copy)
 pub struct Shopts { extglob: bool, nullglob: bool, dotglob: bool, failglob: bool, globstar: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit_errexit: bool }
 
-/// `sts` holds raw wait statuses, -1 while a process runs.
-pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool }
+/// `sts` holds raw wait statuses, -1 while a process runs; `pf`: started under `pipefail`.
+pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool }
 
 pub struct Pend { name: str, items: Vec<PendEl>, append: bool }
 pub struct PendEl { key: Option<str>, append: bool, val: str }
@@ -839,7 +839,8 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
     }
     if !nameref && name != "PIPESTATUS" && name != "_" && !is_mine(sh, name) && is_special(sh, name) { let _ = sh.plain.insert(name.clone()) }
     if name == "GLOBIGNORE" { shopt_set(mut sh, "dotglob", false) }
-    let n = sh.frames.len()
+    // born-0vo
+    let n = fn_depth(sh)
     if n > 0 {
         for s in sh.frames[n - 1].saved {
             if s.name == name {
@@ -849,7 +850,7 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
         }
     }
     // A caller's local: unsetting it uncovers whatever it was hiding.
-    let f = n
+    let f = sh.frames.len()
     while f > 0 {
         f -= 1
         for k in 0..sh.frames[f].saved.len() {
@@ -874,17 +875,33 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
     true
 }
 
-// born-vih
-/// Was `name` assigned in front of the call of the innermost function?
+// born-0vo
+/// How many frames there are up to the innermost function: a file it sources shares its locals. 0 outside.
+priv fn fn_depth(sh: Sh) -> u64 {
+    let n = sh.frames.len()
+    while n > 0 && !sh.frames[n - 1].is_fn { n -= 1 }
+    n
+}
+
+/// Does `name` get its value from an assignment in front of a function call?
+/// Then a new local starts with that value.
 priv fn is_pre(sh: Sh, name: str) -> bool {
-    for p in sh.pre { if p.depth + 1 == sh.frames.len() { for s in p.saved { if s.name == name { return true } } } }
+    let n = fn_depth(sh)
+    let f = n
+    while f > 0 {
+        f -= 1
+        for p in sh.pre { if p.depth == f { for s in p.saved { if s.name == name { return true } } } }
+        if f + 1 < n { for s in sh.frames[f].saved { if s.name == name { return false } } }
+    }
     false
 }
 
 /// Is `name` a local of the innermost function?
 priv fn is_here(sh: Sh, name: str) -> bool {
-    if sh.frames.is_empty() { return false }
-    for s in sh.frames[sh.frames.len() - 1].saved { if s.name == name { return true } }
+    // born-0vo
+    let n = fn_depth(sh)
+    if n == 0 { return false }
+    for s in sh.frames[n - 1].saved { if s.name == name { return true } }
     false
 }
 
@@ -985,7 +1002,8 @@ priv fn unset_all(mut sh: Sh, name0: str) -> bool needs { World } {
 
 /// Remembers a variable so the end of the innermost function (or prefix assignment) restores it.
 priv fn save_var(mut sh: Sh, name: str) -> bool {
-    let n = sh.frames.len()
+    // born-0vo
+    let n = fn_depth(sh)
     if n == 0 { return false }
     for s in sh.frames[n - 1].saved { if s.name == name { return false } }
     let old = sh.vars.lookup_str(name)

@@ -66,7 +66,6 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   and `${name}`; bash expands, and runs, everything in it. A key with an unmatched quote is taken as it is.
 - `BASH_ARGC` and `BASH_ARGV` are always empty. `declare -p` knows only `BASH_ALIASES` and `BASH_CMDS` of the
   variables that the shell makes up, such as `PIPESTATUS`.
-- `$!` after `a | b &` is a shell that waits for the pipeline, not the last command in it.
 - A `DEBUG` trap does not fire for the commands of a pipeline, and a script is read whole before it runs, so
   one that appends to itself does not see the addition.
 - Processes that a `CHLD` trap starts itself don't set the trap off again.

@@ -182,16 +182,47 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             // born-vih
             let had: Vec<i32> = []
             if !sh.borrowed { for j in sh.jobs { for k in 0..j.pids.len() { if j.sts[k] < 0 { had.push(j.pids[k]) } } } }
-            if av.len() < 2 { let _ = sh.jobs.try_pop() }
-            for i in 1..av.len() {
-                if av[i] == "-a" { sh.jobs.clear() } else if job_index(sh, av[i]) is .Some(k) { let _ = sh.jobs.try_remove(k) } else if av[i] != "-h" && av[i] != "-r" {
-                    warn(sh, "disown: ${av[i]}: no such job")
-                    return 1
+            // born-0vo
+            let i: u64 = 1
+            let (every, running, mark) = (false, false, false)
+            while i < av.len() && av[i].len() > 1 && av[i].starts_with("-") {
+                let a = av[i].clone()
+                i += 1
+                if a == "--" { break }
+                for k in 1..a.len() {
+                    match a.byte(k) {
+                        'a' => { every = true },
+                        'r' => { running = true },
+                        'h' => { mark = true },
+                        _ => return usage(sh, "disown", "$a: invalid option"),
+                    }
+                }
+            }
+            let st: i32 = 0
+            if i >= av.len() && (every || running) {
+                reap(mut sh)
+                // `-h` only keeps a job from a hangup, which born never passes on.
+                if !mark { if running { sh.jobs.retain { j => job_done(j) || j.stopped } } else { sh.jobs.clear() } }
+            } else {
+                let specs: Vec<str> = if i < av.len() { av.slice(i, av.len()) } else { ["%+"] }
+                for a in specs {
+                    let .Some(k) = job_index(sh, a) else {
+                        warn(sh, "disown: ${if i < av.len() { a.clone() } else { "current" }}: no such job")
+                        st = 1
+                        continue
+                    }
+                    if mark { continue }
+                    reap(mut sh)
+                    if job_done(sh.jobs[k]) {
+                        // `wait` may still ask how it ended.
+                        let v = exit_of(job_raw(sh.jobs[k]))
+                        job_done_with(mut sh, sh.jobs[k].id, sh.jobs[k].pids.clone(), v)
+                    } else { let _ = sh.jobs.try_remove(k) }
                 }
             }
             for j in sh.jobs { had.retain { p => !j.pids.contains(p) } }
             for p in had { sh.loose.push(p) }
-            0
+            st
         },
         "kill" => b_kill(mut sh, av),
         "pushd" | "popd" | "dirs" => b_dirs(mut sh, name, av)?,
@@ -1201,7 +1232,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
     }
     if i >= av.len() {
         let names = sh.vars.keys()
-        if cmd == "local" { names = [s.name.clone() for s in sh.frames[sh.frames.len() - 1].saved] }
+        if cmd == "local" { names = [s.name.clone() for s in sh.frames[fn_depth(sh) - 1].saved] }
         sort_names(mut names)
         for n in names {
             let .Some(v) = sh.vars.get_view_str(n) else { continue }
@@ -1223,7 +1254,8 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             continue
         }
         if cmd == "local" && a == "-" {
-            let n = sh.frames.len()
+            // born-0vo
+            let n = fn_depth(sh)
             sh.frames[n - 1].opts = .Some(sh.o)
             continue
         }
@@ -1340,6 +1372,9 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             continue
         }
         let bad = ""
+        // born-0vo
+        // `export -a` and `readonly -a` make an array only when given a value.
+        let kind = if is_local || val.is_some() || list.is_some() { kind } else { 0 }
         if sh.vars.get_view_str(name) is .Some(v0) {
             if kind == 'A' && v0.val is .Arr(_) { bad = "indexed to associative" }
             if kind == 'a' && v0.val is .Map(_) && (list.is_some() || cmd != "export" && cmd != "readonly") { bad = "associative to indexed" }
@@ -2515,7 +2550,10 @@ priv fn reap(mut sh: Sh) needs { Sys } {
             if raw < 0 { continue }
             if raw & 255 == 127 && raw != 127 << 8 { j.stopped = true } else {
                 j.sts[k] = raw
-                j.stopped = false
+                // born-0vo
+                let live = false
+                for s in j.sts { if s < 0 { live = true } }
+                if !live || j.pids.len() == 1 { j.stopped = false }
             }
             done.push((j.pids[k], raw))
         }
@@ -2528,9 +2566,18 @@ priv fn job_done(j: Job) -> bool {
     true
 }
 
+// born-0vo
+/// The raw status of a finished job: that of its last process, or under `pipefail` of the last that failed.
+priv fn job_raw(j: Job) -> i32 {
+    let raw = j.sts[j.sts.len() - 1]
+    if j.pf && raw == 0 { for s in j.sts { if s != 0 { raw = s } } }
+    raw
+}
+
 priv fn job_state(j: Job) -> str {
     if job_done(j) {
-        let raw = j.sts[j.sts.len() - 1]
+        // born-0vo
+        let raw = job_raw(j)
         if raw & 127 != 0 { return sig_text(raw & 127) }
         let c = exit_of(raw)
         return if c == 0 { "Done" } else { "Exit $c" }
@@ -2625,7 +2672,9 @@ priv fn wait_job(mut sh: Sh, i0: u64) -> i32 needs { World } fails { Ctl } {
                 i = at
             }
         }
-        v = exit_of(sh.jobs[i].sts[k])
+        // born-0vo
+        let e = exit_of(sh.jobs[i].sts[k])
+        if e != 0 || !sh.jobs[i].pf { v = e }
     }
     v
 }
@@ -2699,8 +2748,9 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                     if !ok { continue }
                 }
                 if job_done(sh.jobs[k]) {
-                    let v = exit_of(sh.jobs[k].sts[sh.jobs[k].sts.len() - 1])
-                    let pid = sh.jobs[k].pids[0]
+                    // born-0vo
+                    let v = exit_of(job_raw(sh.jobs[k]))
+                    let pid = sh.jobs[k].pids[sh.jobs[k].pids.len() - 1]
                     // born-376
                     job_done_with(mut sh, sh.jobs[k].id, sh.jobs[k].pids.clone(), v)
                     if !var.is_empty() { set_pid(mut sh, var, pid)? }
@@ -2823,6 +2873,9 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let st: i32 = 0
     for k in i..av.len() {
         let pid: i32 = 0
+        // born-0vo
+        // Without job control a pipeline has no group of its own.
+        let rest: Vec<i32> = []
         let wake = false
         if av[k].starts_with("%") {
             let .Some(j) = job_index(sh, av[k]) else {
@@ -2830,7 +2883,17 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 st = 1
                 continue
             }
-            pid = if sh.o.monitor { -sh.jobs[j].pgid } else { sh.jobs[j].pids[0] }
+            if sh.o.monitor { pid = -sh.jobs[j].pgid } else {
+                reap(mut sh)
+                for x in 0..sh.jobs[j].pids.len() {
+                    if sh.jobs[j].sts[x] < 0 { if pid == 0 { pid = sh.jobs[j].pids[x] } else { rest.push(sh.jobs[j].pids[x]) } }
+                }
+                if pid == 0 {
+                    warn(sh, "kill: ${av[k]}: no such job")
+                    st = 1
+                    continue
+                }
+            }
             wake = sh.jobs[j].stopped && (sig == 15 || sig == 1)
         } else if whole(av[k]) is .Some(n) { pid = n.to_i32() } else {
             warn(sh, "kill: `${av[k]}': not a pid or valid job spec")
@@ -2841,8 +2904,12 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             warn(sh, "kill: ($pid) - ${errno_text(code)}")
             st = 1
         } }
+        for p in rest { let _ = Sys.kill(p, sig) ?? 0 }
         // A stopped job must run to notice that it has been told to end.
-        if wake { let _ = Sys.kill(pid, 19) ?? 0 }
+        if wake {
+            let _ = Sys.kill(pid, 19) ?? 0
+            for p in rest { let _ = Sys.kill(p, 19) ?? 0 }
+        }
     }
     st
 }

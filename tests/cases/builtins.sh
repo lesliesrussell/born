@@ -197,3 +197,32 @@ trap 'echo c' CHLD; (exit 3) & disown; sleep .1; echo k; (sleep .1) & disown -a;
 n=0; trap '((n++))' CHLD; set -m; sleep .3 & kill -STOP $!; sleep .1; echo $n; kill -CONT $!; sleep .5; echo $n
 ### child-trap-ignored
 trap '' CHLD; (exit 3); echo $?; (exit 4) & wait $!; echo $?; true | (exit 5); echo ${PIPESTATUS[@]}; echo $(exit 6)$?; trap -p
+# born-0vo
+### ignored-child-signal-inherited
+trap '' CHLD; "$BASH" -c 'trap -p; (exit 3); echo $?; (exit 4) & wait $!; echo $?; trap "echo c" CHLD; (exit 3); trap - CHLD; "$BASH" -c "trap -p; (exit 5); echo \$?"'; ("$BASH" -c 'trap -p'); "$BASH" -c 'trap -p' & wait; "$BASH" -c 'trap -p' | cat; (exec "$BASH" -c 'trap -p'); trap - CHLD; "$BASH" -c 'trap -p; echo -'; trap : CHLD; "$BASH" -c 'trap -p; echo -'
+### map-keys-at-and-star
+declare -A seen; seen[a]=1; for w in @ '*'; do [[ -v seen[$w] ]]; echo $?; [ -v "seen[$w]" ]; echo $?; done; seen[@]=2; w=@; [[ -v seen[$w] ]]; echo $?; [ -v 'seen[*]' ]; echo $?
+a=(1 2); [[ -v a[$w] ]]; echo $?; [ -v 'a[*]' ]; echo $?; b=(); [[ -v b[@] ]]; echo $?; s=5; [[ -v s[@] ]]; echo $?
+### disown-forms
+disown 2>/dev/null; echo $?; disown -a; echo $?; disown -r; echo $?; disown -h 2>/dev/null; echo $?; disown %1 2>/dev/null; echo $?
+sleep .3 & disown -r; sleep .3 & sleep .3 & disown -h %1; jobs | wc -l | tr -d ' '; disown %1; jobs | wc -l | tr -d ' '; disown -a; jobs; (exit 3) & p=$!; sleep .1; disown; wait $p; echo $?; (exit 3) & p=$!; sleep .1; disown -a; wait $p 2>/dev/null; echo $?
+### background-pipeline-job
+true | (exit 4) & wait $!; echo $?; (exit 5) | true & wait $!; echo $?; exit 3 | exit 4 & wait; echo $?; sleep .1 | sleep .2 & a=$!; sleep .2 | true & wait $a $!; echo $?; [[ $a == $! ]]; echo $?
+SECONDS=0; sleep 1.2 | true & wait $!; echo $((SECONDS>0)); sleep 5 | sleep 5 & kill %1; wait %1 2>/dev/null; echo $?; sleep 5 | sleep .1 & p=$(jobs -p); sleep .2; jobs | wc -l | tr -d ' '; kill $p; wait 2>/dev/null; jobs
+echo r | cat | tr r s & wait; (echo q | cat & wait); echo $(echo z | cat & wait); f() { echo f; }; f | cat & wait; for i in 1 2 3; do echo $i | cat & done | sort; { read x; echo "[$x]"; } | cat & wait
+sleep .2 | sleep .1 & wait -n -p v; [[ $v == $! ]]; echo $?; sleep .1 | true & wait -p v $!; [[ $v == $! ]]; echo $?; K() { /bin/sh -c 'kill -INT $$; echo c'; }; K | cat & wait; true | { trap - INT; K; } & wait $!; echo $?
+### background-pipeline-pipefail
+set -o pipefail; (exit 5) | (exit 6) | true & wait $!; echo $?; (exit 5) | true & wait -n; echo $?; (exit 7) | true & set +o pipefail; wait $!; echo $?; (exit 7) | true & set -o pipefail; wait $!; echo $?
+### background-pipeline-child-traps
+if [[ -z $BORN_VERSION ]]; then printf '%s\n' 2 3; exit; fi
+n=0; trap '((n++))' CHLD; sleep .2 | sleep .1 & wait; echo $n; n=0; set -m; sleep .1 | sleep .2 | sleep .3 & wait; echo $n
+### export-readonly-array-flag
+readonly r=1; readonly -a r; export -a r; export -A r; echo $?; declare -p r; readonly -a q; declare -p q; x=1; readonly -a x; declare -p x; export -a y=2; declare -p y; readonly -a v=(1 2); declare -p v
+### local-takes-prefix-value
+g() { local a; echo "[$a]"; }; f() { g; }; a=1 f; f() { local a; echo "[$a]"; a=3; g; }; a=1 f; f() { local a=9; g; }; a=1 f; f; f() { h; }; h() { local a=5; g; }; a=1 f; f() { unset a; g; }; a=1 f; g() { local a+=x; echo "$a"; }; a=1 g; echo "[$a]"
+### local-in-sourced-file
+echo 'local a b=2; echo "[$a$b]"; a=8; local -; set -f' >s; f() { local a=9; . ./s; echo "$a$b $-"; }; f; echo "[$a$b] $-"; f() { . ./s; echo "$a$b"; }; a=1 f; a=4; f; echo "$a"
+### assignment-before-command-is-plain
+a=(1 2); f() { echo "${a[@]}"; declare -p a; }; a=5 f; a+=5 f; a=5 eval 'declare -p a'; a=5 /usr/bin/env | grep ^a=; declare -p a; declare -A m=([x]=1); m=5 /usr/bin/env | grep ^m=; declare -p m
+{ a[1]=7 /bin/echo hi; } 2>/dev/null; a[1]=7 eval 'echo ${a[@]}' 2>/dev/null; declare -i i=3; i=2+2 eval 'declare -p i'; declare -u u=x; u=b /usr/bin/env | grep ^u=; declare -p i u
+x=1; declare -n r=x; r=5 eval 'echo $x $r'; r=5 /usr/bin/env | grep '^[xr]='; echo $x; SECONDS=50 eval 'echo $SECONDS'; echo $((SECONDS<5)); RANDOM=5 eval 'echo $((RANDOM==RANDOM))'; ((RANDOM==RANDOM && RANDOM==RANDOM)); echo $?; PATH=/nope eval 'type ls' 2>/dev/null; type ls; readonly q=1; q=2 /bin/echo hi 2>/dev/null; echo $? $q

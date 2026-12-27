@@ -107,6 +107,9 @@ priv fn source_file(mut sh: Sh, path: str) -> Option<i32> needs { World } {
 priv fn start() -> u8 needs { World } {
     // The runtime may have changed SIGPIPE; children must see the default.
     let _ = Sys.signal_raw(13, 0)
+    // born-0vo
+    // Were CHLD ignored, the system would keep the statuses of our children from us.
+    let mute = Sys.signal_raw(20, 0) == 1
     let _ = Sys.setlocale(1, cs(""))
     let _ = Sys.setlocale(2, cs(""))
     let me = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
@@ -114,6 +117,10 @@ priv fn start() -> u8 needs { World } {
     let av = [std.text.from_utf8_lossy(b) for b in std.os.args_bytes()]
     let login = own.starts_with("-")
     let sh = new_shell(if own.is_empty() { "born" } else { own.clone() })
+    if mute {
+        sh.touched.push(20)
+        sh.deaf.push(20)
+    }
     // Deep recursion in a script is recursion here too, so take all the stack we may have.
     let lim = RLimit { cur: 0, max: 0 }
     if Sys.getrlimit(3, mut lim) == 0 {

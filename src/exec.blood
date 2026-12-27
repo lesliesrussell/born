@@ -88,7 +88,7 @@ priv fn collected(mut sh: Sh, pid: i32, raw: i32) {
 priv fn retire(mut sh: Sh) {
     for i in 0..sh.jobs.len() {
         if !job_done(sh.jobs[i]) { continue }
-        let v = exit_of(sh.jobs[i].sts[sh.jobs[i].sts.len() - 1])
+        let v = exit_of(job_raw(sh.jobs[i]))
         for p in sh.jobs[i].pids.clone() { sh.gone.insert(p, v) }
     }
     sh.jobs.retain { j => !job_done(j) }
@@ -649,6 +649,32 @@ priv fn eval_elems(mut sh: Sh, items: Vec<Elem>) -> Vec<PendEl> needs { World } 
     out
 }
 
+// born-0vo
+/// An assignment in front of a command: a plain exported variable, whatever the name stood for before.
+/// What it covers goes to `old`.
+priv fn front(mut sh: Sh, a: Assign, mut old: Vec<Saved>) needs { World } fails { Ctl } {
+    if a.idx is .Some(k) {
+        warn(sh, "`${a.name}[${expand_str(mut sh, k)?}]': not a valid identifier")
+        return
+    }
+    let name = deref(sh, a.name)
+    check_ro(sh, name)?
+    let was = sh.vars.lookup_str(name)
+    if a.val is .One(w) && !name.contains("[") {
+        let v = expand_str(mut sh, w)?
+        if sh.o.xtrace { trace(mut sh, "${a.name}${if a.append { "+=" } else { "=" }}${if v.is_empty() { "" } else { quote_needed(v) }}")? }
+        if a.append { v = "${get_or(sh, name, "")}$v" }
+        old.push(Saved { name: name.clone(), old: move was })
+        sh.vars.insert(name.clone(), Var { val: .Str(v.clone()), flags: F_EXPORT })
+        // For what else hangs on it, such as the search path.
+        if name != "RANDOM" && name != "SECONDS" { set(mut sh, name, move v)? }
+        return
+    }
+    old.push(Saved { name: name.clone(), old: move was })
+    do_assign(mut sh, a)?
+    set_flags(mut sh, name, F_EXPORT, 0)
+}
+
 priv fn do_assign(mut sh: Sh, a: Assign) needs { World } fails { Ctl } {
     match a.val {
         .One(w) => {
@@ -791,8 +817,8 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
         let traced = sh.o.xtrace
         sh.o.xtrace = false
         for a in s.asg {
-            old.push(Saved { name: a.name.clone(), old: sh.vars.lookup_str(a.name) })
-            let r = try do_assign(mut sh, a)
+            // born-0vo
+            let r = try front(mut sh, a, mut old)
             if r is .Err(e) {
                 if e is .Discard(_) { continue }
                 sh.o.xtrace = traced
@@ -801,7 +827,6 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
                 let _ = r?
                 return 1
             }
-            set_flags(mut sh, a.name, F_EXPORT, 0)
         }
         sh.o.xtrace = traced
         // born-vih
@@ -966,8 +991,10 @@ priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) nee
         sh.o.xtrace = false
         if good {
             for a in s.asg {
-                let r = try do_assign(mut sh, a)
-                if r is .Err(e) { if !(e is .Discard(_)) { fail e } } else { set_flags(mut sh, a.name, F_EXPORT, 0) }
+                // born-0vo
+                let old: Vec<Saved> = []
+                let r = try front(mut sh, a, mut old)
+                if r is .Err(e) { if !(e is .Discard(_)) { fail e } }
             }
         }
         good
@@ -985,6 +1012,10 @@ priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) nee
 /// `execve`, falling back to running the file as a script. Returns only on failure.
 priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
     if sh.stack.max > 0 { let _ = Sys.setrlimit(3, sh.stack) }
+    // born-0vo
+    // We never ignore CHLD ourselves, but programs shall if we were told to.
+    let deaf = sh.deaf.contains(20) || (sh.traps.lookup_str("CHLD") ?? "-").is_empty()
+    if deaf { let _ = Sys.signal_raw(20, 1) }
     let e = exec_file(path, argv, environment(sh))
     if e == 8 && !sh.exe.is_empty() {
         // No `#!`: a fresh shell reads it, knowing nothing of this one but its environment.
@@ -992,6 +1023,7 @@ priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
         for x in argv.slice(1, argv.len()) { av.push(x.clone()) }
         e = exec_file(sh.exe, av, environment(sh))
     }
+    if deaf { let _ = Sys.signal_raw(20, 0) }
     if e == 2 && !path.contains("/") {
         warn(sh, "$path: command not found")
         return 127
@@ -1051,8 +1083,9 @@ priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World
         return 0
     }
     for a in s.asg {
-        do_assign(mut sh, a)?
-        set_flags(mut sh, a.name, F_EXPORT, 0)
+        // born-0vo
+        let old: Vec<Saved> = []
+        front(mut sh, a, mut old)?
     }
     let av = argv.slice(i, argv.len())
     let .Some(p) = find_cmd(mut sh, av[0]) else {
@@ -1312,7 +1345,7 @@ priv fn exec_pipe(mut sh: Sh, cmds: Vec<Cmd>, neg: bool, timed: u8) -> i32 needs
     if cmds.len() == 1 {
         st = if neg { tested(mut sh, cmds[0])? } else { exec(mut sh, cmds[0])? }
     } else {
-        st = pipe_all(mut sh, cmds)?
+        st = pipe_all(mut sh, cmds, .None)?
     }
     if timed > 0 { report_time(sh, std.time.wall_ns() - t0, u0, timed == 2) }
     if neg {
@@ -1387,12 +1420,14 @@ priv fn secs(ms: i64, digits: u64) -> str {
     "${ms / 1000}.${f[..digits]}"
 }
 
-priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl } {
+// born-0vo
+/// Runs a pipeline: as a background job if `job` gives its text, else to its end.
+priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { World } fails { Ctl } {
     let n = cmds.len()
     let pids: Vec<i32> = []
     let prev: i32 = -1
     let pg: i32 = 0
-    let inline = sh.so.lastpipe && !sh.o.monitor
+    let inline = sh.so.lastpipe && !sh.o.monitor && job.is_none()
     let last_st: Option<i32> = .None
     for i in 0..n {
         let p = FdPair { r: -1, w: -1 }
@@ -1416,11 +1451,12 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl 
         if pid == 0 {
             if sh.o.monitor {
                 let _ = Sys.setpgid(0, pg)
-                if sh.tty >= 0 {
+                if sh.tty >= 0 && job.is_none() {
                     let _ = Sys.signal_raw(22, 1)
                     let _ = Sys.tcsetpgrp(sh.tty, Sys.getpgrp())
                 }
             }
+            if job.is_some() && !sh.o.monitor { hush(mut sh, prev < 0) }
             if prev >= 0 {
                 place(prev, 0)
                 sh.fed = true
@@ -1437,6 +1473,10 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl 
         if prev >= 0 { let _ = Sys.close(prev) }
         if p.w >= 0 { let _ = Sys.close(p.w) }
         prev = p.r
+    }
+    if job is .Some(t) {
+        bg_job(mut sh, pg, pids, t.clone())
+        return 0
     }
     let st = wait_fg(mut sh, pg, pids, sh.last_txt.clone())?
     if last_st is .Some(v) {
@@ -1473,7 +1513,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     if sh.o.monitor && sh.tty >= 0 && raw & 127 != 0 && sh.modes is .Some(m) { let _ = Sys.tcsetattr(sh.tty, 1, m) }
     if stopped {
         let id = next_job(sh)
-        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false })
+        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail })
         puts(2, "\n[$id]+  Stopped                    $txt\n")
         if sh.loops > 0 { fail .Break(sh.loops) }
         return exit_of(raw)
@@ -1516,35 +1556,49 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
         reap(mut sh)
         if sh.jobs.len() > 1024 && !sh.borrowed { retire(mut sh) }
     }
+    // born-0vo
+    // The processes of a pipeline are the job; anything else gets a shell of its own.
+    if c is .Pipe { cmds, neg: _, timed } { if timed == 0 && cmds.len() > 1 { return pipe_all(mut sh, cmds, .Some(txt.clone()))? } }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     // born-vih
     if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
-        if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else {
-            // born-b7o
-            // The job may still trap these: they are not ignored since the shell started.
-            let _ = deaf_to(mut sh, 2)
-            let _ = deaf_to(mut sh, 3)
-            sh.quiet = 1
-            let _ = Sys.signal_raw(2, 1)
-            let _ = Sys.signal_raw(3, 1)
-            // Unless something was redirected into us, do not compete for the script's input.
-            if !sh.fed {
-                let fd = Sys.open(cs("/dev/null"), 0, 0) ?? -1
-                if fd > 0 { place(fd, 0) }
-            }
-        }
+        if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else { hush(mut sh, true) }
         run_child(mut sh, c)
     }
     if sh.o.monitor { let _ = Sys.setpgid(pid, pid) }
+    bg_job(mut sh, pid, [pid], txt)
+    0
+}
+
+// born-0vo
+/// In the child: what sets a background process apart where there is no job control.
+priv fn hush(mut sh: Sh, first: bool) needs { World } {
+    // born-b7o
+    // The job may still trap these: they are not ignored since the shell started.
+    let _ = deaf_to(mut sh, 2)
+    let _ = deaf_to(mut sh, 3)
+    sh.quiet = 1
+    let _ = Sys.signal_raw(2, 1)
+    let _ = Sys.signal_raw(3, 1)
+    // Unless something was redirected into us, do not compete for the script's input.
+    if first && !sh.fed {
+        let fd = Sys.open(cs("/dev/null"), 0, 0) ?? -1
+        if fd > 0 { place(fd, 0) }
+    }
+}
+
+// born-0vo
+/// Puts started processes on the job list.
+priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
     own_jobs(mut sh)
     let id = next_job(sh)
-    sh.jobs.push(Job { id, pgid: pid, pids: [pid], sts: [-1], txt: txt.clone(), stopped: false, told: false, bg: true })
-    sh.bgpid = pid
-    if sh.o.interactive { puts(2, "[$id] $pid\n") }
+    let last = pids[pids.len() - 1]
+    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, told: false, bg: true, pf: sh.o.pipefail })
+    sh.bgpid = last
+    if sh.o.interactive { puts(2, "[$id] $last\n") }
     sh.pipest = [0]
-    0
 }
 
 priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fails { Ctl } {
@@ -1570,7 +1624,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     set_list(mut sh, name, ["$r", "$w"])?
     set(mut sh, "${name}_PID", "$pid")?
     own_jobs(mut sh)
-    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true })
+    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true, pf: false })
     sh.bgpid = pid
     0
 }
@@ -1794,8 +1848,10 @@ priv fn place_set(mut sh: Sh, s: str, text: bool) -> bool needs { World } fails 
     if s.ends_with("]") && index_of(s, "[", 0) is .Some(b) {
         let n = s[..b].clone()
         let k = s[(b + 1)..(s.len() - 1)].clone()
-        if k == "@" || k == "*" { return !values(sh, n).is_empty() }
         let assoc = is_assoc(sh, n)
+        // born-0vo
+        // In a map these are keys like any other.
+        if !assoc && (k == "@" || k == "*") { return !values(sh, n).is_empty() }
         if text { k = open_key(sh, k, assoc)? }
         if !assoc { k = "${arith(mut sh, k)?}" }
         return elem(sh, n, k).is_some()
