@@ -567,6 +567,31 @@ priv fn comp_dollar(s: str, i: u64) -> bool {
     n % 2 == 1
 }
 
+// born-9mc
+/// Where the command substitution opened at `i` ends, just after its `)` or backquote. `.None`: not up to `cur`.
+priv fn comp_close(s: str, i: u64, cur: u64) -> Option<u64> {
+    let l = lex_new(true)
+    let j = lex_step(mut l, s, i)
+    while j < cur && !l.open.is_empty() { j = lex_step(mut l, s, j) }
+    if l.open.is_empty() && !l.bad && j <= cur { .Some(j) } else { .None }
+}
+
+/// The lines before this one that it continues, joined, without the backslashes that end them.
+priv fn comp_joined(begun: str) -> str {
+    let out = ""
+    let rest = begun.clone()
+    while rest.ends_with("\n") {
+        let end = rest.len() - 1
+        let n: u64 = 0
+        while n < end && rest.byte(end - 1 - n) == '\\' { n += 1 }
+        if n % 2 == 0 { break }
+        let a = if rest[..end].contains("\n") { (rest[..end].rfind("\n") ?? 0) + 1 } else { 0 }
+        out = "${rest[a..(end - 1)]}$out"
+        rest = rest[..a].clone()
+    }
+    out
+}
+
 /// Splits the command around `cur` the way `COMP_WORDS` wants it.
 priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
     // Words as (start, end), separators such as `=` and `:` being words of their own.
@@ -589,9 +614,26 @@ priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
                 i += 1
                 continue
             }
-            if i >= cur { done = true } else { ws2.clear() }
-            i += 1
-            continue
+            // born-9mc
+            // `<(..)` before the cursor is an argument.
+            if i < cur && c == '(' && i > 0 && (s.byte(i - 1) == '<' || s.byte(i - 1) == '>') {
+                if comp_close(s, i, cur) is .Some(e) {
+                    // One word with its `<`.
+                    let st = i
+                    if !ws2.is_empty() && ws2[ws2.len() - 1] == (i - 1, i) {
+                        let _ = ws2.try_pop()
+                        st = i - 1
+                    }
+                    ws2.push((st, e))
+                    i = e
+                    continue
+                }
+            }
+            if c != '`' || i >= cur || comp_close(s, i, cur).is_none() {
+                if i >= cur { done = true } else { ws2.clear() }
+                i += 1
+                continue
+            }
         }
         let st = i
         if is_break(c, breaks) && c != '"' && c != '\'' {
@@ -613,6 +655,14 @@ priv fn comp_spot(s: str, cur: u64, breaks: str) -> Spot {
                 if i < cur && j >= cur { quote = q }
                 i = j
                 continue
+            }
+            // born-9mc
+            // A finished command inside this word is part of it.
+            if q == 0 && i < cur && (x == '`' || x == '$' && i + 1 < n && s.byte(i + 1) == '(') {
+                if comp_close(s, if x == '$' { i + 1 } else { i }, cur) is .Some(e) {
+                    i = e
+                    continue
+                }
             }
             if q != 0 { if x == q {
                 q = 0
@@ -859,6 +909,19 @@ priv fn comp_shown(s: str) -> str {
 priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     let line = e.buf.clone()
     let s = comp_spot(line, e.cur, get_or(sh, "COMP_WORDBREAKS", BREAKS))
+    // born-9mc
+    // After a line that ends in a backslash, the command began there.
+    let pre = comp_joined(sh.begun)
+    let whole = if pre.is_empty() { line.clone() } else { "$pre${line[..e.cur]}" }
+    let at0 = if pre.is_empty() { e.cur } else { whole.len() }
+    let full = if pre.is_empty() { s.clone() } else { comp_spot(whole, at0, get_or(sh, "COMP_WORDBREAKS", BREAKS)) }
+    s.first = full.first
+    s.redir = full.redir
+    // A word that itself began on the line before can't be looked up from its second half.
+    if full.w != pre.len() + s.w && !pre.is_empty() && how != '=' {
+        puts(1, "\x07")
+        return
+    }
     let trust = comp_trust(sh.begun, line, e.cur, s)
     if trust is .Nothing && how != '=' {
         puts(1, "\x07")
@@ -890,7 +953,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
             t.w[3] = t.w[3] & ~0x108
             let _ = Sys.tcsetattr(0, 1, t)
         }
-        let r = try comp_program(mut sh, line, e.cur, s)
+        let r = try comp_program(mut sh, whole, at0, full)
         sh.comping = false
         sh.last = keep.0
         sh.o.monitor = keep.1
@@ -1093,6 +1156,18 @@ test "completion trust" {
     assert sure("", "r `ls a|") == "plain"
     for t in ["x k|", "x\" y|", "x\"k|", "x\" \"k|"] { assert sure("r \"\n", t) == "nothing" }
     assert sure("cat <<E\n", "a|") == "nothing" && sure("cat <<<a |\n", "a|") == "any" && sure("# it's\n", "a|") == "any"
+}
+
+test "finished commands and continued lines" {
+    let s = comp_spot("cp $$(which x) fi", 16, BREAKS)
+    assert s.words == ["cp", "$$(which x)", "fi"] && s.cword == 2 && s.w == 14
+    s = comp_spot("cp $$(which x", 12, BREAKS)
+    assert s.words == ["which", "x"]
+    s = comp_spot("r `ls` c", 8, BREAKS)
+    assert s.words == ["r", "`ls`", "c"]
+    s = comp_spot("diff <(sort a) fi", 17, BREAKS)
+    assert s.words == ["diff", "<(sort a)", "fi"] && s.cword == 2 && !s.redir
+    assert comp_joined("a\\\nb\\\n") == "ab" && comp_joined("a\nb \\\n") == "b " && comp_joined("a\\\\\n") == "" && comp_joined("") == ""
 }
 
 test "completion words" {

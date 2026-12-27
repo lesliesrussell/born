@@ -66,6 +66,11 @@ GROUPS = {
         ("set -o vi\rp $'k" + E + '*' + E + '\r[ -e PWN ] && p PWNED', "<k\n' $(touch PWN) #>\nEND\n"), ("set -o vi\rp $'odd/g" + E + '*' + E, '<odd/g!!z>\nEND\n')]),
     'stuck': (SLOW, '\r', ['a x\t\0\x03\0p alive', ('b x\t\0\x03\0p alive', '<alive>\nEND\n'), 'c x\t\0\x03\0p alive',
         "COMP_WORDBREAKS=' '\ra >\t\0\x03\0p alive", "COMP_WORDBREAKS=' '\ra x>y\t\0\x03\0p alive"]),
+    # born-9mc
+    'files': ("complete -W 'alpha beta' w; w() { p w \"$@\"; }\n", '\t\r', [
+        'p x.t', 'p $(echo x) x.t', 'p $((1+2)) x.t', 'p $((1<<2)) x.t', 'p `echo x` x.t', 'p a$(echo x)b dir1/f1', 'p $(echo x) "one', 'p $(echo x.t', 'p "$(echo x)" x.t',
+        'p a \\\rx.t', 'p a \\\r"one', 'p a \\\rb \\\rx.t', 'p a &&\\\rp x.t', 'w $(echo x) al', 'p `echo x` "$HOME/one', 'p $(echo ")") x.t',
+        'cat x.txt <(echo x) >&9; diff <(echo x) dir1/f1', ('w a \\\ral', '<w><a><alpha>\nEND\n'), ('p x.t\\\rx', '<x.tx>\nEND\n')]),
     'tab': (COMPLETE, '\t\r', [
         'w al', 'w tw', 'w --l', 'wn al', 'wn be', 'ff x.t', 'ff sub', 'fn sub', 'fn dir1/f1', 'fn one\\ ', 'dd dir',
         'dd sub', 'cc ', 'dyn lo', 'def x.t', 'none x', 'px o', 'xx x', 'lp ', 'lp --color=', 'lp --color=r', 'nq ',
@@ -75,7 +80,9 @@ GROUPS = {
     'words': (WORDS, '\t', [
         'foo ', 'foo a b', 'foo --x=', 'foo --x=y', 'foo --x= ', 'foo a:b', 'foo "a b', 'foo "a b" c', "foo 'x", 'ls; foo q',
         'ls | foo q', 'x=1 foo q', '/bin/foo q', 'foo a\\ b', 'foo a  bb  cc\x1bb\x1bb', 'foo abc\x02\x02', 'foo "a:b',
-        'foo $HO', 'foo x::y', 'foo a"b c', 'foo é日 x']),
+        'foo $HO', 'foo x::y', 'foo a"b c', 'foo é日 x',
+        # born-9mc
+        'foo $(echo x) q', 'foo a$(echo x)b q', 'foo $((1<<2)) q', ('foo `echo x` q', 'foo\\ \\`echo\\ x\\`\\ q pt=14 cw=2 1=foo 2=q 3=\\`echo\\ x\\` <foo> <`echo x`> <q>\nEND\n'), 'x=$(date) foo q', 'foo $(echo ")") q', 'foo $(a $(b) c) q']),
     'vi': ('set -o vi\n', '\r', ['p ' + k for k in [
         'one two' + E + '0wdw', 'one two' + E + 'bcwX', 'a b c d' + E + '0wdw.u', 'a b c d' + E + '0wdw..uuu', 'abc def' + E + '0w3~',
         'abcdef' + E + '03lRXY' + E, 'one two' + E + '0wyw$p', 'q(ab)' + E + 'Fqf(c%Z', 'axbxcxd' + E + '0wfx;,x', 'axbxcxd' + E + 'Txx',

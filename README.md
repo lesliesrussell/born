@@ -47,7 +47,8 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   editor is `$FCEDIT`, `$VISUAL`, `$EDITOR` or `vi`; a number beyond the end of the history is an error; what you edited
   becomes one history entry; and nothing runs if the editor fails or the file is left empty. The
   history file keeps the `fc` line as well as the command it ran.
-- Completion differs in small ways: `@` does not split words, a redirection's target completes as a file,
+- Completion differs in small ways: after a line ending in a backslash it knows the whole command, `<(..)` is
+  one word, `@` does not split words, a redirection's target completes as a file,
   candidates are listed without a pager, `complete` prints specifications in the order they were made, and
   `-o fullquote` has no effect.
 - Not implemented: restricted mode, `/dev/tcp`, mail checking, `autocd`, `%1` as a command, `TMOUT`, `PS0`, `set -t`, undo and
