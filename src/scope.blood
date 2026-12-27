@@ -1,0 +1,295 @@
+// born-0kk
+// Where variables hide one another.
+//
+// `sh.vars` always holds what a name stands for right now. Each running function, and each `eval`, `.` or `unset`
+// with assignments in front, has a scope that remembers what it covers. The assignments in front of any other
+// builtin wait in `sh.env` until the builtin ends, or until the first command that it runs takes them over.
+namespace born
+
+/// `call`: a function, else a builtin. `deep`: how many functions were running. `tab`: it has held a variable.
+pub struct Scope { saved: Vec<Saved>, call: bool, deep: u64, tab: bool }
+
+/// A variable in a scope, and `old`, what it covers. The marks belong to the variable, not to what is covered:
+/// `temp`: made by an assignment in front of a command. `own`: a local. `prop`: handed down when its scope ends,
+/// which only happens in POSIX mode. `dead`: no longer temporary, for good. `hard`: handed down even to a global.
+pub struct Saved { name: str, old: Option<Var>, temp: bool, own: bool, prop: bool, dead: bool, hard: bool, deep: u64 }
+
+@derive(Copy)
+pub struct Seat { s: u64, k: u64 }
+
+priv fn covers(name: str, move old: Option<Var>, temp: bool, own: bool, deep: u64) -> Saved {
+    Saved { name: name.clone(), old: move old, temp, own, prop: false, dead: false, hard: false, deep }
+}
+
+/// The variable behind `name`, unless it is a global.
+priv fn seat_of(sh: Sh, name: str) -> Option<Seat> {
+    let s = sh.scopes.len()
+    while s > 0 {
+        s -= 1
+        let k = sh.scopes[s].saved.len()
+        while k > 0 {
+            k -= 1
+            if sh.scopes[s].saved[k].name == name { return .Some(Seat { s, k }) }
+        }
+    }
+    .None
+}
+
+/// The variable of that name nearest above scope `s`.
+priv fn seat_above(sh: Sh, name: str, s0: u64) -> Option<Seat> {
+    for s in (s0 + 1)..sh.scopes.len() {
+        for k in 0..sh.scopes[s].saved.len() { if sh.scopes[s].saved[k].name == name { return .Some(Seat { s, k }) } }
+    }
+    .None
+}
+
+/// Trades what `name` is now with what is covered at `at`.
+priv fn trade(mut sh: Sh, name: str, at: Seat) needs { World } {
+    let now = sh.vars.lookup_str(name)
+    let was = std.mem.replace(mut sh.scopes[at.s].saved[at.k].old, move now)
+    put_whole(mut sh, name, was)
+}
+
+/// Drops the variable that `name` stands for, and uncovers what it hid.
+priv fn uncover(mut sh: Sh, at: Seat) needs { World } {
+    if sh.scopes[at.s].saved.try_remove(at.k) is .Some(x) { put_whole(mut sh, x.name, x.old.clone()) }
+}
+
+/// `unset name`, in the scopes. False if it is a global.
+priv fn unset_scoped(mut sh: Sh, name: str) -> bool needs { World } {
+    let again = false
+    while seat_of(sh, name) is .Some(at) {
+        let own = sh.scopes[at.s].saved[at.k].own
+        let temp = sh.scopes[at.s].saved[at.k].temp
+        let here = sh.scopes[at.s].saved[at.k].deep == sh.deep
+        if own && here {
+            // It stays a local, without a value.
+            sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 })
+            sh.scopes[at.s].saved[at.k].temp = false
+            sh.scopes[at.s].saved[at.k].prop = false
+            // Another one of the same function beneath it goes.
+            let k = at.k
+            while k > 0 {
+                k -= 1
+                if sh.scopes[at.s].saved[k].name != name { continue }
+                if sh.scopes[at.s].saved.try_remove(k) is .Some(x) { sh.scopes[at.s].saved[at.k - 1].old = x.old.clone() }
+                break
+            }
+            settle(mut sh, name)
+            return true
+        }
+        let last = !sh.scopes[at.s].call && at.s + 1 == sh.scopes.len()
+        uncover(mut sh, at)
+        // In POSIX mode an assignment in front of the running builtin and what it covers are one.
+        if again || !(sh.o.posix && last && temp && here) { return true }
+        again = true
+    }
+    false
+}
+
+/// Gives `name` the value `v` where it is now, or as a global.
+priv fn hand(mut sh: Sh, name: str, v: Var) needs { World } { put_whole(mut sh, name, .Some(v.clone())) }
+
+/// In POSIX mode, what is assigned in front of a special builtin is there to stay.
+priv fn keep_special(mut sh: Sh, name: str, v: Var) needs { World } {
+    hand(mut sh, name, v)
+    if seat_of(sh, name) is .Some(at) {
+        if sh.scopes[at.s].saved[at.k].dead { return }
+        sh.scopes[at.s].saved[at.k].temp = true
+        sh.scopes[at.s].saved[at.k].prop = !sh.scopes[at.s].saved[at.k].own
+        sh.scopes[at.s].saved[at.k].hard = false
+    }
+}
+
+/// Gives `name` the value `v` in the innermost scope. Returns the place, unless that is among the globals.
+priv fn hand_down(mut sh: Sh, name: str, v: Var) -> Option<Seat> needs { World } {
+    let n = sh.scopes.len()
+    if n == 0 {
+        hand(mut sh, name, v)
+        return .None
+    }
+    let at = seat_of(sh, name)
+    if at is .Some(p) { if p.s + 1 == n {
+        hand(mut sh, name, v)
+        return at
+    } }
+    let was = sh.vars.lookup_str(name)
+    sh.scopes[n - 1].saved.push(covers(name, move was, false, false, sh.scopes[n - 1].deep))
+    hand(mut sh, name, v)
+    .Some(Seat { s: n - 1, k: sh.scopes[n - 1].saved.len() - 1 })
+}
+
+/// Turns the waiting assignments into the variables of a new scope.
+priv fn open_scope(mut sh: Sh, call: bool) {
+    let given: Vec<Saved> = []
+    if !sh.env.is_empty() { given = std.mem.replace(mut sh.env, []) }
+    if call { sh.deep += 1 }
+    for i in 0..given.len() { given[i].deep = sh.deep }
+    let tab = !call || !given.is_empty()
+    sh.scopes.push(Scope { saved: move given, call, deep: sh.deep, tab })
+}
+
+/// Ends the innermost scope. `special`: that of a special builtin in POSIX mode.
+priv fn close_scope(mut sh: Sh, special: bool) needs { World } {
+    let .Some(sc) = sh.scopes.try_pop() else { return }
+    if sc.call { sh.deep -= 1 }
+    let x = move sc
+    let down: Vec<(Saved, Var)> = []
+    let k = x.saved.len()
+    while k > 0 {
+        k -= 1
+        let name = x.saved[k].name.clone()
+        let e = x.saved[k].clone()
+        let sent = if special { e.temp } else { e.temp && e.prop }
+        if sent { if sh.vars.lookup_str(name) is .Some(v) { if !(v.val is .Unset) { down.push((e.clone(), v.clone())) } } }
+        put_whole(mut sh, name, e.old.clone())
+    }
+    let n = sh.scopes.len()
+    for d in down {
+        let name = d.0.name.clone()
+        if special {
+            hand(mut sh, name, d.1)
+            let .Some(at) = seat_of(sh, name) else { continue }
+            let inside = sh.scopes[at.s].saved[at.k].deep != 0
+            if d.0.own { sh.scopes[at.s].saved[at.k].own = true }
+            sh.scopes[at.s].saved[at.k].prop = inside && (d.0.prop || sh.scopes[at.s].saved[at.k].prop)
+            sh.scopes[at.s].saved[at.k].temp = inside
+            sh.scopes[at.s].saved[at.k].dead = !inside
+            continue
+        }
+        if !x.call {
+            // To a builtin at the top level, or the globals, only what a function handed down goes on.
+            if !(if n == 0 || sh.scopes[n - 1].deep == 0 { d.0.hard } else { sh.scopes[n - 1].tab }) { continue }
+        }
+        let .Some(at) = hand_down(mut sh, name, d.1) else { continue }
+        sh.scopes[at.s].tab = true
+        sh.scopes[at.s].saved[at.k].prop = true
+        if d.0.own { sh.scopes[at.s].saved[at.k].own = true }
+        if x.call {
+            sh.scopes[at.s].saved[at.k].temp = true
+            if !sh.scopes[at.s].call { sh.scopes[at.s].saved[at.k].hard = true }
+        } else { sh.scopes[at.s].saved[at.k].hard = d.0.hard }
+    }
+}
+
+/// The scope of the running function.
+priv fn call_scope(sh: Sh) -> Option<u64> {
+    let s = sh.scopes.len()
+    while s > 0 {
+        s -= 1
+        if sh.scopes[s].call { return .Some(s) }
+    }
+    .None
+}
+
+/// Makes `name` a local of the running function. If something in front of it hides it (`a=1 eval 'a=2 local a'`),
+/// the answer is where.
+priv fn make_local(mut sh: Sh, name: str) -> Option<Seat> needs { World } {
+    let .Some(f) = call_scope(sh) else { return .None }
+    let given = drop_env(mut sh, name)
+    let at = seat_of(sh, name)
+    let now = sh.vars.lookup_str(name)
+    let fresh = Var { val: .Unset, flags: if now is .Some(v) { v.flags & F_EXPORT } else { 0 } }
+    if given is .Some(v) { fresh = v.clone() } else if at is .Some(p) {
+        let temp = sh.scopes[p.s].saved[p.k].temp
+        if (temp || sh.scopes[p.s].saved[p.k].own) && sh.scopes[p.s].saved[p.k].deep == sh.deep {
+            sh.scopes[p.s].saved[p.k].own = true
+            return .None
+        }
+        if temp && now is .Some(v) { fresh = v.clone() }
+    }
+    sh.scopes[f].tab = true
+    if seat_above(sh, name, f) is .Some(up) {
+        let was = std.mem.replace(mut sh.scopes[up.s].saved[up.k].old, .Some(fresh.clone()))
+        sh.scopes[f].saved.push(covers(name, move was, false, true, sh.deep))
+        return .Some(up)
+    }
+    sh.scopes[f].saved.push(covers(name, move now, false, true, sh.deep))
+    put_whole(mut sh, name, .Some(fresh.clone()))
+    .None
+}
+
+/// Is `name` a local of the innermost function?
+priv fn is_here(sh: Sh, name: str) -> bool {
+    if seat_of(sh, name) is .Some(at) { return sh.scopes[at.s].saved[at.k].own && sh.scopes[at.s].saved[at.k].deep == sh.deep }
+    false
+}
+
+// born-376
+/// Is this a local of some function now running?
+priv fn is_mine(sh: Sh, name: str) -> bool {
+    for c in sh.scopes { for s in c.saved { if s.own && s.name == name { return true } } }
+    false
+}
+
+// born-0kk
+/// The locals of the running function.
+priv fn local_names(sh: Sh) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in sh.scopes { for s in c.saved { if s.own && s.deep == sh.deep && !out.contains(s.name) { out.push(s.name.clone()) } } }
+    out
+}
+
+/// Puts `v` where the global `name` is kept while something hides it, and returns what was there.
+priv fn swap_global(mut sh: Sh, name: str, v: Option<Var>) -> Option<Option<Var>> {
+    for s in 0..sh.scopes.len() {
+        for k in 0..sh.scopes[s].saved.len() {
+            if sh.scopes[s].saved[k].name == name { return .Some(std.mem.replace(mut sh.scopes[s].saved[k].old, v.clone())) }
+        }
+    }
+    .None
+}
+
+// ---- assignments in front of an ordinary builtin ----
+
+priv fn env_at(sh: Sh, name: str) -> Option<u64> {
+    for i in 0..sh.env.len() { if sh.env[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Forgets the waiting assignment to `name`: the variable itself comes back. Returns what was assigned.
+priv fn drop_env(mut sh: Sh, name: str) -> Option<Var> needs { World } {
+    let .Some(i) = env_at(sh, name) else { return .None }
+    let given = sh.vars.lookup_str(name)
+    if sh.env.try_remove(i) is .Some(x) { put_whole(mut sh, name, x.old.clone()) }
+    given
+}
+
+/// Forgets them all.
+priv fn drop_all(mut sh: Sh) needs { World } {
+    if sh.env.is_empty() { return }
+    restore(mut sh, std.mem.replace(mut sh.env, []))
+}
+
+/// Trades the variables with what the waiting assignments cover.
+priv fn trade_env(mut sh: Sh) needs { World } {
+    for i in 0..sh.env.len() { trade_one(mut sh, i) }
+}
+
+priv fn trade_one(mut sh: Sh, i: u64) needs { World } {
+    let name = sh.env[i].name.clone()
+    let now = sh.vars.lookup_str(name)
+    let was = std.mem.replace(mut sh.env[i].old, move now)
+    put_whole(mut sh, name, was)
+}
+
+/// A builtin with `name=x` in front writes to `name`: that goes to the variable itself. It comes forward until
+/// `env_back`.
+priv fn env_out(mut sh: Sh, name: str) -> Option<u64> needs { World } {
+    if sh.shy { return .None }
+    let at = env_at(sh, name)
+    if at is .Some(i) {
+        sh.shy = true
+        trade_one(mut sh, i)
+    }
+    at
+}
+
+/// `both`: the assignment in front takes the new value as well.
+priv fn env_back(mut sh: Sh, i: u64, both: bool) needs { World } {
+    sh.shy = false
+    let name = sh.env[i].name.clone()
+    let now = get(sh, name)
+    trade_one(mut sh, i)
+    if both { if now is .Some(s) { put_whole(mut sh, name, .Some(Var { val: .Str(s.clone()), flags: F_EXPORT })) } }
+}

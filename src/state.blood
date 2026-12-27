@@ -31,14 +31,7 @@ pub struct Args { v: Vec<str>, at: u64 }
 pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<str, str> } }
 pub struct Var { val: Val, flags: u32 }
 
-// born-vih
-/// What `a=1 f` covers while the function runs, whose frame is at `depth`. (A builtin has no frame.)
-// born-suh
-/// `mine`: those of them that a `local` run by the builtin has made its own; they go with it.
-/// `decl`: the command is itself a declaration. `keep`: in POSIX mode a special builtin assigns for good.
-pub struct Pre { depth: u64, saved: Vec<Saved>, mine: Vec<str>, decl: bool, keep: bool }
-pub struct Saved { name: str, old: Option<Var> }
-pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
+pub struct Frame { name: str, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
 pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
 
 @derive(Copy)
@@ -148,8 +141,17 @@ pub struct Sh {
     bytes: bool
     /// `declare -g` is at work on the globals.
     outer: bool
-    /// Assignments in front of running functions, outermost first.
-    pre: Vec<Pre>
+    // born-0kk
+    /// What the running functions and builtins hide, outermost first.
+    scopes: Vec<Scope>
+    /// How many functions are running.
+    deep: u64
+    /// What the assignments in front of the running builtin cover.
+    env: Vec<Saved>
+    /// What is written now goes no further than those.
+    shy: bool
+    /// `declare_all` works on a local that has been made already.
+    placed: bool
     /// A background job, which starts out ignoring INT and QUIT: 1 while it is set up, then 2.
     quiet: i32
     /// This child is one simple command of a pipeline or a background job of the main shell.
@@ -629,6 +631,12 @@ priv fn cooked(mut sh: Sh, name: str, move v: str) -> str needs { World } fails 
 
 priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
     let name = if has_flag(sh, name0, F_REF) { deref(sh, name0) } else { name0.clone() }
+    // born-0kk
+    if !sh.env.is_empty() { if env_out(mut sh, name) is .Some(i) {
+        let r = try set(mut sh, name, move v)
+        env_back(mut sh, i, r.is_ok())
+        return r?
+    } }
     if name.contains("[") && name.ends_with("]") {
         let b = name.find("[") ?? 0
         set_elem(mut sh, name[..b].clone(), name[(b + 1)..(name.len() - 1)].clone(), move v, false)?
@@ -734,6 +742,12 @@ priv fn put_val(mut sh: Sh, name: str, move v: Val) {
 /// `name[key]=v`. The subscript of an indexed array is an arithmetic expression.
 priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) needs { World } fails { Ctl } {
     let name = deref(sh, name0)
+    // born-0kk
+    if !sh.env.is_empty() { if env_out(mut sh, name) is .Some(i) {
+        let r = try set_elem(mut sh, name, key, move v, append)
+        env_back(mut sh, i, false)
+        return r?
+    } }
     check_ro(sh, name)?
     let assoc = is_assoc(sh, name)
     let k: i64 = 0
@@ -805,6 +819,12 @@ priv fn set_list(mut sh: Sh, name0: str, move vs: Vec<str>) needs { World } fail
 /// `name=(..)` and `name+=(..)`.
 priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) needs { World } fails { Ctl } {
     let name = deref(sh, name0)
+    // born-0kk
+    if !sh.env.is_empty() { if env_out(mut sh, name) is .Some(i) {
+        let r = try set_items(mut sh, name, items, append)
+        env_back(mut sh, i, false)
+        return r?
+    } }
     check_ro(sh, name)?
     if is_assoc(sh, name) {
         if !append && !is_magic(sh, name) { put_val(mut sh, name, .Map(std.OrderedMap.new())) }
@@ -878,66 +898,9 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
         }
     }
     if !nameref && name != "PIPESTATUS" && name != "_" && !is_mine(sh, name) && is_special(sh, name) { let _ = sh.plain.insert(name.clone()) }
-    // born-0vo
-    let n = fn_depth(sh)
-    // born-fjs
-    // An assignment in front of the running builtin is the innermost place.
-    let q = sh.pre.len()
-    while q > 0 {
-        q -= 1
-        if sh.pre[q].depth < n { break }
-        for k in 0..sh.pre[q].saved.len() {
-            if sh.pre[q].saved[k].name == name {
-                // born-suh
-                if n > 0 && sh.pre[q].mine.contains(name) {
-                    sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 })
-                    settle(mut sh, name)
-                    return true
-                }
-                // born-suh
-                if sh.pre[q].keep {
-                    let _ = sh.pre[q].saved.try_remove(k)
-                    break
-                }
-                if sh.pre[q].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
-                return true
-            }
-        }
-    }
-    if n > 0 {
-        for s in sh.frames[n - 1].saved {
-            if s.name == name {
-                sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 })
-                settle(mut sh, name)
-                return true
-            }
-        }
-    }
-    // A caller's local: unsetting it uncovers whatever it was hiding.
-    let f = sh.frames.len()
-    while f > 0 {
-        f -= 1
-        for k in 0..sh.frames[f].saved.len() {
-            if sh.frames[f].saved[k].name == name {
-                if sh.frames[f].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
-                return true
-            }
-        }
-        // born-vih
-        // born-suh
-        // The innermost comes last.
-        let p = sh.pre.len()
-        while p > 0 {
-            p -= 1
-            if sh.pre[p].depth != f { continue }
-            for k in 0..sh.pre[p].saved.len() {
-                if sh.pre[p].saved[k].name == name {
-                    if sh.pre[p].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
-                    return true
-                }
-            }
-        }
-    }
+    // born-0kk
+    let _ = drop_env(mut sh, name)
+    if unset_scoped(mut sh, name) { return true }
     let _ = sh.vars.shift_remove(name)
     settle(mut sh, name)
     true
@@ -949,61 +912,6 @@ priv fn fn_depth(sh: Sh) -> u64 {
     let n = sh.frames.len()
     while n > 0 && !sh.frames[n - 1].is_fn { n -= 1 }
     n
-}
-
-/// Does `name` get its value from an assignment in front of a function call?
-/// Then a new local starts with that value.
-priv fn is_pre(sh: Sh, name: str) -> bool {
-    let n = fn_depth(sh)
-    // born-fjs
-    for p in sh.pre { if p.depth >= n { for s in p.saved { if s.name == name { return true } } } }
-    let f = n
-    while f > 0 {
-        f -= 1
-        for p in sh.pre { if p.depth == f { for s in p.saved { if s.name == name { return true } } } }
-        if f + 1 < n { for s in sh.frames[f].saved { if s.name == name { return false } } }
-    }
-    false
-}
-
-/// Is `name` a local of the innermost function?
-priv fn is_here(sh: Sh, name: str) -> bool {
-    // born-0vo
-    let n = fn_depth(sh)
-    // born-suh
-    if n > 0 { if cover_of(sh, name, false) is .Some(q) { if sh.pre[q].mine.contains(name) { return true } } }
-    in_frame(sh, name)
-}
-
-// born-suh
-/// Is `name` a local of the function that runs now, assignments in front of builtins aside?
-priv fn in_frame(sh: Sh, name: str) -> bool {
-    let n = fn_depth(sh)
-    if n == 0 { return false }
-    for s in sh.frames[n - 1].saved { if s.name == name { return true } }
-    false
-}
-
-/// The assignment to `name` in front of a builtin that runs in this function: the innermost, or with `outer` the
-/// outermost.
-priv fn cover_of(sh: Sh, name: str, outer: bool) -> Option<u64> {
-    let n = fn_depth(sh)
-    let at: Option<u64> = .None
-    let q = sh.pre.len()
-    while q > 0 {
-        q -= 1
-        if sh.pre[q].depth < n { break }
-        for s in sh.pre[q].saved { if s.name == name { at = .Some(q) } }
-        if at.is_some() && !outer { break }
-    }
-    at
-}
-
-// born-376
-/// Is this a local of some function now running?
-priv fn is_mine(sh: Sh, name: str) -> bool {
-    for f in sh.frames { for s in f.saved { if s.name == name { return true } } }
-    false
 }
 
 /// Is this one of the variables whose value the shell makes up when asked?
@@ -1093,25 +1001,6 @@ priv fn unset_all(mut sh: Sh, name0: str) -> bool needs { World } {
 }
 
 // ---- scopes ----
-
-/// Remembers a variable so the end of the innermost function (or prefix assignment) restores it.
-priv fn save_var(mut sh: Sh, name: str) -> bool {
-    // born-0vo
-    let n = fn_depth(sh)
-    if n == 0 { return false }
-    // born-suh
-    if cover_of(sh, name, false) is .Some(q) {
-        if !sh.pre[q].decl {
-            if sh.pre[q].mine.contains(name) { return false }
-            sh.pre[q].mine.push(name.clone())
-            return true
-        }
-    }
-    for s in sh.frames[n - 1].saved { if s.name == name { return false } }
-    let old = sh.vars.lookup_str(name)
-    sh.frames[n - 1].saved.push(Saved { name: name.clone(), old: move old })
-    true
-}
 
 priv fn restore(mut sh: Sh, move saved: Vec<Saved>) needs { World } {
     saved.reverse()

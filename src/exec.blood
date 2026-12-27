@@ -341,7 +341,14 @@ priv fn run_trap(mut sh: Sh, text: str) needs { World } fails { Ctl } {
     let own = std.mem.replace(mut sh.hist_own, false)
     // born-suh
     sh.nest += 1
+    // born-0kk
+    trade_env(mut sh)
+    let env = std.mem.replace(mut sh.env, [])
+    let shy = std.mem.replace(mut sh.shy, false)
     let r = try eval_text(mut sh, text, line)
+    sh.shy = shy
+    sh.env = move env
+    trade_env(mut sh)
     sh.nest -= 1
     sh.hist_own = own
     sh.last = last
@@ -711,7 +718,8 @@ priv fn front(mut sh: Sh, a: Assign, special: bool, mut old: Vec<Saved>) needs {
     }
     let twice = false
     for o in old { if o.name == name { twice = true } }
-    if !twice { old.push(Saved { name: name.clone(), old: sh.vars.lookup_str(name) }) }
+    // born-0kk
+    if !twice { old.push(covers(name, sh.vars.lookup_str(name), true, false, sh.deep)) }
     sh.vars.insert(name.clone(), Var { val: .Str(v.clone()), flags: F_EXPORT })
     // For what else hangs on it, such as the search path.
     if name != "RANDOM" && name != "SECONDS" { set(mut sh, name, move v)? }
@@ -748,6 +756,12 @@ priv fn do_assign(mut sh: Sh, a: Assign) needs { World } fails { Ctl } {
 }
 
 priv fn append(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
+    // born-0kk
+    if !sh.env.is_empty() { if env_out(mut sh, name) is .Some(i) {
+        let r = try append(mut sh, name, v)
+        env_back(mut sh, i, r.is_ok())
+        return r?
+    } }
     if has_flag(sh, deref(sh, name), F_INT) {
         let old = get_or(sh, name, "0")
         let n = arith(mut sh, old)?.wrapping_add(arith(mut sh, v)?)
@@ -833,11 +847,13 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
         let ok = redirect(mut sh, s.redirs)?
         undo(mut sh, base)
         for a in s.asg { do_assign(mut sh, a)? }
+        // born-0kk
+        drop_all(mut sh)
         drop_procs(mut sh, mark)
         return if ok { sh.subst } else { 1 }
     }
     // born-fjs
-    if s.asg.is_empty() { return run_words(mut sh, s, move argv, tail, mark)? }
+    if s.asg.is_empty() && sh.env.is_empty() { return run_words(mut sh, s, move argv, tail, mark)? }
     fronted(mut sh, s, move argv, tail, mark)?
 }
 
@@ -851,7 +867,9 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
     let name = argv[0].clone()
     let is_fn = sh.funcs.contains_str(name)
     let special = !is_fn && sh.o.posix && is_posix_special(name)
-    let old: Vec<Saved> = []
+    // born-0kk
+    // Under `a=1 builtin eval ..` the first command takes over what stands in front.
+    let old = std.mem.replace(mut sh.env, [])
     for a in s.asg {
         let r = try front(mut sh, a, special, mut old)
         if r is .Err(_) {
@@ -863,121 +881,54 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
     // born-suh
     // `POSIXLY_CORRECT=1 eval ..` is in POSIX mode already.
     if !is_fn && sh.o.posix && is_posix_special(name) { special = true }
-    // `a=1 export a`, `a=1 local a`: what the command declares keeps the value.
-    // born-suh
-    let at = verb_at(argv)
-    let words = argv.slice(at, argv.len())
-    let verb = words[0].clone()
-    let decl = !is_fn && verb is "export" | "readonly" | "declare" | "typeset" | "local"
-    let flags = ""
-    let names: Vec<str> = []
-    let had: Vec<bool> = []
-    if decl {
-        for w in words.slice(1, words.len()) {
-            if names.is_empty() && w.starts_with("-") { flags.push(w) } else if !w.starts_with("+") {
-                let e: u64 = 0
-                while e < w.len() && is_name(w.byte(e)) { e += 1 }
-                names.push(w[..e].clone())
-            }
-        }
-    }
-    for o in old { had.push(in_frame(sh, o.name)) }
-    sh.pre.push(Pre { depth: sh.frames.len(), saved: old.clone(), mine: [], decl, keep: special })
+    // born-0kk
+    sh.env = move old
     let r = try run_words(mut sh, s, move argv, tail, mark)
-    let left: Vec<Saved> = []
-    if sh.pre.try_pop() is .Some(p) { left = p.saved.clone() }
+    let rest = std.mem.replace(mut sh.env, [])
     if special {
-        // born-suh
-        // It is there to stay, unless a `local` took it over and unset it.
-        let gone: Vec<Saved> = []
-        for x in left { if get(sh, x.name).is_none() { gone.push(x.clone()) } }
-        left = move gone
-    }
-    if !is_fn {
-        let inside = fn_depth(sh) > 0
-        let keeps = decl && if verb is "export" | "readonly" { !flags.contains("n") } else { if inside { !flags.contains("g") } else { flags.contains("x") || flags.contains("r") } }
-        for i in 0..old.len() {
-            let n = old[i].name.clone()
-            let was: Option<Saved> = .None
-            for x in left { if x.name == n { was = .Some(x.clone()) } }
-            // Nothing is left to put back once it has been unset.
-            let .Some(o) = was else { continue }
-            let made = !had[i] && in_frame(sh, n)
-            if decl && names.contains(n) {
-                // born-suh
-                // Under `a=1 eval 'a=2 local a'` the function's local gets the value, and stays hidden until `eval` ends.
-                if inside && !(verb is "export" | "readonly") && !flags.contains("g") {
-                    if cover_of(sh, n, true) is .Some(q) {
-                        for k in 0..sh.pre[q].saved.len() {
-                            if sh.pre[q].saved[k].name != n { continue }
-                            if made { covered(mut sh, sh.pre[q].saved[k].clone()) }
-                            sh.pre[q].saved[k].old = sh.vars.lookup_str(n)
-                        }
-                        continue
-                    }
-                }
-                // A new local hides what was there before the assignment.
-                if made { covered(mut sh, o) }
-                if made || keeps && (!inside || verb is "export" | "readonly" || had[i]) { left.retain { x => x.name != n } }
-            }
+        rest.reverse()
+        for x in rest {
+            let v = sh.vars.lookup_str(x.name)
+            put_whole(mut sh, x.name, x.old.clone())
+            if v is .Some(w) { if !(w.val is .Unset) { keep_special(mut sh, x.name, w) } }
         }
-    }
-    restore(mut sh, move left)
+    } else { restore(mut sh, move rest) }
     r?
-}
-
-/// Makes `s` what the innermost function's local of that name will uncover.
-priv fn covered(mut sh: Sh, s: Saved) {
-    let n = fn_depth(sh)
-    if n == 0 { return }
-    for k in 0..sh.frames[n - 1].saved.len() {
-        if sh.frames[n - 1].saved[k].name == s.name { sh.frames[n - 1].saved[k].old = s.old.clone() }
-    }
 }
 
 /// Redirections of a command don't see the assignments in front of it.
 priv fn redirect_plain(mut sh: Sh, s: Simple, called: str, outside: bool) -> bool needs { World } fails { Ctl } {
-    if s.asg.is_empty() || s.redirs.is_empty() { return redirect(mut sh, s.redirs)? }
-    let .Some(p) = sh.pre.try_pop() else { return redirect(mut sh, s.redirs)? }
+    if sh.env.is_empty() || s.redirs.is_empty() { return redirect(mut sh, s.redirs)? }
     // born-suh
     // In a here-string, `~` is the HOME given to a builtin. (For programs that goes for every redirection.)
     let home = sh.home.clone()
-    if !outside && !sh.funcs.contains_str(called) {
+    // born-0kk
+    if !outside && called != "exec" && !sh.funcs.contains_str(called) && env_at(sh, "HOME").is_some() {
         let all = true
-        for x in s.redirs { if x.op != .HereStr { all = false } }
-        if all { for x in p.saved { if x.name == "HOME" { sh.home = get(sh, "HOME") } } }
+        for x in s.redirs { if x.op != .HereStr || x.fd > 0 { all = false } }
+        if all { sh.home = get(sh, "HOME") }
     }
-    let swap = p.clone()
-    exchange(mut sh, mut swap)
+    let env = std.mem.replace(mut sh.env, [])
+    let was: Vec<Option<Var>> = []
+    for x in env { was.push(sh.vars.lookup_str(x.name)) }
+    for x in env { put_whole(mut sh, x.name, x.old.clone()) }
     let r = try redirect(mut sh, s.redirs)
     // born-suh
     sh.home = move home
     // `a=1 eval .. <<<${a:=2}`: what a redirection assigns replaces the assignment before the command.
-    let anew_all: Vec<Saved> = []
-    for k in 0..swap.saved.len() {
-        let now = sh.vars.lookup_str(swap.saved[k].name)
+    // born-0kk
+    for k in 0..env.len() {
+        let now = sh.vars.lookup_str(env[k].name)
         let anew = false
         if now is .Some(v) && v.val is .Str(x) {
             anew = true
-            for o in p.saved { if o.name == swap.saved[k].name { if o.old is .Some(w) && w.val is .Str(y) { anew = x != y } } }
+            if env[k].old is .Some(w) && w.val is .Str(y) { anew = x != y }
         }
-        if anew && !outside { anew_all.push(Saved { name: swap.saved[k].name.clone(), old: now }) }
+        env[k].old = now.clone()
+        if !anew || outside { put_whole(mut sh, env[k].name, was[k].clone()) }
     }
-    exchange(mut sh, mut swap)
-    restore(mut sh, move anew_all)
-    sh.pre.push(move swap)
+    sh.env = move env
     r?
-}
-
-/// Trades the variables with what is saved of them.
-priv fn exchange(mut sh: Sh, mut p: Pre) needs { World } {
-    for k in 0..p.saved.len() {
-        let name = p.saved[k].name.clone()
-        let now = sh.vars.lookup_str(name)
-        let was = std.mem.replace(mut p.saved[k].old, move now)
-        if was is .Some(v) { sh.vars.insert(name.clone(), v.clone()) } else { let _ = sh.vars.shift_remove(name) }
-        settle(mut sh, name)
-    }
 }
 
 priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u64) -> i32 needs { World } fails { Ctl } {
@@ -1005,7 +956,21 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
             drop_procs(mut sh, mark)
             return 1
         }
+        // born-0kk
+        let scoped = false
+        if !is_fn && !sh.env.is_empty() {
+            let at = verb_at(argv)
+            let direct = true
+            for w in argv.slice(0, at) { if w is "command" | "builtin" { direct = w == "command" } }
+            scoped = direct && argv[at] is "eval" | "." | "source" | "unset"
+        }
+        let special = scoped && sh.o.posix && is_posix_special(name)
+        if scoped { open_scope(mut sh, false) }
+        // `a=1 read a` sets nothing for good.
+        sh.shy = !is_fn && !sh.env.is_empty() && argv[verb_at(argv)] == "read"
         let r = if is_fn { try call_func(mut sh, name, argv) } else { try builtin(mut sh, name, argv) }
+        sh.shy = false
+        if scoped { close_scope(mut sh, special || sh.o.posix && is_posix_special(name)) }
         undo(mut sh, base)
         drop_procs(mut sh, mark)
         st = r?
@@ -1058,7 +1023,9 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     let line = sh.line
     let from = sh.src.clone()
     if sh.funcs.get_view_str(name) is .Some(f) { if f.file != sh.src { sh.src = f.file.clone() } }
-    sh.frames.push(Frame { name: name.clone(), saved: [], line, src: from.clone(), opts: .None, is_fn: true, hid: false })
+    // born-0kk
+    open_scope(mut sh, true)
+    sh.frames.push(Frame { name: name.clone(), line, src: from.clone(), opts: .None, is_fn: true, hid: false })
     // Without functrace (errtrace for ERR) these traps belong to the scope that set them.
     let outer: Vec<(str, str)> = []
     if !sh.traps.is_empty() {
@@ -1079,8 +1046,9 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
             if sh.o.posix != o.posix { let _ = opt_set(mut sh, "posix", o.posix) }
             sh.o = o
         }
-        restore(mut sh, f.saved.clone())
     }
+    // born-0kk
+    close_scope(mut sh, false)
     sh.args = move args
     sh.loops = loops
     sh.held -= loops
@@ -1163,12 +1131,8 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
     }
     // born-fjs
     // The child has its own copy. A trap that runs meanwhile belongs to the shell, and sees the shell's values.
-    if !s.asg.is_empty() {
-        if sh.pre.try_pop() is .Some(p) {
-            restore(mut sh, p.saved.clone())
-            sh.pre.push(Pre { depth: p.depth, saved: [], mine: [], decl: p.decl, keep: p.keep })
-        }
-    }
+    // born-0kk
+    drop_all(mut sh)
     let txt = if !sh.o.monitor { "" } else if s.txt.is_empty() { std.text.join(argv, " ") } else { s.txt.clone() }
     wait_fg(mut sh, pid, [pid], txt)?
 }
@@ -1606,6 +1570,9 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
     let pg: i32 = 0
     let inline = sh.so.lastpipe && !sh.o.monitor && job.is_none()
     let last_st: Option<i32> = .None
+    // born-0kk
+    // The children keep their copies.
+    let env = std.mem.replace(mut sh.env, [])
     for i in 0..n {
         let p = FdPair { r: -1, w: -1 }
         if i + 1 < n { if (Sys.pipe(mut p) ?? -1) < 0 {
@@ -1651,6 +1618,8 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
         if p.w >= 0 { let _ = Sys.close(p.w) }
         prev = p.r
     }
+    // born-0kk
+    restore(mut sh, move env)
     if job is .Some(t) {
         bg_job(mut sh, pg, pids, t.clone())
         return 0

@@ -1089,7 +1089,7 @@ priv fn show_func(sh: Sh, name: str) needs { Sys } {
 // born-vih
 /// `declare` and its kin. With `-g`, the globals that locals hide come forward while it runs.
 priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
-    if cmd != "declare" && cmd != "typeset" || !in_func(sh) && sh.pre.is_empty() { return declare_all(mut sh, cmd, av)? }
+    if cmd != "declare" && cmd != "typeset" || sh.scopes.is_empty() && sh.env.is_empty() { return declare_all(mut sh, cmd, av)? }
     let i: u64 = 1
     let global = false
     let print = false
@@ -1106,6 +1106,8 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         while e < av[k].len() && is_name(av[k].byte(e)) { e += 1 }
         let name = av[k][..e].clone()
         if name.is_empty() || !seen.insert(name.clone()) { continue }
+        // born-0kk
+        let _ = drop_env(mut sh, name)
         let now = sh.vars.lookup_str(name)
         if swap_global(mut sh, name, now) is .Some(old) {
             put_whole(mut sh, name, old.clone())
@@ -1120,29 +1122,6 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         put_whole(mut sh, h.0, h.1.clone())
     }
     r?
-}
-
-/// Puts `v` where the global `name` is kept while something hides it, and returns what was there.
-priv fn swap_global(mut sh: Sh, name: str, v: Option<Var>) -> Option<Option<Var>> {
-    for f in 0..sh.frames.len() {
-        for p in 0..sh.pre.len() {
-            if sh.pre[p].depth != f { continue }
-            for k in 0..sh.pre[p].saved.len() {
-                if sh.pre[p].saved[k].name == name { return .Some(std.mem.replace(mut sh.pre[p].saved[k].old, v.clone())) }
-            }
-        }
-        for k in 0..sh.frames[f].saved.len() {
-            if sh.frames[f].saved[k].name == name { return .Some(std.mem.replace(mut sh.frames[f].saved[k].old, v.clone())) }
-        }
-    }
-    // born-fjs
-    for p in 0..sh.pre.len() {
-        if sh.pre[p].depth < sh.frames.len() { continue }
-        for k in 0..sh.pre[p].saved.len() {
-            if sh.pre[p].saved[k].name == name { return .Some(std.mem.replace(mut sh.pre[p].saved[k].old, v.clone())) }
-        }
-    }
-    .None
 }
 
 /// Makes `name` exactly `v`, or removes it.
@@ -1247,7 +1226,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
     }
     if i >= av.len() {
         let names = sh.vars.keys()
-        if cmd == "local" { names = [s.name.clone() for s in sh.frames[fn_depth(sh) - 1].saved] }
+        if cmd == "local" { names = local_names(sh) }
         sort_names(mut names)
         for n in names {
             let .Some(v) = sh.vars.get_view_str(n) else { continue }
@@ -1323,7 +1302,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
         }
         let list: Option<Pend> = .None
         if !sh.pend.is_empty() && sh.pend[0].name == name && val.is_none() { list = sh.pend.try_remove(0) }
-        if is_local && in_fn && !global {
+        if is_local && in_fn && !global && !sh.placed {
             // born-vih
             // A read-only global can't be hidden; the read-only local of a caller can.
             if has_flag(sh, name, F_RO) && (!is_mine(sh, name) || is_here(sh, name) && (val.is_some() || list.is_some())) {
@@ -1331,13 +1310,35 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
                 st = 1
                 continue
             }
-            if save_var(mut sh, name) && !is_pre(sh, name) {
-                let keep: u32 = 0
-                if sh.vars.get_view_str(name) is .Some(v) { keep = v.flags & F_EXPORT }
-                sh.vars.insert(name.clone(), Var { val: .Unset, flags: keep })
-                // born-suh
-                settle(mut sh, name)
+            // born-0kk
+            if make_local(mut sh, name) is .Some(up) {
+                // Work on the local, then hide it again.
+                trade(mut sh, name, up)
+                let one = av.slice(0, i)
+                one.push(a.clone())
+                let queue: Vec<Pend> = []
+                if list is .Some(p) { queue.push(p.clone()) }
+                let rest = std.mem.replace(mut sh.pend, move queue)
+                sh.placed = true
+                let r = try declare_all(mut sh, cmd, one)
+                sh.placed = false
+                sh.pend = move rest
+                trade(mut sh, name, up)
+                if r? != 0 { st = 1 }
+                continue
             }
+        } else if !sh.env.is_empty() && !sh.placed && env_at(sh, name).is_some() {
+            if cmd == "export" && off & F_EXPORT == 0 || cmd == "readonly" || is_local && on & (F_EXPORT | F_RO) != 0 {
+                // `a=1 export a`: what the command declares keeps the value.
+                if drop_env(mut sh, name) is .Some(v) {
+                    if has_flag(sh, name, F_RO) {
+                        warn(sh, "$name: readonly variable")
+                        st = 1
+                        continue
+                    }
+                    if sh.o.posix && !is_local { keep_special(mut sh, name, v) } else { hand(mut sh, name, v) }
+                }
+            } else if is_local { sh.shy = true }
         }
         if !(is_local && in_fn && !global) && on & F_REF == 0 { name = deref(sh, name) }
         if has_flag(sh, name, F_RO) && (val.is_some() || list.is_some()) {
@@ -1635,7 +1636,7 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     let src = std.mem.replace(mut sh.src, path.clone())
     let ctx = std.mem.replace(mut sh.ctx, "")
     let line = sh.line
-    sh.frames.push(Frame { name: "source", saved: [], line, src: src.clone(), opts: .None, is_fn: false, hid: false })
+    sh.frames.push(Frame { name: "source", line, src: src.clone(), opts: .None, is_fn: false, hid: false })
     sh.sourced += 1
     sh.args_set = false
     // born-fjs
@@ -1644,7 +1645,7 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     sh.nest -= 1
     sh.sourced -= 1
     if sh.traps.contains_str("RETURN") && r.is_ok() { hook(mut sh, "RETURN")? }
-    if sh.frames.try_pop() is .Some(f) { for s in f.saved { hoist(mut sh, s) } }
+    let _ = sh.frames.try_pop()
     sh.src = move src
     sh.ctx = move ctx
     sh.line = line
@@ -1656,14 +1657,6 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
             _ => { fail x },
         },
     }
-}
-
-/// A `local` run by a sourced file belongs to the function that sourced it.
-priv fn hoist(mut sh: Sh, s: Saved) {
-    let n = sh.frames.len()
-    if n == 0 { return }
-    for x in sh.frames[n - 1].saved { if x.name == s.name { return } }
-    sh.frames[n - 1].saved.push(s.clone())
 }
 
 // born-5rb
