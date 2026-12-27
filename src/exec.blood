@@ -49,6 +49,15 @@ priv fn wait_sh(mut sh: Sh, pid: i32, opts: i32) -> i32 needs { World } fails { 
 
 /// Collects process substitutions that have finished, so none linger as zombies.
 priv fn sweep(mut sh: Sh) needs { Sys } {
+    // born-vih
+    if !sh.loose.is_empty() {
+        let kept: Vec<i32> = []
+        for p in std.mem.take(mut sh.loose) {
+            let raw = wait_raw(p, 1)
+            if raw < 0 { kept.push(p) } else { collected(mut sh, p, raw) }
+        }
+        sh.loose = move kept
+    }
     if sh.orphans.is_empty() { return }
     let left: Vec<i32> = []
     for p in std.mem.take(mut sh.orphans) {
@@ -65,10 +74,13 @@ priv fn sweep(mut sh: Sh) needs { Sys } {
 /// Notes that a child has started.
 priv fn started(mut sh: Sh, pid: i32) { if sh.reaping { let _ = sh.own.insert(pid) } }
 
-/// Notes that a child was collected. If it ended, the CHLD trap will run for it.
+/// Notes that a child was seen to end or stop: the CHLD trap will run for it.
 priv fn collected(mut sh: Sh, pid: i32, raw: i32) {
-    if raw & 255 == 127 || (sh.traps.lookup_str("CHLD") ?? "").is_empty() { return }
-    if !sh.own.is_empty() && sh.own.remove(pid) { return }
+    if (sh.traps.lookup_str("CHLD") ?? "").is_empty() { return }
+    if !sh.own.is_empty() && sh.own.contains(pid) {
+        if raw & 255 != 127 { let _ = sh.own.remove(pid) }
+        return
+    }
     sh.ended += 1
 }
 
@@ -92,6 +104,7 @@ priv fn child_init(mut sh: Sh) needs { World } {
     sh.chld = false
     sh.borrowed = true
     sh.orphans.clear()
+    sh.loose.clear()
     for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
     if !sh.traps.is_empty() { sh.was = sh.traps.clone() }
     if sh.o.interactive {
@@ -1720,7 +1733,10 @@ priv fn cond(mut sh: Sh, e: Cond) -> i32 needs { World } fails { Ctl } {
         .Un { op, w } => {
             let s = expand_str(mut sh, w)?
             if sh.o.xtrace { trace(mut sh, "[[ -${std.text.from_scalar(op.to_u32())} ${quote_needed(s)} ]]")? }
-            if unary(mut sh, op, s)? { 0 } else { 1 }
+            // born-vih
+            // The words of `[[ ]]` are final: a key in one is not read a second time.
+            let hit = if op == 'v' { place_set(mut sh, s, false)? } else { unary(mut sh, op, s)? }
+            if hit { 0 } else { 1 }
         },
         .Bin { op, l, r } => {
             let a = expand_str(mut sh, l)?
@@ -1772,6 +1788,21 @@ priv fn regex(mut sh: Sh, s: str, pat: str) -> i32 needs { World } fails { Ctl }
 
 // ---- tests shared by `[` and `[[` ----
 
+// born-vih
+/// `-v`: does the variable or element `s` have a value? With `text`, its key still has quotes to lose.
+priv fn place_set(mut sh: Sh, s: str, text: bool) -> bool needs { World } fails { Ctl } {
+    if s.ends_with("]") && index_of(s, "[", 0) is .Some(b) {
+        let n = s[..b].clone()
+        let k = s[(b + 1)..(s.len() - 1)].clone()
+        if k == "@" || k == "*" { return !values(sh, n).is_empty() }
+        let assoc = is_assoc(sh, n)
+        if text { k = open_key(sh, k, assoc)? }
+        if !assoc { k = "${arith(mut sh, k)?}" }
+        return elem(sh, n, k).is_some()
+    }
+    lookup(mut sh, s).is_some()
+}
+
 priv fn unary(mut sh: Sh, op: u8, s: str) -> bool needs { World } fails { Ctl } {
     match op {
         'n' => !s.is_empty(),
@@ -1782,20 +1813,7 @@ priv fn unary(mut sh: Sh, op: u8, s: str) -> bool needs { World } fails { Ctl } 
         'w' => Sys.access(cs(s), 2) == 0,
         'x' => Sys.access(cs(s), 1) == 0,
         'h' | 'L' => if file_info(s, false) is .Some(f) { f.mode & 0xF000 == 0xA000 } else { false },
-        'v' => {
-            if s.ends_with("]") && index_of(s, "[", 0) is .Some(b) {
-                let n = s[..b].clone()
-                let k = s[(b + 1)..(s.len() - 1)].clone()
-                if k == "@" || k == "*" { return !values(sh, n).is_empty() }
-                // born-vih
-                // `[[ -v m[$k] ]]` gives the key itself, `[ -v 'm["a b"]' ]` one still to be read.
-                if is_assoc(sh, n) && elem(sh, n, k).is_some() { return true }
-                let key = open_key(sh, k, is_assoc(sh, n))?
-                if !is_assoc(sh, n) { key = "${arith(mut sh, key)?}" }
-                return elem(sh, n, key).is_some()
-            }
-            lookup(mut sh, s).is_some()
-        },
+        'v' => place_set(mut sh, s, true)?,
         'R' => has_flag(sh, s, F_REF),
         _ => {
             let .Some(f) = file_info(s, true) else { return false }

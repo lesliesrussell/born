@@ -91,6 +91,9 @@ pub struct Sh {
     procs: Vec<Proc>
     /// Process substitutions whose descriptor is closed but which have not been waited for.
     orphans: Vec<i32>
+    // born-vih
+    /// Disowned children, still to be collected.
+    loose: Vec<i32>
     /// Originals of redirected descriptors, innermost last.
     parks: Vec<FdSave>
     /// Standard input of this subshell is a pipe.

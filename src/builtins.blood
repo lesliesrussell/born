@@ -179,6 +179,9 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "jobs" => b_jobs(mut sh, av),
         "fg" | "bg" => b_fg(mut sh, name, av)?,
         "disown" => {
+            // born-vih
+            let had: Vec<i32> = []
+            if !sh.borrowed { for j in sh.jobs { for k in 0..j.pids.len() { if j.sts[k] < 0 { had.push(j.pids[k]) } } } }
             if av.len() < 2 { let _ = sh.jobs.try_pop() }
             for i in 1..av.len() {
                 if av[i] == "-a" { sh.jobs.clear() } else if job_index(sh, av[i]) is .Some(k) { let _ = sh.jobs.try_remove(k) } else if av[i] != "-h" && av[i] != "-r" {
@@ -186,6 +189,8 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                     return 1
                 }
             }
+            for j in sh.jobs { had.retain { p => !j.pids.contains(p) } }
+            for p in had { sh.loose.push(p) }
             0
         },
         "kill" => b_kill(mut sh, av),
@@ -2101,7 +2106,9 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             } }
         } else {
             sh.traps.insert(key.clone(), act.clone())
-            if n > 0 { if act.is_empty() { let _ = Sys.signal_raw(n, 1) } else { catch_signal(mut sh, n) } }
+            // born-vih
+            // Were CHLD ignored, the system would keep the statuses of children from us.
+            if n > 0 { if act.is_empty() { let _ = Sys.signal_raw(n, if n == 20 { 0 } else { 1 }) } else { catch_signal(mut sh, n) } }
         }
     }
     st
@@ -2509,8 +2516,8 @@ priv fn reap(mut sh: Sh) needs { Sys } {
             if raw & 255 == 127 && raw != 127 << 8 { j.stopped = true } else {
                 j.sts[k] = raw
                 j.stopped = false
-                done.push((j.pids[k], raw))
             }
+            done.push((j.pids[k], raw))
         }
     }
     for d in done { collected(mut sh, d.0, d.1) }
