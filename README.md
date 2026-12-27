@@ -94,3 +94,8 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 | `tests/cases/*.sh` | Snippets compared with bash; add one as `### name` followed by script |
 
 `break`, `continue`, `return`, `exit` and fatal expansion errors travel as Blood failures (`fails { Ctl }`).
+
+<!-- born-j05 -->
+## License
+
+[MIT](LICENSE). The fonts in `docs/fonts` are under the SIL Open Font License; its text is next to them.
