@@ -81,3 +81,24 @@ echo 'echo "local [$BASH_SOURCE]"' >env; echo 'echo script' >s; BASH_ENV=env "$B
 echo 'echo "local [$BASH_SOURCE]"' >env; echo 'echo hi' | "$BASH" --rcfile env -i 2>/dev/null | grep -v '^exit'
 ### dot-still-searches-path
 mkdir d; echo 'echo from d "$@"' >d/f; echo 'echo here' >f; PATH=$PWD/d:$PATH; . f 1 2; . ./f
+# born-oln
+### startup-file-ends
+t() { printf '%s\n' "$1" >env; BASH_ENV=env "$BASH" -c 'echo "last $?"' x a 2>/dev/null; echo "= $?"; echo 'echo "s last $?"' >s; BASH_ENV=env "$BASH" s 2>/dev/null; echo "= $?"; echo 'echo "p last $?"' | BASH_ENV=env "$BASH" 2>/dev/null; echo "= $?"; }
+t 'exit 4'; t 'return 3'; t 'false; return'; t 'echo ${x?bad}; echo no'; t 'trap "echo bye" EXIT; exit 5'; t 'set -e; false; echo no'; t 'f() { exit 6; }; f'; t '(exit 7)'
+t 'set -u; echo $nope; echo no'; t 'readonly q=1; q=2; echo on'; t 'if'; t $'echo ${x?bad}; echo no\necho next line'; t 'f() { return 3; }; f'
+mkdir d; BASH_ENV=d "$BASH" -c 'echo $?' 2>/dev/null; echo >u; chmod 0 u; BASH_ENV=u "$BASH" -c 'echo $?' 2>/dev/null
+### startup-file-login
+echo 'echo pr; exit 3' >.born_profile; cp .born_profile .bash_profile; for a in '' s; do echo 'echo no' >s; HOME=$PWD "$BASH" -l $a <s; echo $?; done; HOME=$PWD "$BASH" -l -c 'echo no'; echo $?
+echo 'echo rc; exit 4' >rc; echo 'echo no' | HOME=$PWD "$BASH" --rcfile rc -i 2>/dev/null; echo $?
+### startup-call-stack
+cat >env <<'END'
+f() { echo "${BASH_SOURCE[*]}|${BASH_LINENO[*]}|${FUNCNAME[*]}"; caller; caller 0; caller 1; }
+f
+echo "${BASH_SOURCE[*]}|${BASH_LINENO[*]}|${FUNCNAME[*]}|$0"; caller; caller 0; nosuch
+END
+echo 'f' >s; BASH_ENV=env "$BASH" s 2>&1; BASH_ENV=env "$BASH" -c 'f; echo "[$BASH_SOURCE]"' x 2>&1
+### message-names-the-file
+echo nosuch >g; echo 'h() { nosuch; }' >h; echo 'echo )' >i; printf '. ./g\n. ./h\nh\neval nosuch\n. ./i\nk() { nosuch; }; k; nosuch\n' >s; "$BASH" s 2>&1; "$BASH" -c '. ./g; . ./h; h; k() { nosuch; }; k' x 2>&1
+# born-oln
+### rcfile-goes-on-after-errors
+printf 'echo ${x?bad}\necho next\nreadonly q=1; q=2\necho next2\n' >rc; echo 'echo in' | "$BASH" --rcfile rc -i 2>/dev/null | grep -v '^exit'

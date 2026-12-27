@@ -109,6 +109,9 @@ pub struct Sh {
     nag: u64
     /// Where this program lives.
     exe: str
+    // born-oln
+    /// A startup file is running: an error in it ends only the file.
+    starting: bool
     /// How many command substitutions deep, for `set -x`.
     nest: u64
     // born-ule
@@ -164,7 +167,7 @@ priv fn flag_on(v: Var, f: u32) -> bool { v.flags & f != 0 }
 
 /// The exit status of an expansion error that ends the shell.
 /// An error that ends a script but only the current command at a prompt.
-priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive { .Discard(1) } else { .Exit(fatal(sh)) } }
+priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive || sh.starting { .Discard(1) } else { .Exit(fatal(sh)) } }
 
 priv fn fatal(sh: Sh) -> i32 { if sh.from_c && !sh.o.errexit { 127 } else { 1 } }
 
@@ -178,7 +181,10 @@ priv fn at_tty(sh: Sh) -> bool { sh.o.interactive || sh.modes is .Some(_) }
 
 /// How error messages begin.
 priv fn me(sh: Sh) -> str {
-    if at_tty(sh) && sh.arg0.contains("/") { "${sh.arg0[((sh.arg0.rfind("/") ?? 0) + 1)..]}: " } else { "${sh.arg0}: " }
+    if at_tty(sh) { return if sh.arg0.contains("/") { "${sh.arg0[((sh.arg0.rfind("/") ?? 0) + 1)..]}: " } else { "${sh.arg0}: " } }
+    // born-oln
+    // In a function or a sourced file, the file that the text came from.
+    if sh.frames.is_empty() { "${sh.arg0}: " } else { "${sh.src}: " }
 }
 
 // ---- arrays ----
@@ -415,7 +421,7 @@ priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
         "BASH_SUBSHELL" => .Some("${sh.subshell}"),
         "BASH_COMMAND" => .Some(sh.cmd.clone()),
         "FUNCNAME" => if in_func(sh) { .Some(sh.frames[sh.frames.len() - 1].name.clone()) } else { .None },
-        "BASH_SOURCE" => .Some(sh.src.clone()),
+        "BASH_SOURCE" => if no_main(sh) && sh.frames.is_empty() { .None } else { .Some(sh.src.clone()) },
         "BASH_LINENO" => if sh.frames.is_empty() { .Some("0") } else { .Some("${sh.frames[sh.frames.len() - 1].line}") },
         "PIPESTATUS" => if sh.pipest.is_empty() { .Some("0") } else { .Some("${sh.pipest[0]}") },
         "DIRSTACK" => .Some(cwd()),
@@ -438,6 +444,10 @@ priv fn in_func(sh: Sh) -> bool {
     false
 }
 
+// born-oln
+/// Is there no script at the bottom of the call stack? So it is with `-c` and in startup files.
+priv fn no_main(sh: Sh) -> bool { sh.from_c || sh.starting }
+
 /// The call-stack arrays exist only when asked for.
 priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
     let out: Vec<str> = []
@@ -450,16 +460,16 @@ priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
         "FUNCNAME" => {
             if !in_func(sh) { return .Some(move out) }
             for i in 0..n { out.push(sh.frames[n - 1 - i].name.clone()) }
-            if !sh.from_c { out.push("main") }
+            if !no_main(sh) { out.push("main") }
         },
         "BASH_LINENO" => {
             for i in 0..n { out.push("${sh.frames[n - 1 - i].line}") }
-            if !sh.from_c { out.push("0") }
+            if !no_main(sh) { out.push("0") }
         },
         "BASH_SOURCE" => {
-            if sh.from_c && n == 0 { return .Some(move out) }
+            if no_main(sh) && n == 0 { return .Some(move out) }
             out.push(sh.src.clone())
-            for i in 0..n { out.push(sh.frames[n - 1 - i].src.clone()) }
+            for i in 0..(if no_main(sh) { n - 1 } else { n }) { out.push(sh.frames[n - 1 - i].src.clone()) }
         },
         "GROUPS" => {
             let g: Vec<u32> = Vec.filled(64, 0)

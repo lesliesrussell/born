@@ -1545,7 +1545,7 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 let c = if sh.o.interactive { "" } else { sh.ctx.clone() }
                 let n = if sh.o.interactive { "" } else { "line ${sh.line}: " }
                 puts(2, "${me(sh)}$c$n$msg\n")
-                if !sh.o.interactive && msg.contains("unexpected token") { puts(2, "${sh.arg0}: $c$n`${line_at(p.src, p.pos)}'\n") }
+                if !sh.o.interactive && msg.contains("unexpected token") { puts(2, "${me(sh)}$c$n`${line_at(p.src, p.pos)}'\n") }
                 sh.last = 2
                 sh.broke = true
                 return 2
@@ -1577,6 +1577,8 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                     // born-2li
                     // Ctrl-C at the prompt comes back to the prompt, `set -e` or not.
                     if sh.o.errexit && n != 130 { fail .Exit(n) }
+                    // born-oln
+                    if sh.starting && !sh.o.interactive { fail .Discard(n) }
                     st = n
                     sh.last = n
                     sh.noerr = false

@@ -198,6 +198,12 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                 return 0
             }
             let k = sh.frames.len() - 1 - n
+            // born-oln
+            if k == 0 && no_main(sh) {
+                if av.len() > 1 { return 1 }
+                puts(1, "${sh.frames[k].line} NULL\n")
+                return 0
+            }
             let f = if k == 0 { "main" } else { sh.frames[k - 1].name.clone() }
             if av.len() > 1 { puts(1, "${sh.frames[k].line} $f ${sh.frames[k].src}\n") } else { puts(1, "${sh.frames[k].line} ${sh.frames[k].src}\n") }
             0
