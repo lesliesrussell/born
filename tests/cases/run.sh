@@ -121,3 +121,14 @@ echo 'echo ${x?m}' >env; BASH_ENV=env "$BASH" -c 'echo ${PIPESTATUS[@]} $?' 2>/d
 for s in 'trap "echo u" USR1; trap "kill -USR1 \$BASHPID; echo x" EXIT; echo a' 'trap "echo u" USR1; trap "kill -USR1 \$BASHPID" EXIT; echo a' 'trap "exit 5" USR1; trap "kill -USR1 \$BASHPID" EXIT'; do "$BASH" -c "$s"; echo "= $?"; done
 ### noprofile
 echo 'echo pr' >.born_profile; cp .born_profile .bash_profile; r() { echo 'echo in; shopt -q login_shell; echo $?' | HOME=$PWD "$BASH" "$@"; }; r -l; r --norc -l; r --noprofile -l; r --noprofile
+### startup-files-of-a-posix-shell
+# born-0kk
+ln -sf "$BASH" sh
+printf '%s\n' 'echo pr; shopt -o posix' 'readonly q=1; export q=2; set -Q; : >/no/x; eval "if"' '. ./nofile || echo or' 'echo after' >.profile
+cp .profile .born_profile; cp .profile .bash_profile; echo 'echo benv' >benv; echo 'echo env; shopt -o posix' >env
+r() { HOME=$PWD BASH_ENV=$PWD/benv ENV=$PWD/env "$@" 2>/dev/null </dev/null; echo "= $?"; }
+for s in "$BASH" ./sh; do for a in "" "-l" "--posix" "--posix -l" "-o posix -l" "+o posix -l"; do
+echo "- $a"; r "$s" $a -c 'echo main; shopt -o posix; shopt inherit_errexit'
+done; POSIXLY_CORRECT=1 r "$s" -l -c 'echo main'; done
+for a in "-i" "--norc -i" "-l -i" "--posix -i"; do echo "- $a"; echo 'echo main; shopt -o posix' | HOME=$PWD BASH_ENV=$PWD/benv ENV=$PWD/env ./sh $a 2>/dev/null; done
+echo 'echo main; shopt -o posix' | HOME=$PWD ENV=$PWD/env "$BASH" --posix -l -i 2>/dev/null

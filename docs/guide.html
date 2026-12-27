@@ -71,8 +71,10 @@ install -m 755 build/born ~/.local/bin/born</pre></div>
 <tr><th>File</th><th>When it is read</th></tr>
 <tr><td><code>~/.bornrc</code></td><td>Each time a prompt starts.</td></tr>
 <tr><td><code>~/.born_profile</code></td><td>By a login shell, before <code>~/.bornrc</code>. Neither <code>/etc/profile</code> nor <code>~/.bash_profile</code> is read.</td></tr>
+<!-- born-0kk -->
+<tr><td>The file named in <code>$ENV</code></td><td>Each time a prompt starts in POSIX mode, or under the name <code>sh</code>, in place of <code>~/.bornrc</code>. With <code>--posix</code> no other startup file is read. Under the name <code>sh</code>, a login shell still reads <code>~/.born_profile</code>, and POSIX mode starts after these files.</td></tr>
 <tr><td><code>~/.born_history</code></td><td>The commands you typed. <code>HISTFILE</code> names another file.</td></tr>
-<tr><td><code>$BASH_ENV</code></td><td>By scripts and <code>-c</code>, if it is set.</td></tr>
+<tr><td><code>$BASH_ENV</code></td><td>By scripts and <code>-c</code>, if it is set, but not in POSIX mode or under the name <code>sh</code>.</td></tr>
 </table></div>
 <!-- born-oln -->
 <p>As in bash, <code>exit</code> in one of these files leaves the shell, and most errors skip only the line they are on. In scripts and <code>-c</code>, a fatal one such as <code>${name?}</code> ends the file, and the shell goes on without the rest of it.</p>

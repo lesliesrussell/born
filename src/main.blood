@@ -241,8 +241,8 @@ priv fn start() -> u8 needs { World } {
     // born-vih
     if login { shopt_set(mut sh, "login_shell", true) }
     // born-0kk
-    // Under the name `sh` it is a POSIX shell.
-    if own == "sh" || own == "-sh" || own.ends_with("/sh") { let _ = opt_set(mut sh, "posix", true) }
+    // Under the name `sh` it is a POSIX shell once its startup files are done.
+    let as_sh = own == "sh" || own == "-sh" || own.ends_with("/sh")
     login = login && !noprof
     // born-suh
     if sh.vars.contains_str("SHELLOPTS") || sh.vars.contains_str("BASHOPTS") { given_opts(mut sh) }
@@ -263,7 +263,7 @@ priv fn start() -> u8 needs { World } {
             sh.src = sh.arg0.clone()
             sh.args = args_of(av.slice(i + 2, av.len()))
         }
-        if startup(mut sh, login) is .Some(n) { return leave(mut sh, n).to_u8() }
+        if startup(mut sh, login, as_sh) is .Some(n) { return leave(mut sh, n).to_u8() }
         return run_top(mut sh, text).to_u8()
     }
     if i < av.len() && !stdin {
@@ -288,20 +288,30 @@ priv fn start() -> u8 needs { World } {
         }
         sh.arg0 = move given
         sh.src = move path
-        if startup(mut sh, login) is .Some(n) { return leave(mut sh, n).to_u8() }
+        if startup(mut sh, login, as_sh) is .Some(n) { return leave(mut sh, n).to_u8() }
         return run_top(mut sh, b.into_str_lossy()).to_u8()
     }
     if i < av.len() { sh.args = args_of(av.slice(i, av.len())) }
-    if force_i || Sys.isatty(0) == 1 && Sys.isatty(2) == 1 { return interactive(mut sh, login, if norc { "" } else { rc }).to_u8() }
-    if startup(mut sh, login) is .Some(n) { return leave(mut sh, n).to_u8() }
+    if force_i || Sys.isatty(0) == 1 && Sys.isatty(2) == 1 { return interactive(mut sh, login, as_sh, if norc { "" } else { rc }).to_u8() }
+    if startup(mut sh, login, as_sh) is .Some(n) { return leave(mut sh, n).to_u8() }
     from_stdin(mut sh).to_u8()
 }
 
 // born-oln
 /// The startup files of a shell without a prompt. `.Some` means it should exit.
-priv fn startup(mut sh: Sh, login: bool) -> Option<i32> needs { World } {
+priv fn startup(mut sh: Sh, login: bool, as_sh: bool) -> Option<i32> needs { World } {
+    // born-0kk
+    // A shell that begins in POSIX mode reads none of them.
+    if sh.o.posix { return .None }
     if login { if profile(mut sh) is .Some(n) { return .Some(n) } }
-    let f = get_or(sh, "BASH_ENV", "")
+    if !as_sh { return named_file(mut sh, "BASH_ENV") }
+    let _ = opt_set(mut sh, "posix", true)
+    .None
+}
+
+/// Runs the startup file that a variable names.
+priv fn named_file(mut sh: Sh, name: str) -> Option<i32> needs { World } {
+    let f = get_or(sh, name, "")
     if f.is_empty() { .None } else { source_file(mut sh, try { prompt_text(mut sh, f, false)? } catch { Ctl.Exit(_) => f, Ctl.Return(_) => f, Ctl.Discard(_) => f, Ctl.Break(_) => f, Ctl.Continue(_) => f }) }
 }
 
@@ -346,7 +356,7 @@ priv fn hold_signals(mut sh: Sh) needs { World } {
     catch_signal(mut sh, 2)
 }
 
-priv fn interactive(mut sh: Sh, login: bool, rc: str) -> i32 needs { World } {
+priv fn interactive(mut sh: Sh, login: bool, as_sh: bool, rc: str) -> i32 needs { World } {
     sh.o.interactive = true
     sh.o.histexpand = true
     sh.o.history = true
@@ -364,8 +374,13 @@ priv fn interactive(mut sh: Sh, login: bool, rc: str) -> i32 needs { World } {
     // born-ule
     if get(sh, "HISTFILE").is_none() { put_raw(mut sh, "HISTFILE", "${get_or(sh, "HOME", "")}/.born_history") }
     // born-oln
-    if login { if profile(mut sh) is .Some(n) { return leave(mut sh, n) } }
-    if !rc.is_empty() { if source_file(mut sh, rc) is .Some(n) { return leave(mut sh, n) } }
+    if login && !sh.o.posix { if profile(mut sh) is .Some(n) { return leave(mut sh, n) } }
+    // born-0kk
+    // A POSIX shell has `$ENV` instead of the usual file.
+    if sh.o.posix || as_sh {
+        if named_file(mut sh, "ENV") is .Some(n) { return leave(mut sh, n) }
+        if !sh.o.posix { let _ = opt_set(mut sh, "posix", true) }
+    } else if !rc.is_empty() { if source_file(mut sh, rc) is .Some(n) { return leave(mut sh, n) } }
     if sh.tty < 0 { return from_stdin(mut sh) }
     repl(mut sh)
 }
