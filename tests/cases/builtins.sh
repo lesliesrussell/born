@@ -102,3 +102,24 @@ $x$x
 END
 ### unset-empty-subscript
 a=(1 2 3); unset 'a[$nope]'; echo $?; declare -p a; a=(1 2 3); unset 'a["1"]'; declare -p a; unset 'a[]' 2>/dev/null; declare -p a; declare -A m=([@]=1 [b]=2); unset 'm["@"]'; declare -p m
+# born-376
+### unset-special
+for v in FUNCNAME DIRSTACK GROUPS PIPESTATUS BASH_COMMAND BASHPID BASH_SUBSHELL EPOCHREALTIME SRANDOM HISTCMD RANDOM SECONDS LINENO BASH_SOURCE BASH_LINENO BASHOPTS SHELLOPTS; do "$BASH" -c "unset $v; echo $v \$? \"\${$v+set}\"" 2>/dev/null; done
+f() { unset 'FUNCNAME[@]'; echo "[$FUNCNAME]"; g; }; g() { echo "[$FUNCNAME]"; }; f; g; h() { unset FUNCNAME; echo "[$FUNCNAME]"; }; h; g
+unset RANDOM SECONDS; RANDOM=5 SECONDS=6; echo $RANDOM $RANDOM $SECONDS
+### local-special
+f() { local RANDOM=5 SECONDS=7; echo $RANDOM $RANDOM $SECONDS; unset RANDOM; echo "[$RANDOM]"; }; f; f; [[ -n $RANDOM ]]; echo $?; ((SECONDS < 5)); echo $?
+### unset-odd-elements
+for s in "declare s; unset 's[@]'" "unset 'RANDOM[@]'" "unset 'LINENO[*]'" "declare s; unset 's[0]'; declare -p s" "declare s; unset 's[1]'" "declare -rA a=([x]=1); unset 'a[@]'" "a=(1); unset -n 'a[@]'; declare -p a" "a=(1); unset -n 'a[0]'; declare -p a" "unset 'zz[0]' 'zz[3]'; declare -p zz" "a=(1 2 3); declare -n r='a[1]'; unset r; declare -p a r" "declare -A m=([k]=1 [j]=2); declare -n r='m[k]'; unset r; declare -p m" "a=(1 2); declare -n r='a[7]'; unset r; declare -p a"; do (eval "$s" 2>/dev/null; echo $?); done
+### convert-arrays
+for s in 'declare -A a; declare -a a' 'declare -A a=([x]=1); declare -a a=(1)' 'declare -a a=(1); declare -A a=([x]=1)' 'declare -A a; f() { declare -ga a; echo $?; }; f' 'declare -A a; f() { declare -a a; echo $?; }; f' 'declare -A a; declare -ai a b; echo $?; declare -p a b' 'declare -A a; readonly -a a=(1)' 'declare -A a; declare -a a[1]=3; echo $?'; do "$BASH" -c "$s; echo \$?" 2>/dev/null; echo "= $?"; done
+### alias-and-command-maps
+alias a=1 b='x y'; echo "${BASH_ALIASES[b]}" ${#BASH_ALIASES[@]}; printf "%s\n" "${!BASH_ALIASES[@]}" | sort; [[ -v BASH_ALIASES[a] ]]; echo $?; [[ -v BASH_ALIASES[z] ]]; echo $?; BASH_ALIASES[q]="7 8"; BASH_ALIASES[q]+=9; declare BASH_ALIASES[r]=2; alias; echo ${BASH_ALIASES[z]-none}; unset 'BASH_ALIASES[a]'; alias a; alias n=5; x=n; echo $((BASH_ALIASES[$x] + BASH_ALIASES[n])); unalias -a; BASH_ALIASES=([k]=v); alias; declare -p BASH_ALIASES
+BASH_CMDS[foo]=/bin/echo; foo hi; echo ${!BASH_CMDS[@]} ${BASH_CMDS[foo]}; (set -u; echo $((BASH_ALIASES[none])) ${#BASH_ALIASES[@]})
+### show-empty-arrays
+a=(); echo "[${a[@]@A}] [${a@A}] [${a[@]@Q}]"; declare -A m=(); echo "[${m[@]@A}] [${m@A}]"; declare -a b; echo "[${b[@]@A}]"; export y; declare -i n; declare z; echo "[${y@A}] [${n@A}] [${z@A}] [${zz@A}] [${zz[@]@A}]"
+# born-376
+### trap-in-last-command
+for s in 'trap "echo q" USR1; kill -USR1 $$' '(trap "echo q" USR1; kill -USR1 $BASHPID); echo $?' 'x=$(trap "echo q" USR1; kill -USR1 $BASHPID); echo $x' '{ trap "echo q; exit 3" QUIT; kill -QUIT $BASHPID; } & wait $!; echo $?' 'trap "echo q \$?" USR1; trap "echo bye \$?" EXIT; (exit 4); kill -USR1 $$' '{ trap "echo hi" INT; kill -INT $BASHPID; echo after; } & wait'; do "$BASH" -c "$s"; echo "= $?"; done
+### wait-with-child-trap
+trap ': $((n++))' CHLD; sleep .2 & sleep .1 & wait; echo $? $n; sleep .1 & wait $!; echo $?

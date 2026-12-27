@@ -69,6 +69,7 @@ priv fn retire(mut sh: Sh) {
 
 priv fn child_init(mut sh: Sh) needs { World } {
     sh.subshell += 1
+    sh.direct = false
     sh.borrowed = true
     sh.orphans.clear()
     for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
@@ -103,11 +104,14 @@ priv fn child_init(mut sh: Sh) needs { World } {
 priv fn run_child(mut sh: Sh, c: Cmd) needs { World } {
     // A loop outside is out of reach. (`$(..)` is different: `break` there ends the substitution.)
     sh.loops = 0
-    run_subst(mut sh, c)
+    // born-376
+    let direct = c is .Simple(_) && sh.subshell == 0
+    run_subst(mut sh, c, direct)
 }
 
-priv fn run_subst(mut sh: Sh, c: Cmd) needs { World } {
+priv fn run_subst(mut sh: Sh, c: Cmd, direct: bool) needs { World } {
     child_init(mut sh)
+    sh.direct = direct
     let code = try { child_body(mut sh, c)? } catch {
         Ctl.Exit(n) => n,
         Ctl.Return(n) => n,
@@ -130,8 +134,18 @@ priv fn child_body(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
 }
 
 /// Runs the EXIT trap, once, and gives the final status.
-priv fn leave(mut sh: Sh, code: i32) -> i32 needs { World } {
+priv fn leave(mut sh: Sh, code0: i32) -> i32 needs { World } {
+    let code = code0
     sh.last = code
+    // born-376
+    // A signal that came during the last command still has its trap.
+    if sh.sigs {
+        let r = try poll_signals(mut sh)
+        if r is .Err(.Exit(n)) {
+            code = n
+            sh.last = n
+        }
+    }
     if sh.traps.lookup_str("EXIT") is .Some(t) {
         let _ = sh.traps.remove("EXIT")
         if !t.is_empty() {
@@ -436,7 +450,8 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             if pid < 0 { fork_failed(sh)? }
             if pid == 0 {
                 if sh.o.monitor { let _ = Sys.setpgid(0, 0) }
-                run_child(mut sh, b.view())
+                sh.loops = 0
+                run_subst(mut sh, b.view(), false)
             }
             let v = wait_fg(mut sh, pid, [pid], "( ... )")?
             sh.line = line
@@ -768,7 +783,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     let line = sh.line
     let from = sh.src.clone()
     if sh.funcs.get_view_str(name) is .Some(f) { if f.file != sh.src { sh.src = f.file.clone() } }
-    sh.frames.push(Frame { name: name.clone(), saved: [], line, src: from.clone(), opts: .None, is_fn: true })
+    sh.frames.push(Frame { name: name.clone(), saved: [], line, src: from.clone(), opts: .None, is_fn: true, hid: false })
     // Without functrace (errtrace for ERR) these traps belong to the scope that set them.
     let outer: Vec<(str, str)> = []
     if !sh.traps.is_empty() {
@@ -1422,12 +1437,12 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
     if pid < 0 { fork_failed(sh)? }
     if pid == 0 {
         if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else {
+            // born-b7o
+            // The job may still trap these: they are not ignored since the shell started.
+            let _ = deaf_to(mut sh, 2)
+            let _ = deaf_to(mut sh, 3)
             let _ = Sys.signal_raw(2, 1)
             let _ = Sys.signal_raw(3, 1)
-            for n in [2i32, 3] {
-                sh.touched.push(n)
-                sh.deaf.push(n)
-            }
             // Unless something was redirected into us, do not compete for the script's input.
             if !sh.fed {
                 let fd = Sys.open(cs("/dev/null"), 0, 0) ?? -1

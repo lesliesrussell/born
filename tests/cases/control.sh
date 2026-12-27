@@ -168,3 +168,32 @@ a=(1 2); unset 'a[*]'; declare -p a; declare -a b; unset 'b[@]'; declare -p b; d
 d=5; unset 'd[@]' 2>/dev/null; echo $? $d; readonly e=(1); unset 'e[@]' 2>/dev/null; echo $? ${e[0]}; unset 'zz[@]'; echo $?
 f() { local a=(1); unset 'a[@]'; declare -p a; }; f; g=(1 2); declare -n r=g; unset 'r[@]'; declare -p g; declare -A m; m+=(); declare -p m
 declare -a h; declare -a h; declare -p h; declare -A i; unset 'i[x]'; declare -p i; j=(1 2); unset 'j[@]'; j+=(9); echo ${!j[@]} ${j[@]}
+# born-376
+### nounset-lists
+while IFS= read -r l; do echo "- $l"; "$BASH" -c "set -u; $l" x 2>&1 | sed 's/.*: line [0-9]*: //'; echo "= ${PIPESTATUS[0]}"; done <<'END'
+declare -a a; echo ${#a[@]}; echo ok
+declare -A a; echo ${#a[*]}; echo ok
+echo ${#zz[@]}; echo ok
+a=5; echo ${#a[@]}; echo ok
+a=(); echo ${#a[@]}; echo ok
+declare -a a; (echo ${#a[@]}); echo $?
+f() { echo ${#FUNCNAME[@]}; }; f; echo ${#PIPESTATUS[@]} ${#DIRSTACK[@]} ${#BASH_ALIASES[@]} ${#BASH_SOURCE[@]}
+a=(1); declare -n r='a[2]'; echo $((r)); echo ok
+unset HISTCMD; echo $((HISTCMD[0])); echo ok
+END
+printf 'set -u; declare -a a\necho ${#a[@]}; echo same\necho next\n' >s; "$BASH" s 2>/dev/null; echo $?
+### nounset-status
+for s in '(echo $n); echo $?' 'x=$(echo $n); echo $?' 'echo $n' 'echo $n | cat; echo ${PIPESTATUS[0]}' '{ echo $n; } | cat; echo ${PIPESTATUS[0]}' 'true | echo $n; echo $?' '(echo $n) | cat; echo ${PIPESTATUS[0]}' 'f() { echo $n; }; f | cat; echo ${PIPESTATUS[0]}' 'echo $n & wait $!; echo $?' '{ echo $n; } & wait $!; echo $?' 'a=(1); echo $((a[])); echo ok' 'a=(1); ((a[]=3)); echo ok' 'declare -A m=([x]=1); echo $((m[])); echo ok'; do "$BASH" -c "set -u; $s" 2>/dev/null; echo "= $?"; done
+### before-the-first-element
+while IFS= read -r l; do echo "- $l"; "$BASH" -c "$l" x 2>&1 | sed 's/.*: line [0-9]*: //'; echo "= ${PIPESTATUS[0]}"; done <<'END'
+a=(1 2); echo "[${a[-4]}] $?"; echo "${a[-2]}${a[-3]-d}"
+a=(1 2); echo $((a[-4]))
+a=(1 2); [[ -v a[-4] ]]; echo $?
+echo "[${zz[-1]}]"; s=5; echo "[${s[-1]}]"; declare -a b; echo "[${b[-1]}]"
+a=(1 2); echo ${#a[-4]}; echo no
+s=5; echo ${#s[-1]}; echo no
+declare -a a; echo ${#a[-1]} ${#a[2]}; a=(abc); echo ${#a[-1]} ${#a[0]}
+declare -A m=([-1]=q); echo ${m[-1]} ${m[-2]} ${#m[-1]}
+f() { echo "${FUNCNAME[-1]}${FUNCNAME[-9]}"; }; f; echo ${PIPESTATUS[-5]}
+a=(1); f() { local -n r=a; echo "${r[-5]}"; }; f
+END

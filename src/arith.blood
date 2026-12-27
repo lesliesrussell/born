@@ -108,6 +108,8 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
     let key = k.clone()
     if is_assoc(sh, p.name) {
         let n = key.len()
+        // born-376
+        if n == 0 { warn(sh, "${p.name}[]: bad array subscript") }
         if n > 1 && (key.byte(0) == '\'' || key.byte(0) == '"') && key.byte(n - 1) == key.byte(0) { p.key = .Some(key[1..(n - 1)].clone()) }
         return
     }
@@ -127,9 +129,12 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
 /// Was this variable ever assigned to? `a=()` counts, `declare -a a` alone does not.
 priv fn given_value(mut sh: Sh, name: str) -> bool needs { World } {
     let t = deref(sh, name)
+    // born-376
+    if t.contains("[") { t = t[..(t.find("[") ?? 0)].clone() }
+    if is_magic(sh, t) { return true }
     if sh.vars.get_view_str(t) is .Some(v) { return !(v.val is .Unset) && !flag_on(v, F_BLANK) }
     // bash always has these, though born keeps nothing in them.
-    if t is "BASH_ARGC" | "BASH_ARGV" | "BASH_SOURCE" | "HISTCMD" { return true }
+    if is_fixed(t) { return true }
     lookup(mut sh, t).is_some()
 }
 
@@ -137,12 +142,10 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
     if a.skip > 0 { return 0 }
     let v: Option<str> = .None
     if p.key is .Some(k) {
-        if is_assoc(sh, p.name) {
-            v = get_elem_raw(sh, deref(sh, p.name), k)
-        } else {
-            if k.is_empty() { return 0 }
-            v = elem(sh, p.name, k)
-        }
+        // born-376
+        if k.is_empty() && !given_value(mut sh, p.name) && sh.o.nounset { unbound(sh, p.name)? }
+        if k.is_empty() { if sh.o.nounset { fail fatal_ctl(sh) } else { return 0 } }
+        v = elem(sh, p.name, k)
     } else {
         v = lookup(mut sh, p.name)
     }

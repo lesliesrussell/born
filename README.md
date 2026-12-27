@@ -63,7 +63,9 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - A command substitution held in a variable is not run when arithmetic evaluates that variable
   (`a='b[$(cmd)]'; ((a))` is an error). bash runs it.
   Likewise a subscript inside an argument of `declare`, `unset` and the like (`unset "m[$k]"`) takes only `$name`
-  and `${name}`; bash expands, and runs, everything in it.
+  and `${name}`; bash expands, and runs, everything in it. A key with an unmatched quote is taken as it is.
+- `BASH_ARGC` and `BASH_ARGV` are always empty. `declare -p` knows only `BASH_ALIASES` and `BASH_CMDS` of the
+  variables that the shell makes up, such as `PIPESTATUS`.
 - `$!` after `a | b &` is a shell that waits for the pipeline, not the last command in it.
 - A `DEBUG` trap does not fire for the commands of a pipeline, and a script is read whole before it runs, so
   one that appends to itself does not see the addition.

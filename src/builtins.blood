@@ -1149,7 +1149,8 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
     for k in i..av.len() {
         let a = av[k].clone()
         if print && cmd != "export" && cmd != "readonly" {
-            if sh.vars.contains_str(a) { puts(1, "${declare_line(sh, a)}\n") } else {
+            // born-376
+            if is_magic(sh, a) { puts(1, "declare -A $a=${array_text(Var { val: .Map(magic_map(sh, a)), flags: 0 })}\n") } else if sh.vars.contains_str(a) { puts(1, "${declare_line(sh, a)}\n") } else {
                 warn(sh, "$cmd: $a: not found")
                 st = 1
             }
@@ -1247,12 +1248,23 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
             continue
         }
         // Attributes that shape the value come first; readonly comes last.
-        set_flags(mut sh, name, on & ~F_RO, off)
-        if kind == 'A' && sh.vars.get_view_str(name) is .Some(v0) && v0.val is .Arr(_) {
-            warn(sh, "$cmd: $name: cannot convert indexed to associative array")
+        // born-376
+        if key is .Some(k) && val is .Some(v) && is_magic(sh, name) {
+            set_elem(mut sh, name, k, v.clone(), app)?
+            continue
+        }
+        let bad = ""
+        if sh.vars.get_view_str(name) is .Some(v0) {
+            if kind == 'A' && v0.val is .Arr(_) { bad = "indexed to associative" }
+            if kind == 'a' && v0.val is .Map(_) && (list.is_some() || cmd != "export" && cmd != "readonly") { bad = "associative to indexed" }
+        }
+        if !bad.is_empty() {
+            warn(sh, "${if list.is_some() { "" } else { "$cmd: " }}$name: cannot convert $bad array")
+            if list.is_some() { fail .Discard(1) }
             st = 1
             continue
         }
+        set_flags(mut sh, name, on & ~F_RO, off)
         // born-1iy
         // `declare b[3]` makes an array.
         if kind != 0 || key.is_some() && !is_assoc(sh, name) {
@@ -1397,6 +1409,8 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         if a.ends_with("]") && index_of(a, "[", 0) is .Some(b) {
             let n = a[..b].clone()
             let k = a[(b + 1)..(a.len() - 1)].clone()
+            // born-376
+            if mode == 'n' { continue }
             // Only as written do `@` and `*` mean the whole array.
             let all = k == "@" || k == "*"
             let raw = k.clone()
@@ -1406,7 +1420,7 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
                 st = 1
             } else if all {
                 // born-4ad
-                if is_assoc(sh, n) { let _ = unset_elem(mut sh, n, k)? } else if !unset_all(mut sh, n) { st = 1 }
+                if !(if is_assoc(sh, n) { unset_elem(mut sh, n, k)? } else { unset_all(mut sh, n) }) { st = 1 }
             } else if !raw.is_empty() && !unset_elem(mut sh, n, if k.is_empty() { "0" } else { k })? {
                 st = 1
             }
@@ -1467,7 +1481,7 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     let src = std.mem.replace(mut sh.src, path.clone())
     let ctx = std.mem.replace(mut sh.ctx, "")
     let line = sh.line
-    sh.frames.push(Frame { name: "source", saved: [], line, src: src.clone(), opts: .None, is_fn: false })
+    sh.frames.push(Frame { name: "source", saved: [], line, src: src.clone(), opts: .None, is_fn: false, hid: false })
     sh.sourced += 1
     sh.args_set = false
     let r = try eval_text(mut sh, text, 1)
@@ -2473,9 +2487,12 @@ priv fn wait_job(mut sh: Sh, i: u64) -> i32 needs { World } fails { Ctl } {
 priv fn interrupted(mut sh: Sh) -> Option<i32> needs { World } fails { Ctl } {
     fetch_signals(mut sh)
     if sh.pending.is_empty() { return .None }
-    let s = sh.pending[0]
+    // born-376
+    // The end of a child is what `wait` is for: its trap runs, and the waiting goes on.
+    let s: Option<i32> = .None
+    for x in sh.pending { if s.is_none() && x != 20 { s = .Some(x) } }
     poll_signals(mut sh)?
-    .Some(s)
+    s
 }
 
 /// `exit` with stopped jobs is refused once.

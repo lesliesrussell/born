@@ -32,7 +32,7 @@ pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<st
 pub struct Var { val: Val, flags: u32 }
 
 pub struct Saved { name: str, old: Option<Var> }
-pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool }
+pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
 pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
 
 @derive(Copy)
@@ -109,6 +109,11 @@ pub struct Sh {
     nag: u64
     /// Where this program lives.
     exe: str
+    // born-376
+    /// Special variables that `unset` has made ordinary.
+    plain: Set<str>
+    /// This child is one simple command of a pipeline or a background job of the main shell.
+    direct: bool
     // born-oln
     /// A startup file is running: an error in it ends only the file.
     starting: bool
@@ -169,7 +174,7 @@ priv fn flag_on(v: Var, f: u32) -> bool { v.flags & f != 0 }
 /// An error that ends a script but only the current command at a prompt.
 priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive || sh.starting { .Discard(1) } else { .Exit(fatal(sh)) } }
 
-priv fn fatal(sh: Sh) -> i32 { if sh.from_c && !sh.o.errexit { 127 } else { 1 } }
+priv fn fatal(sh: Sh) -> i32 { if sh.from_c && (sh.subshell == 0 || sh.direct) && !sh.o.errexit { 127 } else { 1 } }
 
 priv fn warn(sh: Sh, msg: str) needs { Sys } {
     puts(2, "${me(sh)}${if at_tty(sh) { "" } else { "line ${sh.line}: " }}$msg\n")
@@ -406,8 +411,27 @@ priv fn get_elem_raw(sh: Sh, name: str, key: str) -> Option<str> {
     }
 }
 
+// born-376
+/// The array variables that belong to the shell and can't be unset.
+priv fn is_fixed(name: str) -> bool { name is "BASH_ARGC" | "BASH_ARGV" | "BASH_LINENO" | "BASH_SOURCE" }
+
+/// `BASH_ALIASES` and `BASH_CMDS` are the aliases and the remembered commands, seen as maps.
+priv fn is_magic(sh: Sh, name: str) -> bool { name is "BASH_ALIASES" | "BASH_CMDS" && !sh.vars.contains_str(name) && !sh.plain.contains(name) }
+
+priv fn magic_get(sh: Sh, name: str, key: str) -> Option<str> { if name == "BASH_CMDS" { sh.hashed.lookup_str(key) } else { sh.aliases.lookup_str(key) } }
+
+priv fn magic_map(sh: Sh, name: str) -> std.OrderedMap<str, str> {
+    let ks = if name == "BASH_CMDS" { sh.hashed.keys() } else { sh.aliases.keys() }
+    ks.sort()
+    let m: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for k in ks { m.insert(k.clone(), magic_get(sh, name, k) ?? "") }
+    m
+}
+
 priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
+    if sh.plain.contains(name) { return .None }
     match name {
+        "HISTCMD" => .Some("${sh.hist.len()}"),
         "LINENO" => .Some("${sh.line}"),
         "SECONDS" => .Some("${std.time.wall_ns() / 1000000000 - sh.t0}"),
         "EPOCHSECONDS" => .Some("${std.time.wall_ns() / 1000000000}"),
@@ -420,9 +444,9 @@ priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
         "BASHPID" => .Some("${Sys.getpid()}"),
         "BASH_SUBSHELL" => .Some("${sh.subshell}"),
         "BASH_COMMAND" => .Some(sh.cmd.clone()),
-        "FUNCNAME" => if in_func(sh) { .Some(sh.frames[sh.frames.len() - 1].name.clone()) } else { .None },
+        "FUNCNAME" => if in_func(sh) && !sh.frames[sh.frames.len() - 1].hid { .Some(sh.frames[sh.frames.len() - 1].name.clone()) } else { .None },
         "BASH_SOURCE" => if no_main(sh) && sh.frames.is_empty() { .None } else { .Some(sh.src.clone()) },
-        "BASH_LINENO" => if sh.frames.is_empty() { .Some("0") } else { .Some("${sh.frames[sh.frames.len() - 1].line}") },
+        "BASH_LINENO" => if sh.frames.is_empty() { if no_main(sh) { .None } else { .Some("0") } } else { .Some("${sh.frames[sh.frames.len() - 1].line}") },
         "PIPESTATUS" => if sh.pipest.is_empty() { .Some("0") } else { .Some("${sh.pipest[0]}") },
         "DIRSTACK" => .Some(cwd()),
         "BASHOPTS" => {
@@ -450,6 +474,7 @@ priv fn no_main(sh: Sh) -> bool { sh.from_c || sh.starting }
 
 /// The call-stack arrays exist only when asked for.
 priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
+    if sh.plain.contains(name) { return .None }
     let out: Vec<str> = []
     let n = sh.frames.len()
     match name {
@@ -459,8 +484,8 @@ priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
         },
         "FUNCNAME" => {
             if !in_func(sh) { return .Some(move out) }
-            for i in 0..n { out.push(sh.frames[n - 1 - i].name.clone()) }
-            if !no_main(sh) { out.push("main") }
+            for i in 0..n { if !sh.frames[n - 1 - i].hid { out.push(sh.frames[n - 1 - i].name.clone()) } }
+            if !no_main(sh) && !sh.frames[0].hid { out.push("main") }
         },
         "BASH_LINENO" => {
             for i in 0..n { out.push("${sh.frames[n - 1 - i].line}") }
@@ -492,6 +517,8 @@ priv fn values(sh: Sh, name: str) -> Vec<str> needs { World } {
             .Map(m) => m.values(),
         }
     }
+    // born-376
+    if is_magic(sh, t) { return magic_map(sh, t).values() }
     if dynamic_list(sh, t) is .Some(l) { return l.clone() }
     if get(sh, t) is .Some(s) { [s.clone()] } else { [] }
 }
@@ -506,12 +533,14 @@ priv fn keys(sh: Sh, name: str) -> Vec<str> needs { World } {
             .Map(m) => m.keys(),
         }
     }
+    // born-376
+    if is_magic(sh, t) { return magic_map(sh, t).keys() }
     ["$i" for i in 0..values(sh, t).len()]
 }
 
 priv fn is_assoc(sh: Sh, name: str) -> bool {
     let t = deref(sh, name)
-    if sh.vars.get_view_str(t) is .Some(v) { v.val is .Map(_) } else { false }
+    if sh.vars.get_view_str(t) is .Some(v) { v.val is .Map(_) } else { is_magic(sh, t) }
 }
 
 priv fn has_flag(sh: Sh, name: str, f: u32) -> bool {
@@ -551,7 +580,12 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
     check_ro(sh, name)?
     let x = cooked(mut sh, name, move v)?
     put_raw(mut sh, name, move x)
-    if name == "SECONDS" {
+    // born-376
+    if sh.plain.contains(name) {
+        // Special no more.
+    } else if (name == "SECONDS" || name == "RANDOM") && is_mine(sh, name) {
+        // A local is an ordinary variable.
+    } else if name == "SECONDS" {
         sh.t0 = std.time.wall_ns() / 1000000000 - (whole(get_or(sh, "SECONDS", "0")) ?? 0)
         let _ = sh.vars.remove("SECONDS")
     } else if name == "RANDOM" {
@@ -640,6 +674,12 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
         let old = get_elem_raw(sh, name, if assoc { key.clone() } else { "$k" }) ?? ""
         nv = if has_flag(sh, name, F_INT) { "${arith(mut sh, old)? + arith(mut sh, nv)?}" } else { "$old$nv" }
     }
+    // born-376
+    if is_magic(sh, name) {
+        if append { nv = "${magic_get(sh, name, key) ?? ""}$nv" }
+        if name == "BASH_CMDS" { sh.hashed.insert(key.clone(), move nv) } else { sh.aliases.insert(key.clone(), move nv) }
+        return
+    }
     let x = cooked(mut sh, name, move nv)?
     match move take_val(mut sh, name) {
         .Map(m) => {
@@ -689,10 +729,10 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
     let name = deref(sh, name0)
     check_ro(sh, name)?
     if is_assoc(sh, name) {
-        if !append { put_val(mut sh, name, .Map(std.OrderedMap.new())) }
+        if !append && !is_magic(sh, name) { put_val(mut sh, name, .Map(std.OrderedMap.new())) }
         // born-4ad
         // Even `+=()` gives it a value.
-        set_flags(mut sh, name, 0, F_BLANK)
+        if has_flag(sh, name, F_BLANK) { set_flags(mut sh, name, 0, F_BLANK) }
         let i: u64 = 0
         while i < items.len() {
             if items[i].key is .Some(k) {
@@ -747,6 +787,19 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
         warn(sh, "unset: $name: cannot unset: readonly variable")
         return false
     }
+    // born-376
+    if !nameref && name.ends_with("]") && index_of(name, "[", 0) is .Some(b) { return unset_elem(mut sh, name[..b].clone(), name[(b + 1)..(name.len() - 1)].clone())? }
+    if !sh.vars.contains_str(name) && !nameref {
+        if is_fixed(name) {
+            warn(sh, "unset: $name: cannot unset")
+            return false
+        }
+        if name is "BASHOPTS" | "SHELLOPTS" {
+            warn(sh, "unset: $name: cannot unset: readonly variable")
+            return false
+        }
+        if name != "PIPESTATUS" && name != "_" && is_special(sh, name) { let _ = sh.plain.insert(name.clone()) }
+    }
     if name == "GLOBIGNORE" { shopt_set(mut sh, "dotglob", false) }
     let n = sh.frames.len()
     if n > 0 {
@@ -773,6 +826,18 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
     true
 }
 
+// born-376
+/// Is this a local of some function now running?
+priv fn is_mine(sh: Sh, name: str) -> bool {
+    for f in sh.frames { for s in f.saved { if s.name == name { return true } } }
+    false
+}
+
+/// Is this one of the variables whose value the shell makes up when asked?
+priv fn is_special(sh: Sh, name: str) -> bool needs { World } {
+    name is "RANDOM" | "SRANDOM" | "FUNCNAME" || is_magic(sh, name) || dynamic_list(sh, name).is_some() || dynamic(sh, name).is_some()
+}
+
 // born-1iy
 priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fails { Ctl } {
     let name = deref(sh, name0)
@@ -785,6 +850,12 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
     if has_flag(sh, name, F_BLANK) {
         if k < 0 { warn(sh, "unset: [$key]: bad array subscript") }
         return k >= 0
+    }
+    // born-376
+    // Like bash, `unset` leaves aliases and remembered commands alone.
+    if !sh.vars.contains_str(name) {
+        if name == "FUNCNAME" && k == 0 && !sh.frames.is_empty() { sh.frames[sh.frames.len() - 1].hid = true }
+        return true
     }
     match move take_val(mut sh, name) {
         .Map(m) => {
@@ -809,7 +880,12 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
             warn(sh, "unset: $name: not an array variable")
             return false
         },
-        other => put_val(mut sh, name, move other),
+        // born-376
+        .Unset => {
+            if k == 0 { return unset_var(mut sh, name, false)? }
+            warn(sh, "unset: $name: not an array variable")
+            return false
+        },
     }
     true
 }
@@ -822,8 +898,20 @@ priv fn unset_all(mut sh: Sh, name0: str) -> bool needs { World } {
         warn(sh, "unset: $name: cannot unset: readonly variable")
         return false
     }
+    // born-376
+    if !sh.vars.contains_str(name) {
+        if is_fixed(name) {
+            warn(sh, "unset: $name: cannot unset")
+            return false
+        }
+        if name == "FUNCNAME" { for i in 0..sh.frames.len() { sh.frames[i].hid = true } }
+        if name is "RANDOM" | "SRANDOM" || dynamic_list(sh, name).is_none() && dynamic(sh, name).is_some() {
+            warn(sh, "unset: $name: not an array variable")
+            return false
+        }
+    }
     let .Some(v) = sh.vars.get_view_str(name) else { return true }
-    if v.val is .Str(_) {
+    if v.val is .Str(_) | .Unset {
         warn(sh, "unset: $name: not an array variable")
         return false
     }

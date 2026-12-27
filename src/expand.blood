@@ -238,8 +238,8 @@ priv fn lookup(mut sh: Sh, name: str) -> Option<str> needs { World } {
     if name.is_empty() { return .None }
     let c = name.byte(0)
     if is_name0(c) {
-        if c == 'R' && name == "RANDOM" && !sh.vars.contains_str(name) { return .Some("${random(mut sh)}") }
-        if c == 'S' && name == "SRANDOM" { return .Some("${random(mut sh) * 65536 + random(mut sh)}") }
+        if c == 'R' && name == "RANDOM" && !sh.vars.contains_str(name) && !sh.plain.contains(name) { return .Some("${random(mut sh)}") }
+        if c == 'S' && name == "SRANDOM" && !sh.plain.contains(name) { return .Some("${random(mut sh) * 65536 + random(mut sh)}") }
         if c == '_' && name == "_" { return .Some(sh.last_arg.clone()) }
         return get(sh, name)
     }
@@ -262,15 +262,25 @@ priv fn lookup(mut sh: Sh, name: str) -> Option<str> needs { World } {
 /// `name[key]` with an already evaluated key.
 priv fn elem(sh: Sh, name: str, key: str) -> Option<str> needs { World } {
     let t = deref(sh, name)
-    if sh.vars.contains_str(t) { return get_elem_raw(sh, t, key) }
+    // born-376
+    if is_magic(sh, t) { return magic_get(sh, t, key) }
+    let k = whole(key) ?? 0
+    if sh.vars.contains_str(t) {
+        if k < 0 && !is_assoc(sh, t) && k.wrapping_add(if sh.vars.get_view_str(t) is .Some(v) && v.val is .Arr(a) { arr_next(a) } else { 0 }) < 0 { bad_place(sh, t) }
+        return get_elem_raw(sh, t, key)
+    }
     if dynamic_list(sh, t) is .Some(l) {
-        let k = whole(key) ?? 0
         let n = l.len().to_i64()
         let i = if k < 0 { k + n } else { k }
+        if i < 0 { bad_place(sh, t) }
         return if i >= 0 && i < n { .Some(l[i.to_u64()].clone()) } else { .None }
     }
+    if k < 0 { bad_place(sh, t) }
     if key == "0" { get(sh, t) } else { .None }
 }
+
+// born-376
+priv fn bad_place(sh: Sh, name: str) needs { World } { warn(sh, "$name: bad array subscript") }
 
 priv fn sub_key(mut sh: Sh, name: str, ps: Vec<Part>) -> str needs { World } fails { Ctl } {
     let k = expand_as(mut sh, ps, P_TEXT, false)?
@@ -377,6 +387,11 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         return
     }
     if p.op == 'L' && !p.ind && (p.name == "@" || p.name == "*" || p.idx is .At | .Star) {
+        // born-376
+        if sh.o.nounset && p.name != "@" && p.name != "*" && !is_list(sh, p.name) {
+            warn(sh, "${p.name}: unbound variable")
+            fail .Discard(1)
+        }
         let n = if p.name == "@" || p.name == "*" { args_len(sh.args) } else { count(sh, p.name) }
         add_value(mut a, "$n", q)
         return
@@ -384,6 +399,21 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
     // born-od3
     if p.op == 's' && !p.ind && p.idx is .At | .Star && sh.vars.get_view_str(deref(sh, p.name)) is .Some(v) && v.val is .Arr(x) && !x.cs.is_empty() {
         substring(mut sh, p, Got { multi: true, star: p.idx is .Star, set: true, vals: [], name: p.name.clone(), key: .None }, mut a, q)?
+        return
+    }
+    // born-376
+    if p.op == 'L' && !p.ind && p.idx is .Sub(ps) && !is_assoc(sh, p.name) {
+        // Before the start of an array there is nothing to measure.
+        let k = whole(sub_key(mut sh, p.name, ps)?) ?? 0
+        let t = deref(sh, p.name)
+        if k < 0 && sh.vars.get_view_str(t) is .Some(v) && !(v.val is .Unset) && !flag_on(v, F_BLANK) && k.wrapping_add(if v.val is .Arr(x) { arr_next(x) } else { 0 }) < 0 {
+            warn(sh, "[$k]: bad array subscript")
+            fail .Discard(1)
+        }
+        let v: Option<str> = .None
+        if k >= 0 || is_list(sh, p.name) { v = elem(sh, p.name, "$k") }
+        if v.is_none() && sh.o.nounset { unbound(sh, param_text(p))? }
+        add_value(mut a, "${(v ?? "").char_count()}", q)
         return
     }
     let g = fetch_param(mut sh, p)?
@@ -453,6 +483,14 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         })
     }
     emit(mut a, g, out, q)
+}
+
+// born-376
+/// Is this an array that was given a value?
+priv fn is_list(sh: Sh, name: str) -> bool needs { World } {
+    let t = deref(sh, name)
+    if sh.vars.get_view_str(t) is .Some(v) { return v.val is .Arr(_) | .Map(_) && !flag_on(v, F_BLANK) }
+    is_magic(sh, t) || is_fixed(t) || t == "DIRSTACK" && !sh.plain.contains(t) || dynamic_list(sh, t) is .Some(l) && (t != "FUNCNAME" || !l.is_empty())
 }
 
 /// `${#name[@]}`, without copying the array.
@@ -702,6 +740,12 @@ priv fn transform(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         if sh.vars.contains_str(t) { emit(mut a, g, [f.clone() for _ in g.vals], q) }
         return
     }
+    // born-376
+    if !g.set && p.anchor == 'A' {
+        let f = attrs(sh, t)
+        if g.multi && (f.starts_with("a") || f.starts_with("A")) { add_value(mut a, declare_line(sh, t), q) } else if !g.multi && !f.is_empty() { add_value(mut a, "declare -$f $t", q) }
+        return
+    }
     if !g.set { return }
     if p.anchor == 'A' {
         if g.multi && g.name != "@" && g.name != "*" {
@@ -858,7 +902,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         }
         if !sh.so.inherit_errexit { sh.o.errexit = false }
         sh.nest += 1
-        run_subst(mut sh, body)
+        run_subst(mut sh, body, false)
     }
     let _ = Sys.close(p.w)
     let b = slurp(p.r)
@@ -897,7 +941,7 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
         let _ = Sys.close(mine)
         let _ = Sys.dup2(theirs, if input { 1 } else { 0 }) ?? 0
         let _ = Sys.close(theirs)
-        run_subst(mut sh, body)
+        run_subst(mut sh, body, false)
     }
     let _ = Sys.close(theirs)
     let hi = Sys.fcntl(mine, 0, 60) ?? mine
