@@ -2883,8 +2883,8 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 st = 1
                 continue
             }
-            if sh.o.monitor { pid = -sh.jobs[j].pgid } else {
-                reap(mut sh)
+            reap(mut sh)
+            if sh.o.monitor && !job_done(sh.jobs[j]) { pid = -sh.jobs[j].pgid } else {
                 for x in 0..sh.jobs[j].pids.len() {
                     if sh.jobs[j].sts[x] < 0 { if pid == 0 { pid = sh.jobs[j].pids[x] } else { rest.push(sh.jobs[j].pids[x]) } }
                 }

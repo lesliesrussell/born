@@ -658,9 +658,11 @@ priv fn front(mut sh: Sh, a: Assign, mut old: Vec<Saved>) needs { World } fails 
         return
     }
     let name = deref(sh, a.name)
+    // A reference to an element gives way to a variable of its own name.
+    if name.contains("[") { name = a.name.clone() }
     check_ro(sh, name)?
     let was = sh.vars.lookup_str(name)
-    if a.val is .One(w) && !name.contains("[") {
+    if a.val is .One(w) {
         let v = expand_str(mut sh, w)?
         if sh.o.xtrace { trace(mut sh, "${a.name}${if a.append { "+=" } else { "=" }}${if v.is_empty() { "" } else { quote_needed(v) }}")? }
         if a.append { v = "${get_or(sh, name, "")}$v" }
@@ -1513,7 +1515,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     if sh.o.monitor && sh.tty >= 0 && raw & 127 != 0 && sh.modes is .Some(m) { let _ = Sys.tcsetattr(sh.tty, 1, m) }
     if stopped {
         let id = next_job(sh)
-        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail })
+        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, bg: false, pf: sh.o.pipefail })
         puts(2, "\n[$id]+  Stopped                    $txt\n")
         if sh.loops > 0 { fail .Break(sh.loops) }
         return exit_of(raw)
@@ -1595,7 +1597,7 @@ priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
     own_jobs(mut sh)
     let id = next_job(sh)
     let last = pids[pids.len() - 1]
-    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, told: false, bg: true, pf: sh.o.pipefail })
+    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, bg: true, pf: sh.o.pipefail })
     sh.bgpid = last
     if sh.o.interactive { puts(2, "[$id] $last\n") }
     sh.pipest = [0]
@@ -1624,7 +1626,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     set_list(mut sh, name, ["$r", "$w"])?
     set(mut sh, "${name}_PID", "$pid")?
     own_jobs(mut sh)
-    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true, pf: false })
+    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, bg: true, pf: false })
     sh.bgpid = pid
     0
 }

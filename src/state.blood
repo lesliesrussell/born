@@ -50,7 +50,7 @@ pub struct Opts {
 pub struct Shopts { extglob: bool, nullglob: bool, dotglob: bool, failglob: bool, globstar: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit_errexit: bool }
 
 /// `sts` holds raw wait statuses, -1 while a process runs; `pf`: started under `pipefail`.
-pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool }
+pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, bg: bool, pf: bool }
 
 pub struct Pend { name: str, items: Vec<PendEl>, append: bool }
 pub struct PendEl { key: Option<str>, append: bool, val: str }

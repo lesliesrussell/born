@@ -226,3 +226,7 @@ echo 'local a b=2; echo "[$a$b]"; a=8; local -; set -f' >s; f() { local a=9; . .
 a=(1 2); f() { echo "${a[@]}"; declare -p a; }; a=5 f; a+=5 f; a=5 eval 'declare -p a'; a=5 /usr/bin/env | grep ^a=; declare -p a; declare -A m=([x]=1); m=5 /usr/bin/env | grep ^m=; declare -p m
 { a[1]=7 /bin/echo hi; } 2>/dev/null; a[1]=7 eval 'echo ${a[@]}' 2>/dev/null; declare -i i=3; i=2+2 eval 'declare -p i'; declare -u u=x; u=b /usr/bin/env | grep ^u=; declare -p i u
 x=1; declare -n r=x; r=5 eval 'echo $x $r'; r=5 /usr/bin/env | grep '^[xr]='; echo $x; SECONDS=50 eval 'echo $SECONDS'; echo $((SECONDS<5)); RANDOM=5 eval 'echo $((RANDOM==RANDOM))'; ((RANDOM==RANDOM && RANDOM==RANDOM)); echo $?; PATH=/nope eval 'type ls' 2>/dev/null; type ls; readonly q=1; q=2 /bin/echo hi 2>/dev/null; echo $? $q
+### assignment-through-element-reference
+z=(a b); declare -n e='z[1]'; e=5 /usr/bin/env | grep '^[ez]'; echo "${z[@]}"; f() { echo "$e ${z[@]}"; declare -p | grep -c 'z\['; }; e=5 f; echo "${z[@]} $e"; e=6; echo "${z[@]}"
+### kill-finished-job
+set -m; true & sleep .1; kill %1 2>/dev/null; echo $?; sleep 5 | sleep 5 & kill %%; wait $! 2>/dev/null; echo $?
