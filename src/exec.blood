@@ -222,14 +222,28 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
     while sh.pending.try_remove(0) is .Some(s) {
         // born-376
         if s == 20 {
-            if sh.reaping { continue }
-            sh.reaping = true
-            let t = sh.traps.lookup_str("CHLD") ?? ""
-            let r = try run_trap(mut sh, t)
-            fetch_signals(mut sh)
+            if sh.reaping {
+                sh.ends += 1
+                continue
+            }
+            // Once for each child that ended, but not for those the trap itself starts.
+            let n: u64 = 1
+            for x in sh.pending { if x == 20 { n += 1 } }
             sh.pending.retain { x => x != 20 }
-            sh.reaping = false
-            r?
+            while n > 0 {
+                n -= 1
+                sh.forks = 0
+                sh.ends = 0
+                let t = sh.traps.lookup_str("CHLD") ?? ""
+                sh.reaping = true
+                let r = try run_trap(mut sh, t)
+                fetch_signals(mut sh)
+                for x in sh.pending { if x == 20 { sh.ends += 1 } }
+                sh.pending.retain { x => x != 20 }
+                if sh.ends > sh.forks { n += sh.ends - sh.forks }
+                sh.reaping = false
+                r?
+            }
             continue
         }
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
@@ -461,6 +475,8 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         .Sub { body: b, line } => {
             let pid = Sys.fork()
             if pid < 0 { fork_failed(sh)? }
+            // born-376
+            sh.forks += 1
             if pid == 0 {
                 if sh.o.monitor { let _ = Sys.setpgid(0, 0) }
                 sh.loops = 0
@@ -876,6 +892,8 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
     }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
+    // born-376
+    sh.forks += 1
     if pid == 0 {
         if sh.o.monitor {
             let _ = Sys.setpgid(0, 0)
@@ -1343,6 +1361,8 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>) -> i32 needs { World } fails { Ctl 
         }
         let pid = Sys.fork()
         if pid < 0 { fork_failed(sh)? }
+        // born-376
+        sh.forks += 1
         if pid == 0 {
             if sh.o.monitor {
                 let _ = Sys.setpgid(0, pg)
@@ -1448,13 +1468,16 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
     }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
+    // born-376
+    sh.forks += 1
     if pid == 0 {
         if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else {
             // born-b7o
             // The job may still trap these: they are not ignored since the shell started.
             let _ = deaf_to(mut sh, 2)
             let _ = deaf_to(mut sh, 3)
-            sh.quiet = true
+            // Where the parent traps INT, a reset makes it deadly again.
+            for n in [2i32, 3] { if (sh.traps.lookup_str(sig_name(n)) ?? "").is_empty() { sh.quiet.push(n) } }
             let _ = Sys.signal_raw(2, 1)
             let _ = Sys.signal_raw(3, 1)
             // Unless something was redirected into us, do not compete for the script's input.
@@ -1482,6 +1505,8 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     let _ = Sys.pipe(mut b) ?? 0
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
+    // born-376
+    sh.forks += 1
     if pid == 0 {
         let _ = Sys.close(a.r)
         let _ = Sys.close(b.w)

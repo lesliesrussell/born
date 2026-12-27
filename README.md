@@ -69,6 +69,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - `$!` after `a | b &` is a shell that waits for the pipeline, not the last command in it.
 - A `DEBUG` trap does not fire for the commands of a pipeline, and a script is read whole before it runs, so
   one that appends to itself does not see the addition.
+- Processes that a `CHLD` trap starts itself don't set the trap off again.
 - Setting an `EXIT` or signal trap uses descriptors 1020 and 1021.
 - The wording of some error messages differs. Exit statuses should not.
 

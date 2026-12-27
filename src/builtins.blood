@@ -1269,7 +1269,8 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
         if less != 0 && sh.vars.get_view_str(name) is .Some(v0) && (less == 'a' && v0.val is .Arr(_) || less == 'A' && v0.val is .Map(_)) {
             warn(sh, "$cmd: $name: cannot destroy array variables in this way")
             st = 1
-            continue
+            // A list given is still assigned.
+            if list.is_none() { continue }
         }
         if !bad.is_empty() {
             warn(sh, "${if list.is_some() { "" } else { "$cmd: " }}$name: cannot convert $bad array")
@@ -1285,6 +1286,8 @@ priv fn b_declare(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fai
             let fresh = cur_val is .Unset || has_flag(sh, name, F_BLANK)
             let next: Val = match move cur_val {
                 .Unset => if kind == 'A' { .Map(std.OrderedMap.new()) } else { arr_of([]) },
+                // In a function a local scalar loses its value.
+                .Str(_) if in_fn && !global && cmd != "export" && cmd != "readonly" && kind != 0 => if kind == 'A' { .Map(std.OrderedMap.new()) } else { arr_of([]) },
                 .Str(s) => if kind == 'A' {
                     let m: std.OrderedMap<str, str> = std.OrderedMap.new()
                     m.insert("0", s.clone())
@@ -2013,7 +2016,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             let _ = sh.traps.shift_remove(key)
             if n > 0 { if n == 2 && sh.o.interactive || sh.deadly.contains(n) { catch_signal(mut sh, n) } else {
                 // born-b7o
-                let _ = Sys.signal_raw(n, if sh.quiet && (n == 2 || n == 3) { 1 } else { 0 })
+                let _ = Sys.signal_raw(n, if sh.quiet.contains(n) { 1 } else { 0 })
             } }
         } else {
             sh.traps.insert(key.clone(), act.clone())

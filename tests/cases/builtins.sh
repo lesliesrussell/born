@@ -141,3 +141,11 @@ f() { declare -A m; k='""'; declare "m[$k]=1"; echo in; declare 'm[$zz]=1'; echo
 alias a/b=1 ok=2 'g?=3' é=5 'x y=6' '$q=7' 2>/dev/null; echo $?; alias ok 'g?' é; BASH_ALIASES['a b']=1 2>/dev/null; echo $? ${#BASH_ALIASES[@]}
 ### read-nothing-bad-descriptor
 read -n0 x <&-; echo $?; read -n0 x </; echo $?; read -n0 x </dev/null; echo $?; read -n0 x <<<a; echo $?
+### child-trap-counts
+n=0; trap '((n++))' CHLD; (:); (:); x=$(:); /usr/bin/true; echo $n; n=0; sleep .1 & sleep .2 & sleep .3 & wait; echo $n
+run=3; for i in 1 2 3; do (sleep .$i) & done; trap '((run--))' CHLD; wait; echo $run
+### background-trap-reset-parent
+for s in INT QUIT; do "$BASH" -c "trap 'echo x' $s; { trap - $s; /bin/sh -c 'kill -$s \$\$; echo child'; } & wait \$!; echo \$?" 2>/dev/null; done; "$BASH" -c "trap '' INT; { trap - INT; /bin/sh -c 'kill -INT \$\$; echo child'; } & wait \$!; echo \$?"
+### local-scalar-to-array
+f() { local s=5; local -A s; declare -p s; }; f; f() { local s=5; declare -a s; declare -p s; }; f; f() { declare -g s=5; declare -gA s; declare -p s; }; f
+declare -a a=(1); declare +a a=(2) 2>/dev/null; echo $?; declare -p a; declare +a a=3 2>/dev/null; echo $?; declare -p a

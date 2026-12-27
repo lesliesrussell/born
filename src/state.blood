@@ -112,10 +112,13 @@ pub struct Sh {
     // born-376
     /// Special variables that `unset` has made ordinary.
     plain: Set<str>
-    /// The CHLD trap is running. Children that end meanwhile don't set it off again.
+    /// The CHLD trap is running. The children it starts itself don't set it off again:
+    /// `forks` counts those started, `ends` those that ended meanwhile.
     reaping: bool
-    /// A background job, which starts out ignoring INT and QUIT.
-    quiet: bool
+    forks: u64
+    ends: u64
+    /// The signals (INT, QUIT) that this background job goes back to ignoring when their trap is reset.
+    quiet: Vec<i32>
     /// This child is one simple command of a pipeline or a background job of the main shell.
     direct: bool
     // born-oln
