@@ -32,13 +32,15 @@ priv fn num_arg(sh: Sh, who: str, s: str) -> i64 needs { Sys } fails { Ctl } {
 }
 
 /// For builtins that set variables: a refused assignment is just status 1.
-priv fn soft(r: Result<i32, Ctl>) -> i32 fails { Ctl } {
+priv fn soft(sh: Sh, r: Result<i32, Ctl>) -> i32 fails { Ctl } {
     match r {
         .Ok(n) => n,
         .Err(e) => match e {
             // born-ule
             // 130 is Ctrl-C, which stops the line.
             // born-0kk
+            // A variable that can't be set ends the shell under `set -e`, tested or not.
+            .Discard(1) if sh.o.errexit => { fail .Exit(1) },
             .Discard(n) if n != 130 && n & TOP == 0 => n & 255,
             _ => { fail e },
         },
@@ -114,10 +116,14 @@ priv fn count_word(sh: Sh, name: str, av: Vec<str>) -> Option<str> needs { Sys }
 }
 
 /// The status given to `exit` or `return`. A bad one counts as 2, and ends a script in POSIX mode.
-priv fn status_word(sh: Sh, name: str, w: str) -> Option<i32> needs { Sys } fails { Ctl } {
+priv fn status_word(mut sh: Sh, name: str, w: str) -> Option<i32> needs { Sys } fails { Ctl } {
     if whole(w.trim()) is .Some(n) { return .Some((n & 255).to_i32()) }
     warn(sh, "$name: $w: numeric argument required")
-    if sh.o.posix && !sh.o.interactive && !sh.noerr { fail .Exit(2) }
+    if sh.o.posix && !sh.o.interactive && (name == "exit" || !sh.prompted) && !sh.noerr {
+        // born-0kk
+        sh.bail = true
+        fail .Exit(2)
+    }
     .None
 }
 
@@ -145,7 +151,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         },
         "false" => 1,
         "echo" => b_echo(sh, av),
-        "printf" => soft(try b_printf(mut sh, av))?,
+        "printf" => soft(sh, try b_printf(mut sh, av))?,
         "test" => b_test(mut sh, av, 1, av.len())?,
         "[" => {
             if av[av.len() - 1] != "]" { return usage(sh, "[", "missing `]'") }
@@ -161,16 +167,16 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         },
         "exit" | "logout" => {
             // born-0kk
-            if name == "logout" {
+            if name == "logout" && (sh.subshell > 0 || !(sh.shopts.lookup_str("login_shell") ?? false)) {
                 warn(sh, "logout: not login shell: use `exit'")
                 return 1
             }
-            let n = sh.last
-            if count_word(sh, name, av)? is .Some(w) { if status_word(sh, name, w)? is .Some(x) { n = x } else { return 2 } }
-            if sh.o.interactive && sh.subshell == 0 {
-                puts(2, "exit\n")
+            if sh.o.interactive && sh.subshell == 0 && !sh.leaving {
+                if !sh.in_trap { puts(2, if name == "logout" { "logout\n" } else { "exit\n" }) }
                 if held_back(mut sh) { return 1 }
             }
+            let n = if sh.kept is .Some(k) { k.0 } else { sh.last }
+            if count_word(sh, name, av)? is .Some(w) { if status_word(mut sh, name, w)? is .Some(x) { n = x } else { return 2 } }
             // born-0kk
             sh.bail = !sh.from_c || in_func(sh)
             fail .Exit(n)
@@ -181,15 +187,16 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                 return 2
             }
             // born-0kk
-            let n = sh.last
+            let n = if sh.kept is .Some(k) && k.1 == sh.frames.len() { k.0 } else { sh.last }
             if count_word(sh, name, av)? is .Some(w) { 
-                if status_word(sh, name, w)? is .Some(x) { n = x } else if sh.o.posix && !sh.o.interactive { return 2 } else { n = 2 }
+                if status_word(mut sh, name, w)? is .Some(x) { n = x } else if strict(sh) { return 2 } else { n = 2 }
             }
             fail .Return(n)
         },
         "break" | "continue" => {
             if sh.loops == 0 {
-                warn(sh, "$name: only meaningful in a `for', `while', or `until' loop")
+                // born-0kk
+                if !sh.o.posix { warn(sh, "$name: only meaningful in a `for', `while', or `until' loop") }
                 return 0
             }
             // born-0kk
@@ -210,7 +217,10 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             if count_word(sh, name, av)? is .Some(w) {
                 if whole(w) is .Some(k) { n = k } else { return usage(sh, "shift", "$w: numeric argument required") }
             }
-            if n < 0 || n.to_u64() > args_len(sh.args) { return 1 }
+            if n < 0 || n.to_u64() > args_len(sh.args) {
+                if sh.o.posix || (sh.shopts.lookup_str("shift_verbose") ?? false) { warn(sh, "shift: ${if count_word(sh, name, av)? is .Some(w) { "$w: " } else { "" }}shift count out of range") }
+                return 1
+            }
             args_shift(mut sh.args, n.to_u64())
             0
         },
@@ -232,8 +242,8 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             r?
         },
         "source" | "." => b_source(mut sh, av)?,
-        "read" => soft(try b_read(mut sh, av))?,
-        "mapfile" | "readarray" => soft(try b_mapfile(mut sh, av))?,
+        "read" => soft(sh, try b_read(mut sh, av))?,
+        "mapfile" | "readarray" => soft(sh, try b_mapfile(mut sh, av))?,
         "let" => {
             if av.len() < 2 {
                 warn(sh, "let: expression expected")
@@ -263,8 +273,19 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             // born-0kk
             if av.len() < 2 { return usage(sh, "unalias", "usage: unalias [-a] name [name ...]") }
             let st: i32 = 0
-            for i in 1..av.len() {
-                if av[i] == "-a" { sh.aliases.clear() } else if sh.aliases.shift_remove(av[i]).is_none() {
+            let from: u64 = 1
+            let all = false
+            while from < av.len() && av[from].starts_with("-") {
+                from += 1
+                if av[from - 1] == "--" { break }
+                all = true
+            }
+            if all {
+                sh.aliases.clear()
+                return 0
+            }
+            for i in from..av.len() {
+                if sh.aliases.shift_remove(av[i]).is_none() {
                     warn(sh, "unalias: ${av[i]}: not found")
                     st = 1
                 }
@@ -272,7 +293,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             st
         },
         "hash" => b_hash(mut sh, av),
-        "getopts" => soft(try b_getopts(mut sh, av))?,
+        "getopts" => soft(sh, try b_getopts(mut sh, av))?,
         // born-0kk
         "umask" => b_umask(sh, av),
         "ulimit" => b_ulimit(mut sh, av),
@@ -957,7 +978,9 @@ priv fn b_dirs(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails
     let home = get_or(sh, "HOME", "\x01")
     let quiet = false
     let args: Vec<str> = []
-    for i in 1..av.len() { if av[i] == "-n" && name != "dirs" { quiet = true } else { args.push(av[i].clone()) } }
+    // born-0kk
+    let from: u64 = if av.len() > 1 && av[1] == "--" { 2 } else { 1 }
+    for i in from..av.len() { if av[i] == "-n" && name != "dirs" { quiet = true } else { args.push(av[i].clone()) } }
     if name == "dirs" {
         let all: Vec<str> = [get_or(sh, "PWD", "")]
         for d in sh.dirs { all.push(d.clone()) }
@@ -1360,18 +1383,23 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
     if i >= av.len() {
         // born-0kk
         let names = listed_vars(sh)
-        if on == F_INT && cmd != "local" {
-            for n in ["BASHPID", "HISTCMD", "RANDOM", "SRANDOM"] { if !names.contains(n) && !sh.plain.contains(n) { names.push(n.clone()) } }
-            names.sort()
-        }
+        if print || on == F_INT { names = all_vars(sh) }
         if cmd == "local" {
             names = local_names(sh)
             names.sort()
         }
         for n in names {
-            let .Some(v) = whole_var(sh, n) else { continue }
-            if n is "BASHPID" | "HISTCMD" | "RANDOM" | "SRANDOM" && !sh.vars.contains_str(n) {
-                if v.flags & on == on && kind == 0 { puts(1, "declare -i $n\n") }
+            let .Some(v) = whole_var(sh, n) else {
+                if is_fixed(n) && !sh.plain.contains(n) && on == 0 && kind != 'A' { puts(1, if print || kind != 0 { "declare -a $n=()\n" } else { "$n=()\n" }) }
+                continue
+            }
+            // What is different every time is listed without a value.
+            if !sh.vars.contains_str(n) && (is_moving(n) || n == "FUNCNAME" && !in_func(sh)) {
+                let f = if n == "SECONDS" { sh.marks.lookup_str(n) ?? 0 } else { v.flags & ~F_BLANK }
+                if cmd != "local" && f & on == on && (kind == 0 || kind == 'a' && n == "FUNCNAME") {
+                    let a = flag_text(f)
+                    puts(1, "declare -${if n == "FUNCNAME" { "a$a" } else if a.is_empty() { "-" } else { a }} $n\n")
+                }
                 continue
             }
             if on != 0 && v.flags & on != on { continue }
@@ -1493,6 +1521,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             warn(sh, "$name: readonly variable")
             // born-0kk
             if !is_local { sh.grave = 2 }
+            if cmd == "export" && sh.o.errexit { fail .Exit(1) }
             st = 1
             continue
         }
@@ -1768,13 +1797,36 @@ priv fn b_unset(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
 priv fn b_source(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     // born-0kk
     let av = av.clone()
-    if av.len() > 1 && av[1] == "--" { let _ = av.try_remove(1) }
+    let within: Option<str> = .None
+    while av.len() > 1 && av[1].starts_with("-") && av[1].len() > 1 {
+        let o = av.try_remove(1) ?? ""
+        if o == "--" { break }
+        if o != "-p" { within = .Some(o[2..].clone()) } else if av.len() > 1 { within = av.try_remove(1) } else {
+            sh.grave = 1
+            return usage(sh, av[0], "-p: option requires an argument")
+        }
+    }
     if av.len() < 2 {
         sh.grave = 1
         return usage(sh, av[0], "filename argument required")
     }
     let path = av[1].clone()
-    if !path.contains("/") {
+    if within is .Some(dirs) && (!path.contains("/") || !sh.o.posix && !path.starts_with("/") && !path.starts_with("./") && !path.starts_with("../")) {
+        let found = false
+        for d in dirs.split(":") {
+            let at = if d.is_empty() { "./$path" } else { "$d/$path" }
+            if file_info(at, true) is .Some(f) && f.mode & 0xF000 == 0x8000 {
+                path = at
+                found = true
+                break
+            }
+        }
+        if !found {
+            warn(sh, "${av[0]}: $path: file not found")
+            sh.grave = 2
+            return 1
+        }
+    } else if !path.contains("/") {
         for d in get_or(sh, "PATH", "").split(":") {
             if file_info("$d/$path", true) is .Some(f) && f.mode & 0xF000 == 0x8000 {
                 path = "$d/$path"
@@ -1805,6 +1857,9 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     if is_dir(path) {
         let _ = Sys.close(fd)
         warn(sh, "$who: $path: is a directory")
+        // born-0kk
+        // Worse than a plain failure, but no end to a script in POSIX mode.
+        sh.grave = 3
         return 1
     }
     let text = std.text.from_utf8_lossy(slurp(fd))
@@ -1822,9 +1877,9 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     let r = try eval_text(mut sh, text, 1)
     sh.nest -= 1
     // born-0kk
-    if r is .Err(.Exit(_)) && sh.bail { return r? }
+    if r is .Err(e) { if stuck(mut sh, e) is .Some(x) { fail x } }
     sh.sourced -= 1
-    if sh.traps.contains_str("RETURN") && r.is_ok() { hook(mut sh, "RETURN")? }
+    if sh.traps.contains_str("RETURN") && (r.is_ok() || r is .Err(.Return(_))) { let _ = hook(mut sh, "RETURN")? }
     let _ = sh.frames.try_pop()
     sh.src = move src
     sh.ctx = move ctx
@@ -2486,7 +2541,8 @@ priv fn b_command(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
         let eased = std.mem.replace(mut sh.eased, true)
         let r = try builtin(mut sh, name, rest)
         sh.eased = eased
-        sh.grave = 0
+        // `set -e` still wants to know; POSIX mode does not.
+        sh.grave = if sh.o.errexit && sh.grave >= 2 { 3 } else { 0 }
         return r?
     }
     if std_path { if find_in(mut sh, name, "/usr/bin:/bin:/usr/sbin:/sbin", false) is .Some(p) { name = p.clone() } }
@@ -2513,11 +2569,23 @@ priv fn b_enable(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
 priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let st: i32 = 0
     let args = av.slice(1, av.len())
-    if !args.is_empty() && args[0] == "-p" { let _ = args.try_remove(0) }
-    if args.is_empty() {
+    // born-0kk
+    let list = args.is_empty()
+    let lead = if sh.o.posix { "" } else { "alias " }
+    while !args.is_empty() && args[0].starts_with("-") && args[0].len() > 1 {
+        if args.try_remove(0) == .Some("--") {
+            if args.is_empty() { list = true }
+            break
+        }
+        // `-p` lists everything, whatever follows.
+        list = true
+        lead = "alias "
+        args.clear()
+    }
+    if list {
         let names = sh.aliases.keys()
         names.sort()
-        for n in names { puts(1, "alias $n=${quote_single(sh.aliases.lookup_str(n) ?? "")}\n") }
+        for n in names { puts(1, "$lead$n=${quote_single(sh.aliases.lookup_str(n) ?? "")}\n") }
     }
     for a in args {
         // born-376
@@ -2526,7 +2594,7 @@ priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             st = 1
             continue
         }
-        if index_of(a, "=", 0) is .Some(e) && e > 0 { sh.aliases.insert(a[..e].clone(), a[(e + 1)..].clone()) } else if sh.aliases.lookup_str(a) is .Some(v) { puts(1, "alias $a=${quote_single(v)}\n") } else {
+        if index_of(a, "=", 0) is .Some(e) && e > 0 { sh.aliases.insert(a[..e].clone(), a[(e + 1)..].clone()) } else if sh.aliases.lookup_str(a) is .Some(v) { puts(1, "$lead$a=${quote_single(v)}\n") } else {
             warn(sh, "alias: $a: not found")
             st = 1
         }
@@ -2671,6 +2739,7 @@ priv fn b_getopts(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     // born-0kk
     if has_flag(sh, deref(sh, av[2]), F_RO) {
         warn(sh, "${av[2]}: readonly variable")
+        if sh.o.errexit { fail .Exit(1) }
         return 2
     }
     set(mut sh, av[2], move out)?
@@ -3212,7 +3281,7 @@ priv fn held_back(mut sh: Sh) -> bool needs { World } {
     for j in sh.jobs {
         if j.stopped {
             puts(2, "There are stopped jobs.\n")
-            sh.nag = 2
+            sh.nag = 1
             return true
         }
     }
@@ -3254,6 +3323,11 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         let e = var.find("[") ?? var.len()
         if !valid_name(var[..e].clone()) {
             warn(sh, "wait: `$var': not a valid identifier")
+            return 1
+        }
+        // born-0kk
+        if e == var.len() && has_flag(sh, var, F_RO) {
+            warn(sh, "wait: $var: cannot unset: readonly variable")
             return 1
         }
         if e == var.len() { let _ = unset_var(mut sh, var, false)? }

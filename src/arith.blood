@@ -23,7 +23,8 @@ priv fn arith_deep(mut sh: Sh, s: str, depth: u64) -> i64 needs { World } fails 
     }
     if depth > 1000 {
         warn(sh, "$s: expression recursion level exceeded (error token is \"$s\")")
-        fail .Discard(1)
+        // born-0kk
+        fail .Discard(1 | EASY)
     }
     let a = Ar { s: s.clone(), i: 0, skip: 0, depth, tok: 0 }
     a_ws(mut a)
@@ -55,7 +56,8 @@ priv fn arith_as(mut sh: Sh, who: str, s: str) -> Option<i64> needs { World } fa
 
 priv fn a_err(sh: Sh, a: Ar, why: str) -> Ctl needs { Sys } {
     warn(sh, "${sh.who}${a.s.trim_start()}: $why (error token is \"${a.s[(if a.i < a.s.len() { a.i } else { a.tok })..]}\")")
-    .Discard(1)
+    // born-0kk
+    .Discard(1 | EASY)
 }
 
 priv fn a_ws(mut a: Ar) {
@@ -127,7 +129,7 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
     p.key = .Some("${match try arith_deep(mut sh, key, a.depth + 1) {
         .Ok(n) => n,
         .Err(e) => match e {
-            .Discard(1) => { fail top_ctl(sh, 1) },
+            .Discard(n) if n & ~EASY == 1 => { fail top_ctl(sh, 1) },
             _ => { fail e },
         },
     }}")
@@ -255,7 +257,8 @@ priv fn a_op(sh: Sh, a: Ar, op: u8, l: i64, r: i64) -> i64 needs { Sys } fails {
         '/' | '%' => {
             if r == 0 {
                 warn(sh, "${sh.who}${a.s.trim_start()}: division by 0 (error token is \"${a.s[a.tok..]}\")")
-                fail .Discard(1)
+                // born-0kk
+                fail .Discard(1 | EASY)
             }
             if r == -1 { return if op == '/' { -l } else { 0 } }
             if op == '/' { l / r } else { l % r }

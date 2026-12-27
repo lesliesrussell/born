@@ -9,7 +9,7 @@ Package {
         symbols: [
             "fork", "execve", "waitpid", "waitid", "pipe", "dup", "dup2", "close", "open", "read", "write", "lseek", "_exit"
             "getpid", "getppid", "getuid", "geteuid", "getgid", "getegid", "getpgrp", "setpgid", "tcsetpgrp", "tcgetpgrp"
-            "kill", "signal", "siginterrupt", "poll", "fcntl", "getcwd", "chdir", "access", "stat", "lstat", "isatty"
+            "kill", "signal", "sigprocmask", "siginterrupt", "poll", "fcntl", "getcwd", "chdir", "access", "stat", "lstat", "isatty"
             "umask", "mkstemp", "unlink", "tcgetattr", "tcsetattr", "cfmakeraw", "ioctl", "regcomp", "regexec"
             "regfree", "snprintf", "strtod", "getrlimit", "setrlimit", "getrusage", "mkfifo", "strcoll", "memset", "getgroups"
             "setenv", "unsetenv", "tzset", "localtime_r", "strftime", "setlocale", "_NSGetExecutablePath", "getlogin_r", "getpwuid", "getpwnam", "memcpy", "clock_gettime_nsec_np", "born_on_signal"

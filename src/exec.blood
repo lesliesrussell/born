@@ -119,6 +119,9 @@ priv fn child_init(mut sh: Sh) needs { World } {
     sh.loose.clear()
     for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
     if !sh.traps.is_empty() { sh.was = sh.traps.clone() }
+    // born-0kk
+    if sh.o.interactive { sh.prompted = true }
+    sh.unwind = false
     if sh.o.interactive {
         for s in [2i32, 3, 15, SIGTSTP, 21, 22] {
             // What `trap '' INT` ignores, commands ignore too.
@@ -154,6 +157,35 @@ priv fn child_init(mut sh: Sh) needs { World } {
         let _ = Sys.signal_raw(3, 1)
         sh.quiet = 2
     }
+    // born-0kk
+    unmask(mut sh)
+}
+
+/// A fork during which signals wait, if this shell treats any in a way of its own: one sent to the child at once
+/// must not meet the handlers of the shell.
+priv fn fork(mut sh: Sh) -> i32 needs { Sys } {
+    if !sh.sigs && !sh.o.interactive { return Sys.fork() }
+    let old = FdPair { r: 0, w: 0 }
+    let _ = Sys.sigprocmask(3, FdPair { r: -1, w: 0 }, mut old)
+    sh.mask = .Some(old.r)
+    // A signal that is ignored is lost, held back or not. The child doesn't ignore what a prompt does.
+    let deaf: Vec<i32> = []
+    if sh.o.interactive { for s in [3i32, 15, SIGTSTP, 21, 22] {
+        if !sh.traps.contains_str(sig_name(s)) && Sys.signal_raw(s, 0) == 1 { deaf.push(s) }
+    } }
+    let pid = Sys.fork()
+    if pid != 0 { for s in deaf { let _ = Sys.signal_raw(s, 1) } }
+    // The child waits until it has put its handlers in order.
+    if pid != 0 { unmask(mut sh) }
+    pid
+}
+
+priv fn unmask(mut sh: Sh) needs { Sys } {
+    if sh.mask is .Some(m) {
+        let old = FdPair { r: 0, w: 0 }
+        let _ = Sys.sigprocmask(3, FdPair { r: m, w: 0 }, mut old)
+        sh.mask = .None
+    }
 }
 
 // born-suh
@@ -179,6 +211,8 @@ priv fn run_child(mut sh: Sh, c: Cmd, piped: bool) needs { World } {
     sh.loops = 0
     // born-376
     let direct = c is .Simple(_) && sh.subshell == 0
+    // born-0kk
+    sh.kept = .None
     run_subst(mut sh, c, direct)
 }
 
@@ -203,6 +237,8 @@ priv fn child_body(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         .Sub { body: b, line: _ } => {
             // born-suh
             sh.jobs.clear()
+            // born-0kk
+            sh.kept = .None
             child_body(mut sh, b.view())?
         },
         .Simple(_) => {
@@ -237,6 +273,8 @@ priv fn leave(mut sh: Sh, code0: i32) -> i32 needs { World } {
                 sh.in_trap = true
                 sh.bail = false
                 sh.leaving = true
+                sh.unwind = false
+                sh.kept = .Some((code, sh.frames.len()))
                 let _ = eval_text(mut sh, t, 1)?
                 code
             } catch {
@@ -338,7 +376,7 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
     if sh.ended > 0 && !sh.reaping { child_traps(mut sh)? }
     while sh.pending.try_remove(0) is .Some(s) {
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
-            run_trap(mut sh, sig_name(s), t)?
+            let _ = run_trap(mut sh, sig_name(s), t)?
         } else if !sh.o.interactive {
             die(mut sh, s)
         } else if s == 2 {
@@ -356,9 +394,11 @@ priv fn pass(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
     exec(mut sh, c)?
 }
 
-priv fn run_trap(mut sh: Sh, name: str, text: str) needs { World } fails { Ctl } {
-    if text.is_empty() { return }
+priv fn run_trap(mut sh: Sh, name: str, text: str) -> i32 needs { World } fails { Ctl } {
+    if text.is_empty() { return 0 }
     let last = sh.last
+    // born-0kk
+    let kept = std.mem.replace(mut sh.kept, if name == "DEBUG" { .None } else { .Some((last, sh.frames.len())) })
     let ps = sh.pipest.clone()
     let line = sh.line
     // born-ule
@@ -377,6 +417,7 @@ priv fn run_trap(mut sh: Sh, name: str, text: str) needs { World } fails { Ctl }
     let inner = std.mem.replace(mut sh.in_trap, true)
     let r = try eval_text(mut sh, text, line)
     sh.in_trap = inner
+    sh.kept = kept
     if was is .Some(v) { sh.vars.insert("BASH_TRAPSIG", v.clone()) } else { let _ = sh.vars.shift_remove("BASH_TRAPSIG") }
     sh.shy = shy
     sh.env = move env
@@ -386,20 +427,49 @@ priv fn run_trap(mut sh: Sh, name: str, text: str) needs { World } fails { Ctl }
     sh.last = last
     sh.pipest = move ps
     sh.line = line
-    let _ = r?
+    if r is .Err(.Return(n)) && name == "DEBUG" && sh.debugging { return n }
+    r?
 }
 
-priv fn hook(mut sh: Sh, name: str) needs { World } fails { Ctl } {
-    if sh.traps.is_empty() { return }
+priv fn hook(mut sh: Sh, name: str) -> i32 needs { World } fails { Ctl } {
+    if sh.traps.is_empty() { return 0 }
     // born-0kk
     // None of these traps runs inside itself, and DEBUG keeps RETURN out too.
     let bit: u8 = if name == "DEBUG" { 1 } else if name == "ERR" { 2 } else { 4 }
-    if sh.busy & bit != 0 || bit == 4 && sh.busy & 1 != 0 { return }
+    if sh.busy & bit != 0 || bit == 4 && sh.busy & 1 != 0 { return 0 }
     if sh.traps.lookup_str(name) is .Some(t) {
         sh.busy = sh.busy | bit
         let r = try run_trap(mut sh, name, t)
         sh.busy = sh.busy & ~bit
-        r?
+        return r?
+    }
+    0
+}
+
+/// Runs the DEBUG trap. With `extdebug` a status other than 0 holds the command back, and 2 also leaves the function.
+priv fn held(mut sh: Sh) -> bool needs { World } fails { Ctl } {
+    if sh.told {
+        sh.told = false
+        return false
+    }
+    let n = hook(mut sh, "DEBUG")?
+    if !sh.debugging || n == 0 { return false }
+    if n == 2 && (in_func(sh) || sh.sourced > 0) { fail .Return(2) }
+    true
+}
+
+/// Must the scopes stay as they are, because the EXIT trap still sees them? Gives the way out if so.
+priv fn stuck(mut sh: Sh, e: Ctl) -> Option<Ctl> {
+    match e {
+        .Exit(n) if sh.bail || sh.o.errexit && !sh.unwind => {
+            sh.bail = true
+            .Some(.Exit(n))
+        },
+        .Discard(n) if sh.o.errexit && n != 130 && n & (TOP | EASY) == 0 => {
+            sh.bail = true
+            .Some(.Exit(n & 255))
+        },
+        _ => .None,
     }
 }
 
@@ -418,10 +488,11 @@ priv fn tested(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
 priv fn checked(mut sh: Sh, st: i32) -> i32 needs { World } fails { Ctl } {
     sh.last = st
     if st != 0 && !sh.noerr {
-        hook(mut sh, "ERR")?
+        let _ = hook(mut sh, "ERR")?
         // born-0kk
         if sh.o.errexit {
             sh.bail = sh.o.posix && !sh.from_c
+            sh.unwind = !sh.bail
             fail .Exit(st)
         }
     }
@@ -449,6 +520,18 @@ priv fn cond_text(e: Cond) -> str {
     }
 }
 
+// born-0kk
+/// One of the three expressions of `for ((..))`. An empty one counts as 1.
+priv fn for_part(mut sh: Sh, w: Word, line: u64) -> Option<i64> needs { World } fails { Ctl } {
+    if !sh.traps.is_empty() {
+        sh.line = line
+        if !sh.in_trap { sh.cmd = "((${if w.ps.is_empty() { "1" } else { raw_words([w.clone()]) }}))" }
+        if held(mut sh)? { return .Some(0) }
+    }
+    if w.ps.is_empty() { return .Some(1) }
+    expand_arith_as(mut sh, "((", w)?
+}
+
 priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
     let st: i32 = match c {
         .Nop => 0,
@@ -460,19 +543,28 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             if !armed && v != 0 && sh.traps.contains_str("ERR") {
                 // The command itself set the trap; that is not yet a failure to report.
                 sh.last = v
-                if sh.o.errexit && !sh.noerr { fail .Exit(v) }
+                if sh.o.errexit && !sh.noerr {
+                    sh.unwind = true
+                    fail .Exit(v)
+                }
                 return v
             }
             checked(mut sh, v)?
         },
         .List(items) => {
             let v: i32 = 0
+            // born-0kk
+            let left = items.len()
             for it in items {
+                left -= 1
                 if it.bg { v = start_bg(mut sh, it.c, it.txt)? } else {
                     if sh.o.monitor && !it.txt.is_empty() { sh.last_txt = it.txt.clone() }
                     v = exec(mut sh, it.c)?
                 }
                 sh.last = v
+                // born-0kk
+                // At a prompt, jobs that ended meanwhile are reported between the commands of a line.
+                if sh.o.interactive && !it.bg && left > 0 && !sh.jobs.is_empty() { tell_jobs(mut sh) }
             }
             v
         },
@@ -519,20 +611,29 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = args_all(sh.args) }
             let v: i32 = 0
             sh.loops += 1
+            // born-0kk
+            // The loop itself failed: `set -e` ends the shell, without the ERR trap.
+            let odd = false
             for x in move list {
                 if sh.o.xtrace { trace(mut sh, "for $name in ${raw_words(words)}")? }
                 if !sh.traps.is_empty() {
                     if !sh.in_trap { sh.cmd = "for $name in ${raw_words(words)}" }
-                    hook(mut sh, "DEBUG")?
+                    // born-0kk
+                    if held(mut sh)? {
+                        v = 1
+                        odd = true
+                        break
+                    }
                 }
                 if has_flag(sh, name, F_RO) {
                     // born-0kk
-                    if sh.o.posix {
+                    if strict(sh) {
                         warn(sh, "$name: readonly variable")
                         fail fatal_ctl(sh)
                     }
                     warn(sh, "$name: readonly variable")
                     v = 1
+                    odd = true
                     break
                 }
                 if has_flag(sh, name, F_REF) { put_raw_ref(mut sh, name, x) } else { set(mut sh, name, x.clone())? }
@@ -540,16 +641,17 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                 if !loop_step(mut sh, r, mut v)? { break }
             }
             sh.loops -= 1
+            if odd && sh.o.errexit { fail .Exit(1) }
             v
         },
         .ForA { init, cond, step, body, line } => {
             sh.line = line
-            if expand_arith_as(mut sh, "((", init)? is .None { return checked(mut sh, 1)? }
+            if for_part(mut sh, init, line)? is .None { return checked(mut sh, 1)? }
             let v: i32 = 0
             sh.loops += 1
             while true {
-                if !cond.ps.is_empty() {
-                    let .Some(t) = expand_arith_as(mut sh, "((", cond)? else {
+                if !cond.ps.is_empty() || !sh.traps.is_empty() {
+                    let .Some(t) = for_part(mut sh, cond, line)? else {
                         v = 1
                         break
                     }
@@ -557,7 +659,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                 }
                 let r = try pass(mut sh, body.view())
                 if !loop_step(mut sh, r, mut v)? { break }
-                if expand_arith_as(mut sh, "((", step)? is .None {
+                if for_part(mut sh, step, line)? is .None {
                     v = 1
                     break
                 }
@@ -570,7 +672,10 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             sh.line = line
             if !sh.traps.is_empty() {
                 if !sh.in_trap { sh.cmd = "case ${raw_words([w.clone()])} in " }
-                hook(mut sh, "DEBUG")?
+                if held(mut sh)? {
+                    sh.last = 0
+                    return 0
+                }
             }
             let s = expand_str(mut sh, w)?
             if sh.o.xtrace { trace(mut sh, "case ${quote_needed(s)} in")? }
@@ -597,7 +702,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         },
         .Group(b) => exec(mut sh, b.view())?,
         .Sub { body: b, line } => {
-            let pid = Sys.fork()
+            let pid = fork(mut sh)
             if pid < 0 { fork_failed(sh)? }
             // born-vih
             if pid > 0 { started(mut sh, pid) }
@@ -608,6 +713,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                 sh.jobs.clear()
                 // born-0kk
                 sh.group = true
+                sh.kept = .None
                 run_subst(mut sh, b.view(), false)
             }
             let v = wait_fg(mut sh, pid, [pid], "( ... )")?
@@ -624,7 +730,10 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             sh.line = line
             if !sh.traps.is_empty() {
                 if !sh.in_trap { sh.cmd = "[[ ${cond_text(e)} ]]" }
-                hook(mut sh, "DEBUG")?
+                if held(mut sh)? {
+                    sh.last = 0
+                    return 0
+                }
             }
             let v = cond(mut sh, e)?
             sh.pipest = [v]
@@ -634,7 +743,10 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             sh.line = line
             if !sh.traps.is_empty() {
                 if !sh.in_trap { sh.cmd = "((${raw_words([w.clone()])}))" }
-                hook(mut sh, "DEBUG")?
+                if held(mut sh)? {
+                    sh.last = 0
+                    return 0
+                }
             }
             if sh.o.xtrace { trace(mut sh, "(( ${raw_words([w.clone()])} ))")? }
             let v: i32 = if (expand_arith_as(mut sh, "((", w)? ?? 0) != 0 { 0 } else { 1 }
@@ -885,7 +997,7 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
     if sh.sigs { poll_signals(mut sh)? }
     // born-0kk
     if !sh.in_trap { sh.cmd = s.txt.clone() }
-    if !sh.traps.is_empty() { hook(mut sh, "DEBUG")? }
+    if !sh.traps.is_empty() && held(mut sh)? { return 0 }
     let mark = sh.procs.len()
     sh.subst = 0
     let argv: Vec<str> = Vec.with_capacity(s.words.len())
@@ -941,7 +1053,7 @@ priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u6
     sh.env = move old
     let r = try run_words(mut sh, s, move argv, tail, mark)
     let gone = r is .Err(.Exit(_))
-    if gone && sh.bail { return r? }
+    if r is .Err(e) { if stuck(mut sh, e) is .Some(x) { fail x } }
     let rest = std.mem.replace(mut sh.env, [])
     if special && !gone {
         rest.reverse()
@@ -981,9 +1093,14 @@ priv fn redirect_plain(mut sh: Sh, s: Simple, outside: bool) -> bool needs { Wor
 
 // born-0kk
 /// In POSIX mode some failures of special builtins end a script.
-priv fn posix_end(sh: Sh, argv: Vec<str>, st: i32) fails { Ctl } {
+priv fn posix_end(mut sh: Sh, argv: Vec<str>, st: i32) fails { Ctl } {
     if st == 0 || !sh.o.posix || sh.o.interactive { return }
-    if sh.grave == 2 && !sh.eased { fail .Exit(st) }
+    // The subshells of a prompt go on after an `eval` or `.` that failed as a whole.
+    if sh.grave == 2 && sh.prompted && (sh.noerr || argv[0] is "eval" | "." | "source") { return }
+    if sh.grave == 2 && !sh.eased {
+        sh.bail = !sh.from_c
+        fail .Exit(st)
+    }
     if sh.noerr || sh.traps.contains_str("ERR") { return }
     let end = match argv[0] {
         "export" | "readonly" => !argv.contains("-f"),
@@ -993,7 +1110,10 @@ priv fn posix_end(sh: Sh, argv: Vec<str>, st: i32) fails { Ctl } {
         "eval" | "." | "source" => sh.grave == 1,
         _ => false,
     }
-    if end { fail .Exit(st) }
+    if end {
+        sh.bail = !sh.from_c
+        fail .Exit(st)
+    }
 }
 
 priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u64) -> i32 needs { World } fails { Ctl } {
@@ -1007,6 +1127,9 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
         trace(mut sh, std.text.join([quote_needed(x) for x in argv], " "))?
     }
     let name = argv[0].clone()
+    // born-0kk
+    // Only an `exit` right after a refused one, or after `jobs`, leaves stopped jobs behind.
+    if sh.nag > 0 && !(name is "exit" | "logout" | "jobs") { sh.nag = 0 }
     let last = argv[argv.len() - 1].clone()
     let is_fn = sh.funcs.contains_str(name)
     let st: i32 = 0
@@ -1015,7 +1138,7 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
             let r = try do_exec(mut sh, s, argv.clone())
             drop_procs(mut sh, mark)
             // born-0kk
-            if r is .Ok(n) { posix_end(sh, argv, n)? }
+            if r is .Ok(n) { posix_end(mut sh, argv, n)? }
             return r?
         }
         let base = sh.parks.len()
@@ -1046,13 +1169,20 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
         sh.shy = !is_fn && !sh.env.is_empty() && argv[verb_at(argv)] is "read" | "mapfile" | "readarray"
         let r = if is_fn { try call_func(mut sh, name, argv) } else { try builtin(mut sh, name, argv) }
         sh.shy = false
-        if r is .Err(.Exit(_)) && sh.bail { return r? }
+        if r is .Err(e) { if stuck(mut sh, e) is .Some(x) { fail x } }
         if scoped { close_scope(mut sh, special || sh.o.posix && is_posix_special(name)) }
         undo(mut sh, base)
         drop_procs(mut sh, mark)
         st = r?
         // born-0kk
-        if !is_fn { posix_end(sh, argv, st)? }
+        if !is_fn && st != 0 {
+            // What `eval` or `.` could not even read ends the shell under `set -e`, without the ERR trap.
+            if sh.grave >= 2 && sh.o.errexit && !sh.noerr {
+                sh.bail = true
+                fail .Exit(st)
+            }
+            posix_end(mut sh, argv, st)?
+        }
         sh.grave = 0
     } else {
         st = external(mut sh, s, name, argv, tail)?
@@ -1118,15 +1248,14 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
     // With functrace, entering the function counts as well.
     let r = if sh.o.functrace && sh.traps.contains_str("DEBUG") {
         try {
-            hook(mut sh, "DEBUG")?
-            exec(mut sh, own)?
+            let n = hook(mut sh, "DEBUG")?
+            if n != 0 && sh.debugging { n } else { exec(mut sh, own)? }
         }
     } else { try exec(mut sh, own) }
     if r is .Err(e) {
-        if e is .Return(n) { sh.last = n }
-        if e is .Exit(_) && sh.bail { fail e }
+        if stuck(mut sh, e) is .Some(x) { fail x }
     }
-    let hr = if sh.traps.is_empty() { Result<(), Ctl>.Ok(()) } else { try hook(mut sh, "RETURN") }
+    let hr = if sh.traps.is_empty() { Result<i32, Ctl>.Ok(0) } else { try hook(mut sh, "RETURN") }
     for t in outer { if !sh.traps.contains_str(t.0) { sh.traps.insert(t.0.clone(), t.1.clone()) } }
     sh.src = move from
     sh.line = line
@@ -1147,7 +1276,7 @@ priv fn call_func(mut sh: Sh, name: str, argv: Vec<str>) -> i32 needs { World } 
         let slot: Option<Cmd> = .Some(move own)
         sh.funcs.with_value_mut(i) { f => if f.gen == gen { if std.mem.replace(mut slot, .None) is .Some(c) { f.free.push(c.clone()) } } }
     }
-    hr?
+    let _ = hr?
     match r {
         .Ok(n) => n,
         .Err(e) => match e {
@@ -1220,7 +1349,7 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
         exec_child(mut sh, s, path, argv)
         return 0
     }
-    let pid = Sys.fork()
+    let pid = fork(mut sh)
     if pid < 0 { fork_failed(sh)? }
     // born-vih
     if pid > 0 { started(mut sh, pid) }
@@ -1252,7 +1381,7 @@ priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) nee
         good
     } catch { Ctl.Exit(_) => false, Ctl.Return(_) => false, Ctl.Discard(n) => {
         // born-0kk
-        Sys.exit_now(if n == 1 && sh.o.posix && sh.from_c { 127 } else { dropped(sh, n) })
+        Sys.exit_now(if n & ~EASY == 1 && sh.o.posix && sh.from_c { 127 } else { dropped(sh, n) })
         false
     }, Ctl.Break(_) => false, Ctl.Continue(_) => false }
     if !ok { Sys.exit_now(1) }
@@ -1689,7 +1818,29 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
     // born-0kk
     // The children keep their copies.
     let env = std.mem.replace(mut sh.env, [])
+    // The DEBUG trap for the parts of a pipeline runs here, before each starts.
+    let away: i32 = 0
     for i in 0..n {
+        let skip = false
+        if !sh.traps.is_empty() && sh.traps.contains_str("DEBUG") && !(i + 1 == n && inline) {
+            if cmds[i] is .Simple(s) {
+                sh.line = s.line
+                if !sh.in_trap { sh.cmd = s.txt.clone() }
+                skip = match try held(mut sh) {
+                    .Ok(b) => b,
+                    .Err(e) => match e {
+                        .Return(2) if sh.debugging => {
+                            away = if i + 1 == n && !pids.is_empty() { 127 } else { 2 }
+                            true
+                        },
+                        _ => {
+                            if prev >= 0 { let _ = Sys.close(prev) }
+                            fail e
+                        },
+                    },
+                }
+            }
+        }
         let p = FdPair { r: -1, w: -1 }
         if i + 1 < n { if (Sys.pipe(mut p) ?? -1) < 0 {
             warn(sh, "pipe error: Too many open files")
@@ -1704,11 +1855,20 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
             last_st = .Some(r?)
             break
         }
-        let pid = Sys.fork()
+        // born-0kk
+        if skip {
+            if prev >= 0 { let _ = Sys.close(prev) }
+            if p.w >= 0 { let _ = Sys.close(p.w) }
+            prev = p.r
+            continue
+        }
+        let pid = fork(mut sh)
         if pid < 0 { fork_failed(sh)? }
         // born-vih
         if pid > 0 { started(mut sh, pid) }
         if pid == 0 {
+            // born-0kk
+            sh.told = cmds[i] is .Simple(_)
             if sh.o.monitor {
                 let _ = Sys.setpgid(0, pg)
                 if sh.tty >= 0 && job.is_none() {
@@ -1737,7 +1897,13 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
     // born-0kk
     restore(mut sh, move env)
     if job is .Some(t) {
-        bg_job(mut sh, pg, pids, t.clone())
+        if !pids.is_empty() { bg_job(mut sh, pg, pids, t.clone()) }
+        if away != 0 { fail .Return(away) }
+        return 0
+    }
+    if pids.is_empty() && last_st.is_none() {
+        if away != 0 { fail .Return(away) }
+        sh.pipest = [0]
         return 0
     }
     let st = wait_fg(mut sh, pg, pids, sh.last_txt.clone())?
@@ -1748,6 +1914,8 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
     if sh.o.pipefail {
         for x in sh.pipest { if x != 0 { st = x } }
     }
+    // born-0kk
+    if away != 0 { fail .Return(away) }
     st
 }
 
@@ -1840,11 +2008,19 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt0: str) -> i32 needs { World } fails { C
         if cmds.len() > 1 { return pipe_all(mut sh, cmds, .Some(txt.clone()))? }
         return start_bg(mut sh, cmds[0], txt)?
     } }
-    let pid = Sys.fork()
+    // born-0kk
+    if !sh.traps.is_empty() && c is .Simple(s) {
+        sh.line = s.line
+        if !sh.in_trap { sh.cmd = s.txt.clone() }
+        if held(mut sh)? { return 0 }
+    }
+    let pid = fork(mut sh)
     if pid < 0 { fork_failed(sh)? }
     // born-vih
     if pid > 0 { started(mut sh, pid) }
     if pid == 0 {
+        // born-0kk
+        sh.told = c is .Simple(_)
         if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else { hush(mut sh, true) }
         run_child(mut sh, c, false)
     }
@@ -1891,7 +2067,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     let b = FdPair { r: 0, w: 0 }
     let _ = Sys.pipe(mut a) ?? 0
     let _ = Sys.pipe(mut b) ?? 0
-    let pid = Sys.fork()
+    let pid = fork(mut sh)
     if pid < 0 { fork_failed(sh)? }
     // born-vih
     if pid > 0 { started(mut sh, pid) }
@@ -1920,6 +2096,11 @@ priv fn exec_select(mut sh: Sh, name: str, words: Vec<Word>, has_in: bool, body:
     let list: Vec<str> = []
     if has_in { for w in words { expand_fields(mut sh, w, mut list)? } } else { list = args_all(sh.args) }
     if list.is_empty() { return 0 }
+    // born-0kk
+    if !sh.traps.is_empty() {
+        if !sh.in_trap { sh.cmd = "select $name in ${raw_words(words)}" }
+        if held(mut sh)? { return 0 }
+    }
     let v: i32 = 0
     let show = true
     sh.loops += 1
@@ -1941,7 +2122,8 @@ priv fn exec_select(mut sh: Sh, name: str, words: Vec<Word>, has_in: bool, body:
         // born-0kk
         if has_flag(sh, name, F_RO) {
             warn(sh, "$name: readonly variable")
-            if sh.o.posix { fail fatal_ctl(sh) }
+            if strict(sh) { fail fatal_ctl(sh) }
+            if sh.o.errexit { fail .Exit(1) }
             v = 1
             break
         }
@@ -2031,11 +2213,14 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 .Discard(n) if sh.subshell == 0 => {
                     // born-2li
                     // Ctrl-C at the prompt comes back to the prompt, `set -e` or not.
-                    if sh.o.errexit && n != 130 && n & TOP == 0 { fail .Exit(n & 255) }
+                    if sh.o.errexit && n != 130 && n & (TOP | EASY) == 0 { fail .Exit(n & 255) }
                     // born-oln
                     if n == FILE_END { fail .Discard(n) }
                     // born-0kk
-                    if n == 1 && sh.o.posix && !sh.o.interactive { fail fatal_ctl(sh) }
+                    if n & ~EASY == 1 && strict(sh) {
+                        if n != 1 && sh.from_c && !sh.starting { fail .Exit(127) }
+                        fail fatal_ctl(sh)
+                    }
                     if n & TOP != 0 && sh.nest > 0 { fail .Discard(n) }
                     st = n & 255
                     sh.last = st
@@ -2155,7 +2340,8 @@ priv fn place_set(mut sh: Sh, s: str, text: bool) -> bool needs { World } fails 
         if !assoc { k = "${subscript(mut sh, k)?}" }
         return elem(sh, n, k).is_some()
     }
-    lookup(mut sh, s).is_some()
+    // born-0kk
+    lookup(mut sh, s).is_some() || s is "BASH_ARGC" | "BASH_ARGV" && !sh.plain.contains(s)
 }
 
 priv fn unary(mut sh: Sh, op: u8, s: str) -> bool needs { World } fails { Ctl } {

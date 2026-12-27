@@ -640,12 +640,21 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
             // An interrupt that belonged to the last command must not cancel the next one.
             fetch_signals(mut sh)
             sh.pending.retain { s => s != 2 || sh.traps.contains_str("INT") }
+            // born-0kk
+            // What the last command sent has its trap now, not after the next line.
+            if !sh.pending.is_empty() { if (try poll_signals(mut sh)) is .Err(.Exit(n)) { return leave(mut sh, n) } }
             let last = sh.last
+            // born-0kk
+            let arg = sh.last_arg.clone()
+            let nag = sh.nag
             // For `fc` in PROMPT_COMMAND the last entry is a finished command, not the one running.
             let own = std.mem.replace(mut sh.hist_own, false)
             if get(sh, "PROMPT_COMMAND").is_some() { for pc in values(sh, "PROMPT_COMMAND") { let _ = guard(mut sh, pc) } }
             sh.hist_own = own
             sh.last = last
+            // born-0kk
+            sh.last_arg = arg
+            sh.nag = nag
         }
         let ps = get_or(sh, if text.is_empty() { "PS1" } else { "PS2" }, if text.is_empty() { "\\s-\\v\\$$ " } else { "> " })
         let shown = try { prompt_text(mut sh, ps, true)? } catch { Ctl.Exit(_) => "$$ ", Ctl.Return(_) => "$$ ", Ctl.Discard(_) => "$$ ", Ctl.Break(_) => "$$ ", Ctl.Continue(_) => "$$ " }
@@ -698,7 +707,6 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         }
         entry.push(text[seen..])
         let whole_text = std.mem.take(mut text)
-        if sh.nag > 0 { sh.nag -= 1 }
         // born-ule
         sh.hist_own = remember(mut sh, entry)
         if guard(mut sh, whole_text) is .Some(code) { return leave(mut sh, code) }

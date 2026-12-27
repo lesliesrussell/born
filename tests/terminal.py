@@ -49,6 +49,20 @@ THREE = 'p one\rp two a\rp three\r'
 
 # A case is the keys to type, or a pair of those and what born must record where bash is no model.
 GROUPS = {
+    # born-0kk
+    # What only a shell at a prompt does with errors, jobs, `exit` and `logout`.
+    'prompt': ('', '\r', [
+        'set -o posix; readonly r=0\rfor r in 1 2; do p $r; done; p a $?\r(eval "if"; p b $?); p c $?\r(. ./nofile; p d $?); p e $?\rx=$(eval "if"; echo f$?); p "$? $x"\r{ . ./nofile; p g $?; } | cat',
+        'set -o posix; readonly r=0\r(: </nofile; p n); p a $?\r(export r=1; p n); p b $?\r(if export r=1; then :; fi; p c); p d $?\r(set -Z; p n); p e $?\r(exec </nofile; p n); p f $?\r(exit x; p n); p g $?',
+        'sleep .05 & { sleep .3; p x; jobs | wc -l >&9; } 2>&9',
+        'sleep 9 & { kill $!; sleep .2; p x; for i in 1 2; do sleep .01; p $i; done; } 2>&9',
+        'sleep .05 & { sleep .3 && p x; p y; } 2>&9',
+        'sleep 9 &\rsleep .1; kill -STOP $!; sleep .3\rexit x\rp $?\rexit 1 2\rp $?\reval exit\rp $?\rkill -9 $!',
+        "PROMPT_COMMAND='true zz'\recho hi there\rp \"$_\"",
+        "trap 'p t' USR1\rkill -USR1 $$\rp a",
+        '"$BASH" --noprofile -l\rlogout 3\rp $?', '"$BASH" --noprofile -l\rtrap "exit" EXIT; false\rexit 5\rp $?', 'logout\rp $?',
+        "shopt -s extdebug; trap '[[ $BASH_COMMAND != \"p b\"* ]]' DEBUG\rp a\rp b\rp $?\rp b | cat\rp c",
+    ]),
     # File names that hold commands stay file names.
     'names': ('', '\r', [
         ('p "$HOME/odd/w' + CHECK, '<HOME/odd/wt\t`touch PWN`>\nEND\n'), ('p "odd/w' + CHECK, '<odd/wt\t`touch PWN`>\nEND\n'),

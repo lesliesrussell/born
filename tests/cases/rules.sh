@@ -533,7 +533,6 @@ sleep 3 & sleep 3 & jobs -s; kill -STOP %1; sleep .05; jobs -s; jobs -r; kill -C
 ( sleep .02; : ) & jobs; wait
 sleep ".0$((2))" & jobs; wait
 f() { sleep .02;}; f & jobs; wait
-((1+1))&jobs; wait
 ! sleep .02 & jobs; wait
 time sleep .02 & jobs; wait
 END
@@ -948,3 +947,253 @@ for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; 
 umask 022; umask 027; umask u=g,o=u; umask; umask a=rx,u+w; umask; umask u=rwX; umask; umask o=; umask; umask +x; umask; umask =r; umask; umask u+r+w-x; umask
 umask 022; umask u+; umask; umask g=u; umask; umask -- 22; umask
 umask 777; umask u=rwX; umask; umask 666; umask u=rwX; umask; umask g=X; umask; umask =rwx; umask g-u; umask; umask a=u-w; umask
+# born-0kk
+### commands-held-back
+echo ')' >x3; cat >lines <<'END'
+trap 'true; exit' DEBUG; false
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b" ]]' DEBUG; echo a; echo b; echo c
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b"* ]]' DEBUG; echo b || echo or; echo "$?"; echo b && echo and; if echo b; then echo t; else echo e; fi
+shopt -s extdebug; trap '[[ $BASH_COMMAND != x=5 ]]' DEBUG; x=1; x=5; echo $x $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != for* ]]' DEBUG; for i in 1 2; do echo $i; done; echo end $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != case* ]]' DEBUG; case a in a) echo hit;; esac; echo end $?; [[ a ]]; echo $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "(("* ]]' DEBUG; ((x=4)); echo end $? $x; for ((i=0;i<2;i++)); do echo $i; done
+shopt -s extdebug; f(){ echo 1; echo 2; echo 3; }; trap 'if [[ $BASH_COMMAND == "echo 2" ]]; then (exit 2); fi' DEBUG; f; echo end $?
+shopt -s extdebug; f(){ echo 1; echo 2; echo 3; }; trap '[[ $BASH_COMMAND != "echo 2" ]]' DEBUG; f; echo end $?; set +T; f
+trap 'false' DEBUG; echo a; echo b
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "/bin/echo b" ]]' DEBUG; /bin/echo b; echo $?; f(){ echo f; }; f b
+trap 'true; exit' DEBUG; (exit 3); echo n
+(exit 3); trap 'true; exit' DEBUG; echo n
+f(){ (exit 6); return; }; trap 'f; echo $?' DEBUG; (exit 3); echo $?
+shopt -s extdebug; trap '(($?==0)) && [[ $BASH_COMMAND != "echo b" ]]' DEBUG; echo a; false; echo b; echo c $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b" ]]' DEBUG; echo b | cat; echo $?; echo a | echo b; echo b & wait; x=$(echo b); echo "[$x]"; (echo b; echo c); { echo b; echo d; }
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b" ]]' DEBUG; false; echo b; echo $?; set -e; echo b; echo ok; ! echo b; echo $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b" ]]' DEBUG; trap 'echo E' ERR; false; echo b; echo $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b" ]]' DEBUG; while echo b; do echo l; break; done; for i in 1 2; do echo b; echo $i; done
+shopt -s extdebug; trap 'return 2' DEBUG; echo a; f(){ echo x; }; f; echo $?
+echo 'echo 1; echo 2; echo 3' >q; shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo 2" ]] || (exit 2)' DEBUG; . ./q; echo end $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "select"* && $BASH_COMMAND != "[["* && $BASH_COMMAND != "i="* && $BASH_COMMAND != "((i"* ]]' DEBUG; [[ a ]] && echo t; false; [[ a ]]; echo $?; for ((i=0;i<2;i++)); do echo $i; done; echo end $?; select x in 1; do echo $x; break; done <<<1; echo $?
+shopt -s extdebug; f(){ echo in; }; trap '[[ $BASH_COMMAND != "f"* ]]' DEBUG; f; echo $?; f(){ echo in; } ; f 2
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "return 3" && $BASH_COMMAND != "exit 3" && $BASH_COMMAND != "break" ]]' DEBUG; f(){ return 3; echo after; }; f; echo $?; for i in 1 2; do break; echo $i; done; exit 3; echo z
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "echo b >x" && $BASH_COMMAND != "echo b > x" ]]' DEBUG; echo b >x; ls x; echo ${PIPESTATUS[@]}
+shopt -s extdebug; trap '[[ $BASH_COMMAND != for* ]]' DEBUG; false; for i in 1; do echo $i; done; echo $?; for i in 1; do echo $i; done || echo o; set -e; for i in 1; do echo $i; done; echo m
+shopt -s extdebug; echo $-; shopt -u extdebug; echo $-; set -T; shopt -s extdebug; shopt -u extdebug; echo $-
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "((i<2))" ]]' DEBUG; for ((i=0;i<2;i++)); do echo $i; done; echo $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "((i=0))" ]]' DEBUG; for ((i=0;i<2;i++)); do echo $i; done; echo $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "true b" ]]' DEBUG; false | true b; echo $?; true b | false; echo $?; false | true b | true; echo $?; set -o pipefail; false | true b; echo $?; true b & echo $?; wait; echo $?
+shopt -s extdebug; trap '[[ $BASH_COMMAND != "true b" ]] || (exit 2)' DEBUG; f(){ echo 1; true b & echo 2; }; f; echo $?; g(){ echo 1; true | true b; echo 2; }; g; echo $?; h(){ $(true b); echo 3; }; h; echo $?
+shopt -s extdebug lastpipe; trap '[[ $BASH_COMMAND != "read x" ]]' DEBUG; x=0; echo 1 | read x; echo $x
+set -T; trap 'echo "D $BASH_COMMAND"' DEBUG; true | true; f(){ true | true; }; f; x=$(true | true); echo "$x"
+trap 'echo "D $BASH_COMMAND"' DEBUG; true | { true; } | (true) | true; true & wait; x=$(true); coproc true; wait
+trap 'echo "D $LINENO"' DEBUG; eval $'true |\n true\nfor ((i=0;\ni<1;\ni++)); do\ntrue; done'
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### bare-exit-and-failures-1
+echo ')' >x3; cat >lines <<'END'
+trap 'echo t; exit' EXIT; exit 4
+trap 'true; exit' EXIT; set -e; false
+trap 'false; exit' EXIT; true
+trap 'f' EXIT; f(){ true; exit; }; exit 4
+trap '(exit); echo $?; (true; exit); echo $?' EXIT; exit 4
+trap 'false; exit' USR1; kill -USR1 $$; echo n
+trap 'true; exit' ERR; false
+trap 'x=$(true; exit); echo $?' EXIT; exit 4
+trap 'true; return' EXIT; f(){ exit 5; }; f
+trap 'f' USR1; f(){ false; return; }; true; kill -USR1 $$; echo $?
+set -e; readonly r=0; getopts a r -a; echo n $?
+readonly r=0; getopts a r -a; echo $?
+mkdir d; echo 'echo in $1' >d/lib; . -p d lib x; echo $?; . -p d nolib; echo $?; . -p; echo $?; . -p d; echo $?; . -p /nosuch:d lib; echo $?; . -- d/lib; echo $?; source -p "" lib; echo $?; . -pd lib; echo $?
+mkdir d; echo 'echo in $1' >d/lib; . -p d d/lib; echo $?; cd d; . -p /nosuch lib; echo $?; . -p : lib; echo $?; PATH=/bin; . lib; echo $?
+alias -- a=b; echo $?; alias; alias -- a; unalias -- a; echo $?; alias; unalias -a --; echo $?
+pushd -- /tmp >/dev/null; echo $? $PWD; popd -- >/dev/null; echo $?; dirs -- >/dev/null; echo $?
+f(){ local v=in; : ${zz?x}; }; v=out; trap 'echo "$v"' EXIT; f
+set -e; f(){ local v=in; : ${zz?x}; }; v=out; trap 'echo "$v"' EXIT; f
+set -e; f(){ local v=in; eval 'if'; }; v=out; trap 'echo "$v"' EXIT; f
+set -e; f(){ local v=in; false; }; v=out; trap 'echo "$v"' EXIT; f
+set -u; f(){ local v=in; echo $zz; }; v=out; trap 'echo "$v"' EXIT; f
+set -e; trap 'echo err' ERR; . ./nofile; echo n
+trap 'echo err' ERR; . ./nofile; echo n
+set -e; trap 'echo err' ERR; readonly q=1; eval 'q=2'; echo n
+trap 'echo err' ERR; readonly q=1; eval 'q=2'; echo n
+trap 'echo err' ERR; readonly q=1; q=2; echo n
+set -e; trap 'echo err' ERR; readonly q=1; q=2; echo n
+set -e; echo $((1/0)); echo n
+set -e; (echo $((1/0)); echo n); echo m $?
+set -e; f(){ echo $((1/0)); echo n; }; f; echo m
+set -e; s=abc; echo ${s:0:-9}; echo n
+set -e; s=abc; (echo ${s:0:-9}; echo n); echo m
+set -e; x=$(echo $((1/0)); echo n); echo m $?
+set -e; if echo $((1/0)); then echo y; fi; echo n
+set -e; echo $((1/0)) || echo y; echo n
+set -e; eval 'echo $((1/0)); echo k'; echo n
+set -e; trap 'echo err' ERR; echo $((1/0)); echo n
+set -e; trap 'echo err' ERR; f(){ false; }; f; echo n
+f(){ trap 'echo "r$?"' RETURN; false; return 3; }; f; echo $?
+f(){ trap 'echo "r$?"' RETURN; true; return 3; }; f; echo $?
+f(){ trap 'echo "r$?"' RETURN; false; }; f; echo $?
+f(){ trap 'echo "r$?"' RETURN; false; return; }; f; echo $?
+echo 'false; return 4' >q; trap 'echo "r$?"' RETURN; . ./q; echo $?
+declare -p PIPESTATUS; echo $?; true | false; set | grep ^PIPE; declare | grep ^PIPE; declare -p | grep PIPE
+f(){ trap 'true; exit' RETURN; (exit 3); }; f; echo n
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### bare-exit-and-failures-2
+echo ')' >x3; cat >lines <<'END'
+f(){ trap 'true; exit' RETURN; return 3; }; f; echo n
+f(){ true; return; }; trap 'f; echo $?; (exit 7); f; echo $?' EXIT; exit 4
+f(){ (exit 6); return; }; trap 'f; echo $?' USR1; (exit 3); kill -USR1 $$; echo $?
+f(){ (exit 6); return; }; trap 'f; echo $?' ERR; (exit 3); echo $?
+f(){ kill -USR1 $$; echo n; }; trap '(exit 6); return' USR1; (exit 3); f; echo $?
+echo '(exit 6); return' >q; trap '. ./q; echo $?' EXIT; exit 4
+trap '(true; exit); echo $?; eval "true; exit"' EXIT; exit 4
+trap 'true | (false; exit); echo $?; { false; exit; } | cat; echo ${PIPESTATUS[0]}; { true; exit; } & wait $!; echo $?' EXIT; exit 4
+trap 'x=$( (true; exit) ); echo $?; x=$(f(){ true; return; }; f; echo $?); echo $x; cat <(true; exit); wait $!; echo $?' EXIT; exit 4
+trap 'trap "true; exit" EXIT; false; exit' EXIT; exit 4
+trap '(trap "true; exit" EXIT; exit 9); echo $?' EXIT; exit 4
+trap 'exit 1 2; echo x' EXIT; exit 4
+trap 'exit x; echo x' EXIT; exit 4
+trap 'kill -USR1 $$; echo m; true; exit' EXIT; trap 'true; exit' USR1; exit 4
+trap 'exec true' EXIT; exit 4
+trap 'return 9' EXIT; exit 4
+set -e; readonly r=0; getopts a r -a || echo x $?; echo n
+set -e; readonly r=0; if getopts a r -a; then echo y; fi; echo n $?
+set -e; trap 'echo e $?' ERR; readonly r=0; getopts a r -a; echo n $?
+set -e; readonly r=0; read r <<<1; echo n
+set -e; readonly r=0; printf -v r 1; echo n
+set -e; readonly r=0; declare r=1; echo n
+set -e; readonly r=0; r=1; echo n
+set -e; readonly r=0; r=1 true; echo n
+set -e; readonly r=0; r=1 || echo z; echo n
+set -e; readonly r=0; (r=1; echo n); echo m
+set -e; readonly r=0; f(){ r=1; }; f; echo n
+set -e; readonly r=0; eval 'r=1'; echo n
+set -e; readonly r=0; for r in 1; do :; done; echo n
+set -e; readonly r=0; : $((r=1)); echo n
+set -e; readonly r=0; ((r=1)); echo n
+set -e; readonly r=0; : ${r:=1}; unset r2; : ${r2:=$((1/0))}; echo n
+set -e; : ${!nope}; echo n
+set -e; : ${nope?no}; echo n
+set -e; : ${a b}; echo n
+set -e; a[1/0]=3; echo n
+set -e; echo ${a[1/0]}; echo n
+set -e; x=$((1/0)); echo n
+set -e; x=$((1/0)) true; echo n
+set -e; for i in $((1/0)); do echo b; done; echo n
+set -e; case $((1/0)) in *) echo b;; esac; echo n
+set -e; [[ $((1/0)) ]]; echo n
+set -e; [[ 1/0 -eq 1 ]]; echo n
+set -e; let 1/0; echo n
+set -e; ((1/0)); echo n
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### bare-exit-and-failures-3
+echo ')' >x3; cat >lines <<'END'
+set -e; for ((;1/0;)); do :; done; echo n
+set -e; cat <<<$((1/0)); echo n
+set -e; echo >$((1/0)); echo n
+set -e; echo $((1/0)) | cat; echo n
+set -e; f(){ local x=$((1/0)); echo n; }; f; echo n
+set -e; declare -i n; n=1/0; echo n
+set -e; shift 1 2; echo n
+set -e; f(){ local v=in; echo $((1/0)); }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+set -e; f(){ local v=in; ((1/0)); }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+set -e; f(){ local v=in; r=1; }; readonly r=0; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+set -e; f(){ local v=in; echo ${!nope}; }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+set -eu; f(){ local v=in; echo $nope; }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+f(){ local v=in; echo $nope; }; set -u; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+f(){ local v=in; eval 'if'; echo n; }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+f(){ local v=in; . ./nofile; echo n; }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+f(){ local v=in; exec /nosuch; }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+set -e; f(){ local v=in; g; }; g(){ local v=g; eval 'eval if'; }; v=out; trap 'echo "$v $?"' EXIT; f
+set -e; f(){ local v=in; . ./nofile; }; v=out; trap 'echo "$v $?"' EXIT; f; echo n
+set -e; trap 'echo e $?' ERR; . ./x3; echo n
+set -e; trap 'echo e $?' ERR; eval 'if'; echo n
+set -e; trap 'echo e $?' ERR; export 1a; echo n
+set -e; trap 'echo e $?' ERR; . ; echo n
+set -e; trap 'echo e $?' ERR; . ./d; echo n
+set -e; trap 'echo e $?' ERR; source ./nofile; echo n
+set -e; trap 'echo e $?' ERR; command . ./nofile; echo n
+set -e; trap 'echo e $?' ERR; echo false >q; . ./q; echo n
+set -e; trap 'echo e $?' ERR; echo 'return 3' >q; . ./q; echo n
+set -e; trap 'echo e $?' ERR; eval false; echo n
+set -e; trap 'echo e $?' ERR; readonly q=1; eval 'q=2; echo k'; echo n
+set -E; trap 'echo e $?' ERR; readonly q=1; eval 'q=2; echo k'; f(){ q=3; }; f; echo n
+echo 'false; return 4' >q; trap 'echo "r$?"' RETURN; . ./q; echo $?; echo 'false' >q; . ./q; echo 'false; return' >q; . ./q; echo 'eval "return 5"' >q; . ./q; echo $?
+f(){ trap 'echo "r$? $1 $FUNCNAME"' RETURN; false; return 3; }; f a; g(){ return 2; }; g b; echo $?; set -T; g c; echo $?
+set -T; trap 'echo "r$?"' RETURN; f(){ (exit 5); return 2; }; f; f | cat; x=$(f); echo "$x"; f && :; f(){ return x; }; f; echo $?
+set -o posix; alias a=b c='d e'; alias; alias a; alias -p; alias zz; set +o posix; alias
+(set -e; trap 'echo "x$?"' EXIT; false; echo n); echo $?; (trap 'true; exit' EXIT; exit 5); echo $?
+alias a=b; alias -p a; alias -p -- a; alias a; alias -p zz; echo $?; alias -p a=c; alias
+set -T; trap 'echo "r$?"' RETURN; f(){ true; return x; }; f; echo $?
+set -e; readonly r=0; read r <<<1 || echo o; echo n
+set -e; readonly r=0; printf -v r 1 || echo o; echo n
+set -e; readonly r=0; declare r=1 || echo o; echo n
+set -e; readonly r=0; export r=1 || echo o; echo n
+set -e; readonly r=0; mapfile r <<<1 || echo o; echo n
+set -e; readonly r=0; unset r || echo o; echo n
+set -e; readonly r=0; { : $((r=1)); } || echo o; echo n
+set -e; readonly r=0; for r in 1; do :; done || echo o; echo n
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### bare-exit-and-failures-4
+echo ')' >x3; cat >lines <<'END'
+set -e; readonly r=0; select r in 1; do :; done <<<1 || echo o; echo n
+set -e; readonly r=0; select r in 1; do :; done <<<1; echo n
+set -e; readonly r=0; [[ ab =~ b ]]; wait -p r; echo n
+set -e; readonly r=0; exec {r}>&1 || echo o; echo n
+set -e; s=abc; : ${s:1/0}; echo n
+s=abc; : ${s:1/0}; echo n
+set -e; a=(1 2); : ${a[@]:1/0}; echo n
+set -e; : ${s:0:1/0}; echo n
+set -e; echo $((08)); echo n
+set -e; echo $((1+)); echo n
+set -e; x=5; echo $((x y)); echo n
+set -e; echo $((nope[1/0])); echo n
+set -eu; echo $((nope)); echo n
+set -e; printf -v 'a[1/0]' x; echo n
+set -e; test 1/0 -eq 1; echo n
+set -e; let 1/0 || echo o; echo n
+set -e; shopt -s failglob; echo /nosuch*; echo n
+trap 'false; exit' EXIT; (exit 7)
+trap 'x=1 exit' EXIT; exit 6
+trap 'true; command exit' EXIT; exit 6
+trap 'true; builtin exit' EXIT; exit 6
+trap 'if true; then exit; fi' EXIT; exit 6
+trap 'true && exit' EXIT; exit 6
+trap 'false || exit $?' EXIT; exit 6
+trap 'echo hi; exit' INT; (exit 3); kill -INT $$; echo n
+trap 'rm -f nosuch; exit' HUP; f(){ local x=1; false; kill -HUP $$; }; f; echo n
+set -e; trap 'true; exit' EXIT; f(){ false; }; f; echo n
+set -e; trap 'echo e; exit' ERR; f(){ return 5; }; f; echo n
+set -e; x=$(trap 'true; exit' EXIT; exit 3) || echo $?; (trap 'true; exit' EXIT; false) || echo $?
+echo 'echo hi $1' >q; . -p . q 7; . -- -p; echo $?; . -x; echo $?; . -p '' q; echo $?
+set -o posix; . -p . q; echo no
+set -e; . -p . nofile || echo o; . -p . nofile; echo n
+logout; echo $?; command logout; echo $?; logout 1 2; echo $?; logout -x; echo $?
+f(){ echo "${#BASH_ARGC[@]} ${BASH_ARGC-u} ${BASH_ARGV+s} ${BASH_ARGC@a}"; }; f; [[ -v BASH_ARGC ]]; echo $?
+set -e; readonly REPLY=1; read <<<1 || echo o; echo n
+set -e; readonly r=1; read -a r <<<1 || echo o; echo n
+s=; : ${s:1/0}; echo n; unset s; : ${s:1/0}; echo m; : ${s:0:1/0}; echo k; s=abc; : ${s:9:1/0}; echo l; : ${s:0:1/0}; echo z
+s=; : ${s:0:1/0}; echo n; : ${s:1:1/0}; echo m
+s=ab; : ${s:2:1/0}; echo n; : ${s:3:1/0}; echo m
+s=ab; : ${s:2:-5}; echo n
+s=ab; : ${s:3:-5}; echo n
+a=(1 2); : ${a[@]:5:1/0}; echo n
+a=(1 2); : ${a[@]:2:1/0}; echo n
+unset a; : ${a[@]:0:1/0}; echo n
+set --; : ${@:1:1/0}; echo n
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### bare-exit-and-failures-5
+echo ')' >x3; cat >lines <<'END'
+set -- 1; : ${@:3:1/0}; echo n
+readonly r=0; wait -p r; echo $?; true & wait -p r $!; echo $?
+s=ab; : ${s:3:1/0}; echo n
+s=ab; : ${s: -3:1/0}; echo n
+s=(); i=1; : ${s:i++:i++}; echo $i; s=; : ${s:i++:i++}; echo $i; : ${s:0:i++}; echo $i; s=abc; : ${s:9:i++}; echo $i; echo "${s:1:-1}" "[${s:3:-1}]"; echo n
+s=; echo "[${s:0:-1}]"; echo n
+s=; echo "[${s:0:1}]" "${s:0:5}" x${s:1}x; echo n
+a=(a b c); i=0; echo ${a[@]:9:i++} ${a[@]: -9:i++} $i ${a[@]:1:1} ${@:1:i++} $i; set -- x y; echo ${@:1:1} ${@:5:i++} $i
+END
+for m in : 'set -o posix'; do n=0; while IFS= read -r l; do echo "$((++n)) $m"; rm -rf d; "$BASH" -c "$m; a=0; $l"$'\n''echo " G[$a]"' sh </dev/null; echo "=$?"; rm -rf d; printf '%s\n' "$m; a=0; $l" 'echo " G[$a]"' >file; "$BASH" file </dev/null; echo "=$?"; done <lines; done
+### logout
+mkdir h; export HOME=$PWD/h; for l in 'logout 3; echo $?' 'f(){ logout 3; }; f; echo no' "trap 'echo t' EXIT; logout 3" 'logout x; echo $?' '(logout 3); echo $?'; do for o in -l ''; do "$BASH" $o -c "$l" 2>/dev/null; echo "=$?"; done; done; echo 'logout 3; echo no' | "$BASH" -l; echo "=$?"

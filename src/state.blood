@@ -168,6 +168,16 @@ pub struct Sh {
     bail: bool
     /// The EXIT trap is running.
     leaving: bool
+    /// The signals that were blocked before a fork that holds them all back.
+    mask: Option<i32>
+    /// This is a subshell of an interactive shell.
+    prompted: bool
+    /// `set -e` is ending the shell, and functions give up their locals first.
+    unwind: bool
+    /// The status that a bare `exit` or `return` in the running trap stands for, and how deep in calls the trap started.
+    kept: Option<(i32, u64)>
+    /// The DEBUG trap has already run for the command of this child.
+    told: bool
     /// The child about to start is a `( .. )`.
     group: bool
     /// With extdebug: the positional parameters when it was turned on, for BASH_ARGV.
@@ -253,18 +263,24 @@ priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive { .Discard(1) } else if s
 priv const TOP: i32 = 512
 priv const MILD: i32 = 1024
 
+/// EASY: `set -e` lets it pass, as it does for errors in arithmetic.
+priv const EASY: i32 = 2048
+
+/// Do errors end a script as POSIX asks? Not at a prompt, nor in the subshells of one.
+priv fn strict(sh: Sh) -> bool { sh.o.posix && !sh.o.interactive && !sh.prompted }
+
 /// For errors that end the whole line, and with `-c` everything.
 priv fn top_ctl(sh: Sh, n: i32) -> Ctl { if sh.from_c && !sh.o.interactive && !sh.leaving { .Exit(1) } else { .Discard(n | TOP) } }
 
 /// The status of a child that ended with `Discard(n)`.
-priv fn dropped(sh: Sh, n: i32) -> i32 { if n == 1 && sh.o.posix && !sh.o.interactive { fatal(sh) } else if n & TOP != 0 { 1 } else { n & 255 } }
+priv fn dropped(sh: Sh, n: i32) -> i32 { if n & ~EASY == 1 && strict(sh) { fatal(sh) } else if n & TOP != 0 { 1 } else { n & 255 } }
 
 /// The number of an array element. A bad one is a worse error than a bad number elsewhere.
 priv fn subscript(mut sh: Sh, key: str) -> i64 needs { World } fails { Ctl } {
     match try arith(mut sh, key) {
         .Ok(n) => n,
         .Err(e) => match e {
-            .Discard(1) => { fail top_ctl(sh, 1) },
+            .Discard(n) if n & ~EASY == 1 => { fail top_ctl(sh, 1) },
             _ => { fail e },
         },
     }
@@ -608,7 +624,7 @@ priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
         },
         // born-0kk
         "BASH_ARGC" | "BASH_ARGV" => {
-            if sh.first.is_none() && n > 0 { return .None }
+            if sh.first.is_none() && n > 0 { return .Some(move out) }
             let all: Vec<Vec<str>> = []
             for i in 0..n { if sh.frames[n - 1 - i].given is .Some(g) { all.push(g.clone()) } }
             all.push(if sh.first is .Some(g) { g.clone() } else { args_all(sh.args) })
@@ -1006,6 +1022,11 @@ priv const MOVING: [str; 12] = [
     "LINENO", "RANDOM", "SECONDS", "SRANDOM"
 ]
 
+priv fn is_moving(name: str) -> bool {
+    for n in MOVING { if n == name { return true } }
+    false
+}
+
 /// A variable with its attributes, also one that the shell works out when asked.
 priv fn whole_var(sh: Sh, name: str) -> Option<Var> needs { World } {
     let flags: u32 = 0
@@ -1053,6 +1074,7 @@ priv fn listed_vars(sh: Sh) -> Vec<str> {
 /// The names of all variables, also those that change by themselves.
 priv fn all_vars(sh: Sh) -> Vec<str> {
     let names = listed_vars(sh)
+    if !in_func(sh) && !sh.vars.contains_str("FUNCNAME") && !sh.plain.contains("FUNCNAME") && !names.contains("FUNCNAME") { names.push("FUNCNAME") }
     for n in MOVING { if !sh.vars.contains_str(n) && !sh.plain.contains(n) { names.push(n.clone()) } }
     names.sort()
     names
@@ -1311,6 +1333,8 @@ priv fn shopt_set(mut sh: Sh, n: str, v: bool) {
     // born-0kk
     if n == "extdebug" {
         sh.debugging = v
+        sh.o.functrace = v
+        sh.o.errtrace = v
         if v && sh.first.is_none() { sh.first = .Some(args_all(sh.args)) }
     }
     match n {

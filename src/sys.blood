@@ -51,6 +51,9 @@ pub struct SigInfo { a: u64, who: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g
 
 pub extern service Sys {
     fn fork() -> i32 = "fork";
+    // born-0kk
+    /// The masks are 32 bits, in `r`.
+    fn sigprocmask(how: i32, set: FdPair, mut old: FdPair) -> i32 = "sigprocmask";
     fn execve(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
     fn waitpid(pid: i32, mut st: WaitStatus, opts: i32) -> i32 fails { std.os.Errno } = "waitpid";
     // born-suh

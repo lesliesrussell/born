@@ -179,7 +179,7 @@ priv fn mild(mut sh: Sh, s: str) -> i64 needs { World } fails { Ctl } {
     match try arith(mut sh, s) {
         .Ok(n) => n,
         .Err(e) => match e {
-            .Discard(1) => { fail .Discard(1 | MILD) },
+            .Discard(n) if n & ~EASY == 1 => { fail .Discard(n | MILD) },
             _ => { fail e },
         },
     }
@@ -685,6 +685,14 @@ priv fn char_at(s: str, n: u64) -> u64 {
     i
 }
 
+// born-0kk
+/// The length in `${a:1:2}`. It is only worked out when the offset is inside the value.
+priv fn span(mut sh: Sh, p: Param) -> i64 needs { World } fails { Ctl } {
+    if !p.has2 { return std.i64.MAX }
+    let e = expand_as(mut sh, p.arg2, P_TEXT, true)?
+    mild(mut sh, e)?
+}
+
 priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { World } fails { Ctl } {
     // born-1iy
     // Nothing to cut: the arithmetic does not run either.
@@ -692,25 +700,29 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         let any = sh.vars.get_view_str(deref(sh, g.name)) is .Some(x) && x.val is .Arr(arr) && !arr.cs.is_empty()
         if !any { return }
     }
-    let e1 = expand_as(mut sh, p.arg, P_TEXT, true)?
     // born-0kk
-    let off = mild(mut sh, e1)?
-    let len: i64 = std.i64.MAX
-    if p.has2 {
-        let e2 = expand_as(mut sh, p.arg2, P_TEXT, true)?
-        len = mild(mut sh, e2)?
+    if !g.multi && !g.set {
+        if q { add_quoted(mut a, "") }
+        return
     }
+    let e1 = expand_as(mut sh, p.arg, P_TEXT, true)?
+    let off = mild(mut sh, e1)?
     if g.multi {
         // born-od3
         // An indexed array counts from the subscript, not the position, and is not copied whole.
-        if g.name != "@" && g.name != "*" && sh.vars.get_view_str(deref(sh, g.name)) is .Some(var) && var.val is .Arr(arr) {
-            let lo = if off < 0 { off.wrapping_add(arr_next(arr)) } else { off }
-            if lo < 0 || lo > arr_next(arr).wrapping_sub(1) { return }
+        // born-0kk
+        let real = deref(sh, g.name)
+        let next: Option<i64> = .None
+        if g.name != "@" && g.name != "*" && sh.vars.get_view_str(real) is .Some(var) && var.val is .Arr(arr) { next = .Some(arr_next(arr)) }
+        if next is .Some(next) {
+            let lo = if off < 0 { off.wrapping_add(next) } else { off }
+            if lo < 0 || lo > next.wrapping_sub(1) { return }
+            let len = span(mut sh, p)?
             if len < 0 {
                 warn(sh, "$len: substring expression < 0")
-                fail .Discard(1 | MILD)
+                fail .Discard(1 | MILD | EASY)
             }
-            emit(mut a, g, arr_slice(arr, lo, len.to_u64()), q)
+            if sh.vars.get_view_str(real) is .Some(var) && var.val is .Arr(arr) { emit(mut a, g, arr_slice(arr, lo, len.to_u64()), q) }
             return
         }
         let v: Vec<str> = []
@@ -720,9 +732,10 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         let n = v.len().to_i64()
         let from = if off < 0 { off + n } else { off }
         if from < 0 || from > n { return }
+        let len = span(mut sh, p)?
         if len < 0 {
             warn(sh, "${std.text.show(len).trim()}: substring expression < 0")
-            fail .Discard(1 | MILD)
+            fail .Discard(1 | MILD | EASY)
         }
         let out: Vec<str> = []
         let i = from
@@ -735,19 +748,20 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
     }
     let s = g.vals[0].clone()
     let n = s.char_count().to_i64()
-    if n == 0 {
-        if q { add_quoted(mut a, "") }
-        return
-    }
     let from = if off < 0 { off + n } else { off }
     if from < 0 || from > n {
         if q { add_quoted(mut a, "") }
         return
     }
+    let len = span(mut sh, p)?
     let to = if len < 0 { n + len } else if len > n - from { n } else { from + len }
     if to < from {
         warn(sh, "$len: substring expression < 0")
-        fail .Discard(1 | MILD)
+        fail .Discard(1 | MILD | EASY)
+    }
+    if n == 0 {
+        if q { add_quoted(mut a, "") }
+        return
     }
     add_value(mut a, s[char_at(s, from.to_u64())..char_at(s, to.to_u64())].clone(), q)
 }
@@ -758,14 +772,20 @@ priv fn attrs(sh: Sh, name: str) -> str needs { World } {
     let .Some(v) = whole_var(sh, name) else { return s }
     if v.val is .Arr(_) { s.push("a") }
     if v.val is .Map(_) { s.push("A") }
-    if v.flags & F_INT != 0 { s.push("i") }
-    if v.flags & F_REF != 0 { s.push("n") }
-    if v.flags & F_RO != 0 { s.push("r") }
-    if v.flags & F_TRACE != 0 { s.push("t") }
-    if v.flags & F_EXPORT != 0 { s.push("x") }
-    if v.flags & F_CAP != 0 { s.push("c") }
-    if v.flags & F_LOWER != 0 { s.push("l") }
-    if v.flags & F_UPPER != 0 { s.push("u") }
+    "$s${flag_text(v.flags)}"
+}
+
+/// The letters of the attributes.
+priv fn flag_text(f: u32) -> str {
+    let s = ""
+    if f & F_INT != 0 { s.push("i") }
+    if f & F_REF != 0 { s.push("n") }
+    if f & F_RO != 0 { s.push("r") }
+    if f & F_TRACE != 0 { s.push("t") }
+    if f & F_EXPORT != 0 { s.push("x") }
+    if f & F_CAP != 0 { s.push("c") }
+    if f & F_LOWER != 0 { s.push("l") }
+    if f & F_UPPER != 0 { s.push("u") }
     s
 }
 
@@ -931,7 +951,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
     }
     // born-suh
     reap_any(mut sh)
-    let pid = Sys.fork()
+    let pid = fork(mut sh)
     if pid < 0 { fork_failed(sh)? }
     // born-vih
     if pid > 0 { started(mut sh, pid) }
@@ -978,7 +998,7 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
     let _ = Sys.pipe(mut p) ?? 0
     let mine = if input { p.r } else { p.w }
     let theirs = if input { p.w } else { p.r }
-    let pid = Sys.fork()
+    let pid = fork(mut sh)
     if pid < 0 { fork_failed(sh)? }
     // born-vih
     if pid > 0 { started(mut sh, pid) }

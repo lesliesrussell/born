@@ -67,10 +67,10 @@ require the same output and exit status. `just test-terminal` needs `python3` as
   Likewise a subscript inside an argument of `declare`, `unset` and the like (`unset "m[$k]"`, and also `read`, `printf -v`, `[ -v ]`) takes only `$name`
   and `${name}`; bash expands, and runs, everything in it. A key with an unmatched quote is taken as it is.
 - An `EXIT` trap set in `{ ..; } | cmd &` runs; in bash it doesn't.
-- `BASH_ARGC` and `BASH_ARGV` are always empty. `declare -p` knows only `BASH_ALIASES` and `BASH_CMDS` of the
-  variables that the shell makes up, such as `PIPESTATUS`.
-- A `DEBUG` trap does not fire for the commands of a pipeline, and a script is read whole before it runs, so
-  one that appends to itself does not see the addition.
+- `~` always follows `HOME`. In Homebrew's bash on macOS, `HOME=/x; echo ~` still prints the old directory.
+- A full `declare -p` lists variables that change by themselves, such as `RANDOM`, without a value; bash shows their
+  value once a script has used them. `set` also lists `BORN_VERSION` and `COMP_WORDBREAKS`.
+- A script is read whole before it runs, so one that appends to itself does not see the addition.
 - Processes that a `CHLD` trap starts itself don't set the trap off again.
 - Setting an `EXIT` or signal trap uses descriptors 1020 and 1021.
 - The wording of some error messages differs. Exit statuses should not.
