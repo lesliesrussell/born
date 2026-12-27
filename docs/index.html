@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- born-bw5 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>born: a bash-compatible shell written in Blood</title>
+<meta name="description" content="Runs your bash scripts, usually faster. Vi mode, programmable completion and fc, with no C and no readline.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="canonical" href="https://lesliesrussell.github.io/born/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="born">
+<meta property="og:url" content="https://lesliesrussell.github.io/born/">
+<meta property="og:title" content="born: a bash-compatible shell written in Blood">
+<meta property="og:description" content="Runs your bash scripts, usually faster. Vi mode, programmable completion and fc, with no C and no readline.">
+<meta property="og:image" content="https://lesliesrussell.github.io/born/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg">
+<link rel="preload" href="fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/anton.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><filter id="ink" x="-6%" y="-6%" width="112%" height="112%"><feTurbulence type="fractalNoise" baseFrequency=".03 .04" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.600" xChannelSelector="R" yChannelSelector="G"/></filter><filter id="stamp" x="-12%" y="-25%" width="124%" height="150%"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<div class="page">
+<nav class="corner" aria-label="Site"><a href="guide.html">guide</a><a href="guide.html#differences">differences</a><a href="https://github.com/lesliesrussell/born">GitHub</a></nav>
+<main>
+<header class="hero">
+  <h1 class="mark" style="margin:0" aria-label="born"><svg viewBox="4 0 24 31" aria-hidden="true"><path d="M16 .5C10.500 .5 5.500 10.500 5.500 19a10.500 11 0 0 0 21 0C26.500 10.500 21.500 .5 16 .5Z" fill="currentColor"/><path d="M4 18.500l5-4 4 5 4-5.500 4 5 3.500-4 4 3" fill="none" stroke="#0a0a0a" stroke-width="2.200"/></svg><b>BORN</b></h1>
+  <p class="lead">a <a class="stamp" href="#bash">bash-compatible</a> shell written in <a href="https://blood-lang.org/">Blood</a>.<br>
+  it runs your scripts, and it is <a class="stamp" href="#fast">usually faster</a>.<br>
+  <a class="stamp" href="#vi">vi mode</a>, <a class="stamp" href="#completion">completion</a> and <a class="stamp" href="#fc">fc</a> are built in.<br>
+  no C. no readline. and <a class="stamp" href="#tab">a safer tab key</a>.</p>
+  <p class="warn"><b>young, and macOS on Apple silicon only.</b> keep bash around, and read <a href="guide.html#differences">what differs</a> before you rely on it.</p>
+  <div id="start" data-tabs="How to start">
+    <div data-tab="build"><div class="box" data-copy><pre data-sh>git clone https://github.com/lesliesrussell/born
+cd born
+just build</pre></div></div>
+    <div data-tab="try"><div class="box" data-copy><pre data-sh>./build/born                        # a prompt
+./build/born script.sh one two      # a script
+./build/born -c 'echo $((6 * 7))'   # a line</pre></div></div>
+  </div>
+  <p class="links"><a href="guide.html">read the guide</a><a href="https://github.com/lesliesrussell/born">GitHub</a><a href="guide.html#install">what you need to build it</a></p>
+</header>
+
+<section class="band" id="fast">
+  <div class="rail"><h2>usually faster</h2>
+    <p><span class="stamp">6.0×</span> faster than bash at updating a 20,000-element array in random order.</p>
+    <p>of fifteen tasks, thirteen are faster, one is level and one is slower. all fifteen are here.</p>
+    <a href="guide.html#bench">run them yourself</a></div>
+  <div id="bench" data-tabs="Benchmarks">
+      <div data-tab="arrays"><div class="bars">
+        <div class="head"><span>task</span><span class="hot">born</span><span></span><span class="m hot">born</span><span class="n">bash 5.3</span></div>
+        <div><span>random updates</span><span class="bar"><i style="--w:17%"></i></span><span class="x">6.0× faster</span><span class="m">52 ms</span><span class="n">312 ms</span></div>
+        <div><span>map of 20,000 keys</span><span class="bar"><i style="--w:36%"></i></span><span class="x">2.8× faster</span><span class="m">24 ms</span><span class="n">68 ms</span></div>
+        <div><span>append 100,000</span><span class="bar"><i style="--w:40%"></i></span><span class="x">2.5× faster</span><span class="m">57 ms</span><span class="n">143 ms</span></div>
+        <div><span>walk backwards</span><span class="bar"><i style="--w:49%"></i></span><span class="x">2.0× faster</span><span class="m">30 ms</span><span class="n">60 ms</span></div>
+        <div><span>fill from the top</span><span class="bar"><i style="--w:100%"></i></span><span class="x even">16% slower</span><span class="m">37 ms</span><span class="n">32 ms</span></div>
+      </div></div>
+      <div data-tab="scripts"><div class="bars">
+        <div class="head"><span>task</span><span class="hot">born</span><span></span><span class="m hot">born</span><span class="n">bash 5.3</span></div>
+        <div><span>string edits</span><span class="bar"><i style="--w:29%"></i></span><span class="x">3.5× faster</span><span class="m">69 ms</span><span class="n">243 ms</span></div>
+        <div><span>count to 300,000</span><span class="bar"><i style="--w:36%"></i></span><span class="x">2.8× faster</span><span class="m">110 ms</span><span class="n">305 ms</span></div>
+        <div><span>fib 21, recursive</span><span class="bar"><i style="--w:37%"></i></span><span class="x">2.7× faster</span><span class="m">61 ms</span><span class="n">166 ms</span></div>
+        <div><span>case and glob match</span><span class="bar"><i style="--w:45%"></i></span><span class="x">2.2× faster</span><span class="m">55 ms</span><span class="n">122 ms</span></div>
+        <div><span>regex match</span><span class="bar"><i style="--w:80%"></i></span><span class="x">1.3× faster</span><span class="m">119 ms</span><span class="n">150 ms</span></div>
+      </div></div>
+      <div data-tab="files and programs"><div class="bars">
+        <div class="head"><span>task</span><span class="hot">born</span><span></span><span class="m hot">born</span><span class="n">bash 5.3</span></div>
+        <div><span>start and exit</span><span class="bar"><i style="--w:48%"></i></span><span class="x">2.1× faster</span><span class="m">3 ms</span><span class="n">7 ms</span></div>
+        <div><span>read 100,000 lines</span><span class="bar"><i style="--w:59%"></i></span><span class="x">1.7× faster</span><span class="m">203 ms</span><span class="n">345 ms</span></div>
+        <div><span>mapfile 100,000 lines</span><span class="bar"><i style="--w:83%"></i></span><span class="x">1.2× faster</span><span class="m">18 ms</span><span class="n">22 ms</span></div>
+        <div><span>1,000 $(..)</span><span class="bar"><i style="--w:90%"></i></span><span class="x">1.1× faster</span><span class="m">609 ms</span><span class="n">675 ms</span></div>
+        <div><span>300 programs</span><span class="bar"><i style="--w:100%"></i></span><span class="x even">level</span><span class="m">506 ms</span><span class="n">504 ms</span></div>
+      </div></div>
+    <p class="note">a full bar is bash's time; a shorter red one is better. median of 7 runs (25 for start and exit), each a new process, on an Apple M3 with macOS 27.2.1 and bash 5.3.3.</p>
+  </div>
+</section>
+
+<section class="band" id="bash">
+  <div class="rail"><h2>your bash, still</h2>
+    <p>associative arrays, namerefs, <code>[[ =~ ]]</code>, process substitution, <code>extglob</code>, traps, job control, <code>set -euo pipefail</code>.</p>
+    <p>every script test runs the same text in both shells and compares what comes out.</p>
+    <a href="guide.html#scripting">what works</a></div>
+  <div>
+    <div class="box" data-copy><pre data-sh data-run="log">set -euo pipefail
+declare -A seen
+
+while read -r _ level _; do
+    seen[$level]=$((${seen[$level]:-0} + 1))
+done < <(grep -v '^#' app.log)
+
+for level in "${!seen[@]}"; do
+    printf '%-6s %3d\n' "$level" "${seen[$level]}"
+done | sort -k2 -rn</pre></div>
+    <div class="proof">
+      <div><span><span class="stamp">231 of 231</span></span><p>script comparisons with bash give the same output and exit status.</p></div>
+      <div><span><span class="stamp">236 of 236</span></span><p>typed sessions pass: the same keys go to both shells on a real terminal. a few cases expect born's own answer, on purpose.</p></div>
+      <div><span><span class="stamp">513 of 513</span></span><p>shell scripts found on one Mac get the same verdict from <code>-n</code>, the syntax check.</p></div>
+      <div><span><span class="stamp">50 of 55</span></span><p>lines tried on real completion scripts complete alike. in four of the rest bash stops at a pager; one is redrawn differently.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="tab">
+  <div class="rail"><h2>a safer tab key</h2>
+    <p>a file name is only a name. but bash 5.3 can paste one onto your line unescaped, and then the name runs.</p>
+    <p>born escapes it. if it can't tell which quote you are in, it beeps instead of guessing.</p>
+    <a href="guide.html#safety">how born is careful</a></div>
+  <div>
+    <div class="row"><span>a file is called <span class="s">report`touch PWNED`.txt</span></span><button class="act" type="button" data-replay="hole" hidden>replay</button></div>
+    <div class="pair" id="hole">
+      <div class="term"><h3>bash 5.3.3</h3><pre><span data-at="0-0" hidden>$ ls "rep<span class="cur"> </span></span><span data-at="1">$ ls "report`touch PWNED`.txt"
+</span><span data-at="2">ls: report.txt: No such file or directory
+</span><span data-at="3">$ ls
+<span class="bad">PWNED</span>
+report`touch PWNED`.txt</span></pre></div>
+      <div class="term"><h3>born</h3><pre><span data-at="0-0" hidden>$ ls "rep<span class="cur"> </span></span><span data-at="1">$ ls "report\`touch PWNED\`.txt"
+</span><span data-at="2">report`touch PWNED`.txt
+</span><span data-at="3">$ ls
+report`touch PWNED`.txt</span></pre></div>
+    </div>
+    <p class="note">typed in both: <code>ls "rep</code>, Tab, Enter, then <code>ls</code>. bash ran the command hidden in the name and left a file called PWNED behind.</p>
+  </div>
+</section>
+
+<section class="band" id="vi">
+  <div class="rail"><h2>vi mode</h2>
+    <p>counts, operators, motions, <code>.</code> to repeat, <code>u</code> to undo, <code>/</code> to search history, <code>v</code> to open your editor.</p>
+    <a href="guide.html#vi">every key</a></div>
+  <div>
+    <div class="box"><pre data-sh>set -o vi</pre></div>
+    <div class="keys">
+      <div><kbd>Esc</kbd><pre>git comit -m fix parser test<span class="cur">s</span><small>into command mode</small></pre></div>
+      <div><kbd>0 w</kbd><pre>git <span class="cur">c</span>omit -m fix parser tests<small>to the start, then one word on</small></pre></div>
+      <div><kbd>c w commit Esc</kbd><pre>git commi<span class="cur">t</span> -m fix parser tests<small>change the word</small></pre></div>
+      <div><kbd>3 w</kbd><pre>git commit -m <span class="cur">f</span>ix parser tests<small>three words on</small></pre></div>
+      <div><kbd>d w</kbd><pre>git commit -m <span class="cur">p</span>arser tests<small>delete a word</small></pre></div>
+      <div><kbd>u</kbd><pre>git commit -m <span class="cur">f</span>ix parser tests<small>and take that back</small></pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="completion">
+  <div class="rail"><h2>completion that you can program</h2>
+    <p><code>complete</code>, <code>compgen</code> and <code>compopt</code>, as in bash. the scripts that git, docker and cargo ship load as they are.</p>
+    <a href="guide.html#completion">write your own</a></div>
+  <div>
+    <div class="box" data-copy><pre data-sh>_deploy() {
+    case $COMP_CWORD in
+        1) COMPREPLY=($(compgen -W "staging production" -- "$2")) ;;
+        *) COMPREPLY=($(compgen -W "--dry-run --force" -- "$2")) ;;
+    esac
+}
+complete -F _deploy deploy</pre></div>
+    <div class="term"><pre style="min-height:0">$ deploy pro<span class="stamp">tab</span>
+$ deploy production <span class="cur"> </span>
+$ deploy staging --<span class="stamp">tab</span> <span class="stamp">tab</span>
+--dry-run  --force</pre></div>
+  </div>
+</section>
+
+<section class="band" id="fc">
+  <div class="rail"><h2>fc, fix command</h2>
+    <p>run an old command again with one word changed, or open it in your editor first.</p>
+    <a href="guide.html#fc">more on fc</a></div>
+  <div class="term"><pre style="min-height:0">$ echo deploy staging
+deploy staging
+$ fc -s staging=production
+<span class="c">echo deploy production</span>
+deploy production
+$ fc -l
+1	 echo deploy staging
+2	 echo deploy production</pre></div>
+</section>
+
+<section class="band" id="inside">
+  <div class="rail"><h2>under the skin</h2>
+    <p>12,000 lines of Blood, one 1.4 MB binary, linked to nothing but the system library.</p>
+    <a href="guide.html#source">find your way around the source</a></div>
+  <div>
+    <p class="note" style="margin:0 0 18px"><code>break</code>, <code>return</code>, <code>exit</code> and Ctrl-C all have to leave through many layers of a shell. in born they are typed failures: a function that can be left that way says so, and the compiler checks who handles it.</p>
+    <div class="box"><pre><span class="k">pub enum</span> Ctl {
+    Break { n: u64 }, Continue { n: u64 }
+    Return { code: i32 }, Exit { code: i32 }, Discard { code: i32 }
+}
+
+<span class="k">priv fn</span> exec(<span class="k">mut</span> sh: Sh, c: Cmd) -> i32 <span class="k">needs</span> { World } <span class="k">fails</span> { Ctl }</pre></div>
+  </div>
+</section>
+</main>
+<footer class="end">
+<p>born is an independent project. it is not part of Blood, GNU bash or their makers. the look of this site is a nod to <a href="https://blood-lang.org/">blood-lang.org</a>.</p>
+<p><a href="guide.html">read the guide</a></p>
+</footer>
+</div>
+<script src="site.js"></script>
+</body>
+</html>

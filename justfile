@@ -28,6 +28,15 @@ test *args: build
 test-terminal *args: build
     python3 tests/terminal.py {{ args }}
 
+# born-bw5
+# Time born against GNU bash (pass names to choose, e.g. `just bench regex`)
+bench *args: build
+    python3 tests/bench.py {{ args }}
+
+# Preview the site in docs/ at http://localhost:8000
+site:
+    python3 -m http.server --bind 127.0.0.1 --directory docs 8000
+
 # Typecheck and lint
 lint:
     blood check

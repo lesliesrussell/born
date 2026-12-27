@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- born-bw5 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>born guide</title>
+<meta name="description" content="How to build, set up and use born: line editing, history, completion, scripting, and how it differs from bash.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="canonical" href="https://lesliesrussell.github.io/born/guide.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="born">
+<meta property="og:url" content="https://lesliesrussell.github.io/born/guide.html">
+<meta property="og:title" content="born guide">
+<meta property="og:description" content="How to build, set up and use born: line editing, history, completion, scripting, and how it differs from bash.">
+<meta property="og:image" content="https://lesliesrussell.github.io/born/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg">
+<link rel="preload" href="fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/anton.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><filter id="ink" x="-6%" y="-6%" width="112%" height="112%"><feTurbulence type="fractalNoise" baseFrequency=".03 .04" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.600" xChannelSelector="R" yChannelSelector="G"/></filter><filter id="stamp" x="-12%" y="-25%" width="124%" height="150%"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<div class="page">
+<nav class="corner" aria-label="Site" style="justify-content:space-between;align-items:center"><a class="mark" href="./" aria-label="born, front page"><svg viewBox="4 0 24 31" aria-hidden="true"><path d="M16 .5C10.500 .5 5.500 10.500 5.500 19a10.500 11 0 0 0 21 0C26.500 10.500 21.500 .5 16 .5Z" fill="currentColor"/><path d="M4 18.500l5-4 4 5 4-5.500 4 5 3.500-4 4 3" fill="none" stroke="#0a0a0a" stroke-width="2.200"/></svg><b>BORN</b></a><a href="https://github.com/lesliesrussell/born">GitHub</a></nav>
+<main class="guide">
+<nav class="toc" aria-label="Contents">
+<a href="#install">Build and install</a><a href="#run">Run it</a><a href="#setup">Set it up</a><a href="#editing">Line editing</a><a href="#vi">Vi mode</a><a href="#history">History</a><a href="#fc">fc</a><a href="#completion">Completion</a><a href="#scripting">Scripting</a><a href="#builtins">Builtins and options</a><a href="#safety">Safety</a><a href="#differences">Differences from bash</a><a href="#bench">Speed</a><a href="#source">Source and tests</a>
+</nav>
+<div class="doc">
+<h1>The born guide</h1>
+<p>born is a shell that aims to run what bash runs. If you know bash, most of this guide is a reminder. The parts worth reading first are <a href="#setup">Set it up</a>, because the startup files have other names, and <a href="#differences">Differences from bash</a>.</p>
+
+<section id="install">
+<h2>Build and install</h2>
+<p>You need a Mac with Apple silicon, <a href="https://blood-lang.org/">Blood</a> 0.0.23, and <a href="https://just.systems/">just</a>. There are no ready-made binaries yet.</p>
+<div class="box" data-copy><pre data-sh>git clone https://github.com/lesliesrussell/born
+cd born
+just build</pre></div>
+<p>That leaves one file, <code>build/born</code>. To put it on your path:</p>
+<div class="box" data-copy><pre data-sh>mkdir -p ~/.local/bin
+install -m 755 build/born ~/.local/bin/born</pre></div>
+<p>Use <code>install</code> again after each build. Copying over the file in place can make macOS refuse to start it.</p>
+<p>born is young. Try it in a terminal tab before you think about making it your login shell.</p>
+</section>
+
+<section id="run">
+<h2>Run it</h2>
+<div class="wide"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>born</code></td><td>Starts a prompt. Leave with <code>exit</code> or Ctrl-D.</td></tr>
+<tr><td><code>born script.sh a b</code></td><td>Runs a script with arguments.</td></tr>
+<tr><td><code>born -c 'text'</code></td><td>Runs the text.</td></tr>
+<tr><td><code>born -n script.sh</code></td><td>Checks the syntax and runs nothing.</td></tr>
+<tr><td><code>born -x script.sh</code></td><td>Prints each command before it runs.</td></tr>
+<tr><td><code>born -l</code></td><td>Starts as a login shell.</td></tr>
+<tr><td><code>born --norc</code></td><td>Starts without your <code>~/.bornrc</code>.</td></tr>
+<tr><td><code>born --rcfile file</code></td><td>Reads another file in its place.</td></tr>
+</table></div>
+<p>The options of <code>set</code> work here too, as in <code>born -eu script.sh</code>, and so do <code>-o option</code> and <code>-O shopt</code>.</p>
+<p>To make a script use born, start it with <code>#!/usr/bin/env born</code>. A script can tell where it runs: <code>BORN_VERSION</code> is set only in born. <code>BASH_VERSION</code> is set as well, to <code>5.3.0(1)-born</code>, so that scripts which look for bash carry on.</p>
+</section>
+
+<section id="setup">
+<h2>Set it up</h2>
+<p>born has files of its own and leaves yours for bash alone.</p>
+<div class="wide"><table>
+<tr><th>File</th><th>When it is read</th></tr>
+<tr><td><code>~/.bornrc</code></td><td>Each time a prompt starts.</td></tr>
+<tr><td><code>~/.born_profile</code></td><td>By a login shell, before <code>~/.bornrc</code>. Neither <code>/etc/profile</code> nor <code>~/.bash_profile</code> is read.</td></tr>
+<tr><td><code>~/.born_history</code></td><td>The commands you typed. <code>HISTFILE</code> names another file.</td></tr>
+<tr><td><code>$BASH_ENV</code></td><td>By scripts and <code>-c</code>, if it is set.</td></tr>
+</table></div>
+<p>A good first <code>~/.bornrc</code>:</p>
+<div class="box" data-copy><pre data-sh>PS1='\w \$ '
+set -o vi                     # leave out for emacs keys
+shopt -s globstar             # ** goes into directories
+alias ll='ls -la'
+
+# git's own completion, from Homebrew
+f=/opt/homebrew/etc/bash_completion.d/git-completion.bash
+[[ -r $f ]] && source "$f"</pre></div>
+<p>To share your setup with bash, source it from there: <code>source ~/.bashrc</code>. Lines that call <code>bind</code> are accepted and do nothing.</p>
+<h3>The prompt</h3>
+<p><code>PS1</code> is the prompt, <code>PS2</code> the one for unfinished commands, and <code>PROMPT_COMMAND</code> runs before each prompt. Variables and <code>$(..)</code> in them are expanded each time.</p>
+<div class="wide"><table>
+<tr><th>Escape</th><th>Stands for</th></tr>
+<tr><td><code>\w</code> <code>\W</code></td><td>The directory with <code>~</code> for home, or just its last part</td></tr>
+<tr><td><code>\u</code> <code>\h</code> <code>\H</code></td><td>User, short host name, full host name</td></tr>
+<tr><td><code>\$</code></td><td><code>$</code>, or <code>#</code> for root</td></tr>
+<tr><td><code>\t</code> <code>\T</code> <code>\A</code> <code>\@</code></td><td>The time: 24 hours, 12 hours, without seconds, with am or pm</td></tr>
+<tr><td><code>\d</code> <code>\D{format}</code></td><td>The date, or any <code>strftime</code> format</td></tr>
+<tr><td><code>\j</code> <code>\!</code></td><td>Number of jobs, number of this command</td></tr>
+<tr><td><code>\n</code> <code>\e</code> <code>\033</code></td><td>New line, escape character, a character by its octal code</td></tr>
+<tr><td><code>\[</code> <code>\]</code></td><td>Put these around colour codes, so that born can count the width</td></tr>
+</table></div>
+</section>
+
+<section id="editing">
+<h2>Line editing</h2>
+<p>These are the keys when vi mode is off.</p>
+<div class="wide"><table>
+<tr><th>Key</th><th>What it does</th></tr>
+<tr><td>Ctrl-A, Ctrl-E</td><td>Start and end of the line. Home and End work too.</td></tr>
+<tr><td>Ctrl-B, Ctrl-F</td><td>One character back or on, like the arrows</td></tr>
+<tr><td>Alt-B, Alt-F</td><td>One word back or on. Ctrl with an arrow works too.</td></tr>
+<tr><td>Ctrl-W, Alt-Backspace</td><td>Cut the word before the cursor</td></tr>
+<tr><td>Alt-D</td><td>Cut the word after it</td></tr>
+<tr><td>Ctrl-U, Ctrl-K</td><td>Cut to the start, or to the end</td></tr>
+<tr><td>Ctrl-Y</td><td>Put back what was cut</td></tr>
+<tr><td>Up, Down</td><td>Earlier and later commands. Ctrl-P and Ctrl-N work too.</td></tr>
+<tr><td>Ctrl-R</td><td>Search the history as you type. Again for an older match.</td></tr>
+<tr><td>Alt-.</td><td>Insert the last argument of the previous command</td></tr>
+<tr><td>Tab</td><td>Complete. Twice to list the choices.</td></tr>
+<tr><td>Ctrl-L</td><td>Clear the screen</td></tr>
+<tr><td>Ctrl-C, Ctrl-D</td><td>Give up the line. Leave the shell, on an empty line.</td></tr>
+</table></div>
+</section>
+
+<section id="vi">
+<h2>Vi mode</h2>
+<p>Turn it on with <code>set -o vi</code> and off with <code>set -o emacs</code>. A line starts in insert mode; Escape goes to command mode.</p>
+<div class="wide"><table>
+<tr><th>Keys</th><th>What they do</th></tr>
+<tr><td><code>h l 0 ^ $ |</code></td><td>Left, right, start, first word, end, column</td></tr>
+<tr><td><code>w b e W B E</code></td><td>By word. Capitals count anything up to a blank as one word.</td></tr>
+<tr><td><code>f F t T ; ,</code></td><td>To a character, just before it, and the same again</td></tr>
+<tr><td><code>%</code></td><td>To the matching bracket</td></tr>
+<tr><td><code>d c y</code></td><td>Delete, change or copy, with any motion: <code>dw</code>, <code>c2w</code>, <code>yt/</code>. Doubled, the whole line.</td></tr>
+<tr><td><code>D C Y S s x X</code></td><td>The short forms</td></tr>
+<tr><td><code>r R ~</code></td><td>Replace one character, overwrite, swap the case</td></tr>
+<tr><td><code>p P</code></td><td>Put back, after or before the cursor</td></tr>
+<tr><td><code>i a I A</code></td><td>Into insert mode</td></tr>
+<tr><td><code>.</code></td><td>Repeat the last change. A count takes the place of the old one: <code>3.</code></td></tr>
+<tr><td><code>u U</code></td><td>Undo one change, or all of them</td></tr>
+<tr><td><code>k j G</code></td><td>Earlier, later and oldest command. <code>12G</code> goes to number 12.</td></tr>
+<tr><td><code>/ ? n N</code></td><td>Search the history. A pattern that starts with <code>^</code> must match at the start.</td></tr>
+<tr><td><code>_</code></td><td>Append the last word of the previous command</td></tr>
+<tr><td><code>Tab = *</code></td><td>Complete, list the choices, insert all of them</td></tr>
+<tr><td><code>v</code></td><td>Open the line in <code>$VISUAL</code>, <code>$EDITOR</code> or vi, and run it when you leave</td></tr>
+<tr><td><code>#</code></td><td>Keep the line in the history as a comment</td></tr>
+</table></div>
+<p>Most commands take a count first, such as <code>3w</code> or <code>2dw</code>.</p>
+</section>
+
+<section id="history">
+<h2>History</h2>
+<p><code>history</code> lists what you typed. These bring parts of it back into a line:</p>
+<div class="wide"><table>
+<tr><th>Write</th><th>To get</th></tr>
+<tr><td><code>!!</code></td><td>The previous command, as in <code>sudo !!</code></td></tr>
+<tr><td><code>!$</code> <code>!*</code></td><td>Its last argument, or all of them</td></tr>
+<tr><td><code>!42</code> <code>!-2</code></td><td>Command number 42, or the one before the previous</td></tr>
+<tr><td><code>!make</code> <code>!?test?</code></td><td>The latest that starts with, or contains, the text</td></tr>
+<tr><td><code>!!:2</code></td><td>One word of a command, counted from 0</td></tr>
+<tr><td><code>^old^new^</code></td><td>The previous command with one change</td></tr>
+</table></div>
+<p>By default a command isn't kept if it starts with a blank or repeats the one before. <code>HISTCONTROL</code> changes that, <code>HISTSIZE</code> limits the number kept in memory, and <code>unset HISTFILE</code> stops the recording to disk. Changes such as <code>!!:s/a/b/</code> aren't supported.</p>
+</section>
+
+<section id="fc">
+<h2>fc</h2>
+<p><code>fc</code> is short for fix command. It works on commands you ran before, chosen by number, by distance (<code>-2</code>) or by how they start.</p>
+<div class="wide"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>fc</code></td><td>Opens the previous command in your editor, then runs what you saved</td></tr>
+<tr><td><code>fc 10 14</code></td><td>The same for commands 10 to 14</td></tr>
+<tr><td><code>fc -e nano</code></td><td>With another editor</td></tr>
+<tr><td><code>fc -s</code></td><td>Runs the previous command again as it is</td></tr>
+<tr><td><code>fc -s old=new make</code></td><td>Runs the latest that starts with <code>make</code>, with one text changed for another</td></tr>
+<tr><td><code>fc -l</code></td><td>Lists the last 16. Add <code>-n</code> to leave out the numbers and <code>-r</code> to put the newest first.</td></tr>
+</table></div>
+<p>The editor is <code>$FCEDIT</code>, <code>$VISUAL</code>, <code>$EDITOR</code> or vi, whichever is set first. If the editor fails, or you save an empty file, nothing runs.</p>
+</section>
+
+<section id="completion">
+<h2>Completion</h2>
+<p>Tab completes commands, files, directories, <code>~users</code> and variables without any setup. Completion scripts written for bash usually load as they are, with <code>source</code>.</p>
+<h3>A list of words</h3>
+<div class="box" data-copy><pre data-sh>complete -W "start stop restart status" service</pre></div>
+<h3>A function</h3>
+<p>born calls the function with the command, the word being typed and the word before it. The function puts its answers in <code>COMPREPLY</code>. The whole line is in <code>COMP_WORDS</code>, and <code>COMP_CWORD</code> is the place of the word being typed.</p>
+<div class="box" data-copy><pre data-sh>_deploy() {
+    case $COMP_CWORD in
+        1) COMPREPLY=($(compgen -W "staging production" -- "$2")) ;;
+        *) COMPREPLY=($(compgen -W "--dry-run --force" -- "$2")) ;;
+    esac
+}
+complete -F _deploy deploy</pre></div>
+<p>To see what a function would offer without pressing Tab, ask <code>compgen</code>:</p>
+<div class="box"><pre data-sh data-run>compgen -W "staging production" -- pro</pre><pre class="out">production</pre></div>
+<h3>Useful options</h3>
+<div class="wide"><table>
+<tr><th>Option</th><th>What it does</th></tr>
+<tr><td><code>-f</code> <code>-d</code> <code>-u</code> <code>-v</code></td><td>Offer files, directories, users or variables. <code>-A</code> takes the longer names, such as <code>-A function</code>.</td></tr>
+<tr><td><code>-X '!*.pdf'</code></td><td>Leave out what matches. With <code>!</code>, leave out the rest.</td></tr>
+<tr><td><code>-P</code> <code>-S</code></td><td>Put text before or after each answer</td></tr>
+<tr><td><code>-o nospace</code></td><td>Add no blank after the answer</td></tr>
+<tr><td><code>-o filenames</code></td><td>Treat the answers as file names: quote them, and add <code>/</code> to directories</td></tr>
+<tr><td><code>-o default</code></td><td>Offer files when the function has no answer</td></tr>
+<tr><td><code>-D</code> <code>-E</code> <code>-I</code></td><td>For commands without a rule, for an empty line, and for the command word itself</td></tr>
+<tr><td><code>-p</code> <code>-r</code></td><td>Print the rules, or remove them</td></tr>
+</table></div>
+<p>A function can change its options as it goes with <code>compopt</code>. Ctrl-C stops one that takes too long.</p>
+</section>
+
+<section id="scripting">
+<h2>Scripting</h2>
+<p>born has the language of bash 5: pipelines and lists, <code>if</code>, <code>for</code>, <code>while</code>, <code>until</code>, <code>case</code>, <code>select</code>, functions, subshells, coprocesses, <code>[[ ]]</code>, <code>(( ))</code>, here-documents and here-strings. The examples below print the same in both shells.</p>
+<h3>Arrays and maps</h3>
+<div class="box"><pre data-sh data-run>files=(notes.md "my plan.txt" todo.md)
+files+=(done.md)
+echo "${#files[@]} files, the last is ${files[-1]}"
+printf '%s\n' "${files[@]:1:2}"
+
+declare -A port=([http]=80 [https]=443)
+echo "https is ${port[https]}"</pre><pre class="out">4 files, the last is done.md
+my plan.txt
+todo.md
+https is 443</pre></div>
+<p>Arrays may have gaps. Filling, shifting and slicing stay quick with tens of thousands of elements.</p>
+<h3>Changing text</h3>
+<div class="box"><pre data-sh data-run>path=/srv/site/index.html
+echo "${path##*/}"           # without the directories
+echo "${path%.*}"            # without the ending
+echo "${path/site/blog}"     # one text for another
+name=ada; echo "${name^}"    # a capital first
+echo "${missing:-nothing}"   # when it isn't set</pre><pre class="out">index.html
+/srv/site/index
+/srv/blog/index.html
+Ada
+nothing</pre></div>
+<h3>Matching</h3>
+<div class="box"><pre data-sh data-run>line="error 404 at /home"
+if [[ $line =~ ^error\ ([0-9]+)\ at\ (.*)$ ]]; then
+    echo "code ${BASH_REMATCH[1]}, page ${BASH_REMATCH[2]}"
+fi
+
+shopt -s extglob
+case report.txt in
+    *.@(txt|md)) echo "a text file" ;;
+esac</pre><pre class="out">code 404, page /home
+a text file</pre></div>
+<h3>Reading lines</h3>
+<div class="box"><pre data-sh data-run>while IFS=: read -r user _ id _; do
+    echo "$user is $id"
+done &lt;&lt;'END'
+ada:x:501:staff
+alan:x:502:staff
+END
+
+mapfile -t lines &lt; &lt;(printf 'one\ntwo\n')
+echo "${#lines[@]} lines"</pre><pre class="out">ada is 501
+alan is 502
+2 lines</pre></div>
+<h3>Stopping on errors, and cleaning up</h3>
+<div class="box"><pre data-sh data-run>(
+    set -euo pipefail
+    trap 'echo "cleaning up"' EXIT
+    echo "working"
+    false
+    echo "never printed"
+)
+echo "status $?"</pre><pre class="out">working
+cleaning up
+status 1</pre></div>
+</section>
+
+<section id="builtins">
+<h2>Builtins and options</h2>
+<p>These commands are part of the shell. <code>help</code> prints the list.</p>
+<p class="words"><code>.</code> <code>:</code> <code>[</code> <code>alias</code> <code>bg</code> <code>bind</code> <code>break</code> <code>builtin</code> <code>caller</code> <code>cd</code> <code>command</code> <code>compgen</code> <code>complete</code> <code>compopt</code> <code>continue</code> <code>declare</code> <code>dirs</code> <code>disown</code> <code>echo</code> <code>enable</code> <code>eval</code> <code>exec</code> <code>exit</code> <code>export</code> <code>false</code> <code>fc</code> <code>fg</code> <code>getopts</code> <code>hash</code> <code>help</code> <code>history</code> <code>jobs</code> <code>kill</code> <code>let</code> <code>local</code> <code>logout</code> <code>mapfile</code> <code>popd</code> <code>printf</code> <code>pushd</code> <code>pwd</code> <code>read</code> <code>readarray</code> <code>readonly</code> <code>return</code> <code>set</code> <code>shift</code> <code>shopt</code> <code>source</code> <code>suspend</code> <code>test</code> <code>times</code> <code>trap</code> <code>true</code> <code>type</code> <code>typeset</code> <code>ulimit</code> <code>umask</code> <code>unalias</code> <code>unset</code> <code>wait</code></p>
+<p><code>bind</code> is accepted and does nothing. <code>suspend</code> reports an error.</p>
+<h3>set -o</h3>
+<p>The ones you are most likely to want:</p>
+<div class="wide"><table>
+<tr><th>Option</th><th>What it does</th></tr>
+<tr><td><code>errexit</code>, <code>-e</code></td><td>Stop at the first command that fails</td></tr>
+<tr><td><code>nounset</code>, <code>-u</code></td><td>Treat an unset variable as an error</td></tr>
+<tr><td><code>pipefail</code></td><td>A pipeline fails if any part of it does</td></tr>
+<tr><td><code>xtrace</code>, <code>-x</code></td><td>Print commands as they run</td></tr>
+<tr><td><code>noclobber</code>, <code>-C</code></td><td>Don't let <code>&gt;</code> overwrite a file. <code>&gt;|</code> still does.</td></tr>
+<tr><td><code>noglob</code>, <code>-f</code></td><td>Leave <code>*</code> and <code>?</code> alone</td></tr>
+<tr><td><code>vi</code>, <code>emacs</code></td><td>The editing keys</td></tr>
+</table></div>
+<h3>shopt</h3>
+<div class="wide"><table>
+<tr><th>Option</th><th>What it does</th></tr>
+<tr><td><code>extglob</code></td><td>Patterns such as <code>@(a|b)</code> and <code>!(c)</code></td></tr>
+<tr><td><code>globstar</code></td><td><code>**</code> matches through directories</td></tr>
+<tr><td><code>nullglob</code>, <code>failglob</code></td><td>A pattern without a match becomes nothing, or an error</td></tr>
+<tr><td><code>dotglob</code></td><td><code>*</code> matches hidden files as well</td></tr>
+<tr><td><code>nocaseglob</code>, <code>nocasematch</code></td><td>Ignore the case in file names, or in <code>case</code> and <code>[[ ]]</code></td></tr>
+<tr><td><code>lastpipe</code></td><td>Run the last part of a pipeline in this shell</td></tr>
+<tr><td><code>inherit_errexit</code></td><td><code>$(..)</code> keeps <code>set -e</code></td></tr>
+</table></div>
+<p><code>set -o</code> and <code>shopt</code> alone print every option and its state. A few that bash scripts set are accepted without any effect, <code>autocd</code> among them.</p>
+</section>
+
+<section id="safety">
+<h2>Safety</h2>
+<p>born refuses to run some text that bash runs without asking.</p>
+<h3>Names completed with Tab</h3>
+<p>A name you complete is escaped for the quotes the cursor is in. born reads the whole command so far, earlier lines included, to find out which those are. When it can't be sure, Tab beeps and the line stays as it was. That happens inside nested quotes such as <code>"$(cmd "x</code> and after a here-document.</p>
+<p>One gap is known. In a line with an escaped blank just before <code>#</code>, and a quote left open into the next line, a completed name can still run. bash has the same one.</p>
+<h3>Commands hidden in subscripts</h3>
+<p>In bash, arithmetic runs a command that it finds in the value of a variable:</p>
+<div class="box"><pre data-sh>input='b[$(rm -rf ~/work)]'   # imagine this came from a file
+((input))                     # bash runs it. born reports an error</pre></div>
+<p>The same goes for a subscript given to <code>declare</code>, <code>unset</code> and the like as text. born fills in <code>$name</code> and <code>${name}</code> there and nothing else.</p>
+<p>This is no sandbox. A script still does whatever it says.</p>
+</section>
+
+<section id="differences">
+<h2>Differences from bash</h2>
+<h3>Where it runs</h3>
+<ul>
+<li>Only macOS on Apple silicon.</li>
+</ul>
+<h3>In scripts</h3>
+<ul>
+<li>Values are UTF-8 text. Bytes that aren't valid UTF-8 are replaced when they pass through a variable, a command substitution or a file name. Data in pipes and files is never touched.</li>
+<li>Associative arrays keep the order in which you added keys. bash's order is arbitrary.</li>
+<li><code>IFS</code> splits only on single-byte characters.</li>
+<li>Commands hidden in arithmetic and subscripts don't run. See <a href="#safety">Safety</a>.</li>
+<li>With <code>set -u</code>, arithmetic on a map entry that isn't set, as in <code>((count[$key] += 1))</code>, counts from 0. bash reports an unbound variable.</li>
+<li><code>declare -f</code> and <code>type</code> print a function as it was written, not in a new layout.</li>
+<li><code>$!</code> after <code>a | b &amp;</code> is a shell that waits for the pipeline, not its last command.</li>
+<li>A <code>DEBUG</code> trap does not fire for the commands of a pipeline.</li>
+<li>A script is read whole before it runs, so one that appends to itself doesn't see the addition.</li>
+<li>An <code>EXIT</code> or signal trap uses descriptors 1020 and 1021.</li>
+<li>The wording of some error messages differs. Exit statuses should not.</li>
+</ul>
+<h3>At the prompt</h3>
+<ul>
+<li>An <code>INT</code> trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line you are typing. With <code>set -e</code>, Ctrl-C at a plain command such as <code>sleep 5</code> leaves the shell running; bash exits.</li>
+<li>If the editor that vi's <code>v</code> opens fails, the line stays for editing. bash drops it.</li>
+<li><code>fc</code> refuses a number beyond the end of the history. What you edited becomes one history entry, and the <code>fc</code> line stays in the history file as well.</li>
+<li>After a line that ends in a backslash, completion knows the whole command. <code>&lt;(..)</code> counts as one word, <code>@</code> does not split words, long lists have no pager, and <code>-o fullquote</code> has no effect. The target of a redirection completes as a file, and <code>complete</code> prints rules in the order you made them.</li>
+<li><code>read -e</code> is plain <code>read</code>.</li>
+</ul>
+<h3>Not there</h3>
+<ul>
+<li>Restricted mode, <code>/dev/tcp</code>, mail checking, <code>autocd</code>, <code>%1</code> as a command, <code>TMOUT</code>, <code>PS0</code> and <code>set -t</code>.</li>
+<li>Undo and transpose with emacs keys, and history changes such as <code>!!:s/a/b/</code>.</li>
+</ul>
+<p>Found another one? <a href="https://github.com/lesliesrussell/born/issues">Report it</a> with the script and what each shell prints.</p>
+</section>
+
+<section id="bench">
+<h2>Speed</h2>
+<p>The figures on the <a href="./#fast">front page</a> come from a script in the repository. It runs each task in both shells in turn, checks that they print the same, and shows the middle time of several runs. It takes about a minute.</p>
+<div class="box" data-copy><pre data-sh>just bench</pre></div>
+<p>Starting other programs costs the same in any shell, so a script that mostly does that won't get faster. One case is slower than bash: filling an array from its highest index down. Reading one argument at a time with <code>${@:i:1}</code> copies the whole list each time, so loop with <code>for</code> or <code>shift</code> when there are thousands.</p>
+</section>
+
+<section id="source">
+<h2>Source and tests</h2>
+<div class="wide"><table>
+<tr><th>File</th><th>What is in it</th></tr>
+<tr><td><code>src/parse.blood</code></td><td>The parser: one complete command at a time, straight from the text</td></tr>
+<tr><td><code>src/ast.blood</code></td><td>The syntax tree</td></tr>
+<tr><td><code>src/expand.blood</code></td><td>Word expansion</td></tr>
+<tr><td><code>src/pattern.blood</code></td><td>Pattern matching and file names</td></tr>
+<tr><td><code>src/arith.blood</code></td><td>Arithmetic</td></tr>
+<tr><td><code>src/state.blood</code></td><td>Variables, arrays, scopes and options</td></tr>
+<tr><td><code>src/exec.blood</code></td><td>Running commands: redirections, pipelines, jobs, traps</td></tr>
+<tr><td><code>src/builtins.blood</code>, <code>fc.blood</code></td><td>Builtin commands</td></tr>
+<tr><td><code>src/edit.blood</code>, <code>vi.blood</code></td><td>Prompt, line editor, history, vi keys</td></tr>
+<tr><td><code>src/complete.blood</code></td><td>Completion</td></tr>
+<tr><td><code>src/sys.blood</code></td><td>Every call to the system library</td></tr>
+</table></div>
+<p>The tests compare born with a real bash 5, which must be on your path.</p>
+<div class="wide"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>just test</code></td><td>Unit tests, then every snippet in <code>tests/cases</code> under both shells</td></tr>
+<tr><td><code>just test heredoc</code></td><td>Only the snippets whose name matches. Add <code>-v</code> to see more.</td></tr>
+<tr><td><code>just test-terminal</code></td><td>The same keys typed into both shells. Needs <code>python3</code>.</td></tr>
+<tr><td><code>just check</code></td><td>Everything, with the type checker and linter</td></tr>
+</table></div>
+<p>To add a test, write <code>### name</code> and a few lines of script in a file under <code>tests/cases</code>. There is nothing to fill in: bash provides the expected answer.</p>
+</section>
+</div>
+</main>
+<footer class="end">
+<p>born is an independent project. it is not part of Blood, GNU bash or their makers. the look of this site is a nod to <a href="https://blood-lang.org/">blood-lang.org</a>.</p>
+<p><a href="./">back to the front page</a></p>
+</footer>
+</div>
+<script src="site.js"></script>
+</body>
+</html>
