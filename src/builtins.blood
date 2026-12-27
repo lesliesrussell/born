@@ -1925,7 +1925,11 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         let order: Vec<str> = ["EXIT"]
         for n in 1..=31i32 { order.push(sig_name(n)) }
         order.append_move(["DEBUG", "ERR", "RETURN"])
-        for n in 1..=31i32 { if n != 9 && n != 17 && !sh.traps.contains_str(sig_name(n)) && deaf_to(mut sh, n) { sh.traps.insert(sig_name(n), "") } }
+        for n in 1..=31i32 { if n != 9 && n != 17 && !sh.traps.contains_str(sig_name(n)) && deaf_to(mut sh, n) {
+            sh.traps.insert(sig_name(n), "")
+            // born-b7o
+            if !sh.was.is_empty() { sh.was.insert(sig_name(n), "") }
+        } }
         for k in order {
             if !want.is_empty() {
                 let ok = false

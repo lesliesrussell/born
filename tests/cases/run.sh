@@ -102,3 +102,6 @@ echo nosuch >g; echo 'h() { nosuch; }' >h; echo 'echo )' >i; printf '. ./g\n. ./
 # born-oln
 ### rcfile-goes-on-after-errors
 printf 'echo ${x?bad}\necho next\nreadonly q=1; q=2\necho next2\n' >rc; echo 'echo in' | "$BASH" --rcfile rc -i 2>/dev/null | grep -v '^exit'
+# born-b7o
+### trap-p-ignored-at-start
+for s in INT 'INT QUIT TERM'; do "$BASH" -c "trap '' $s; exec \"$BASH\" -c 'trap \"\" HUP; (trap -p); trap \"echo a\" USR1; (trap -p); x=\$(trap -p); echo \"\$x\"; trap -p | cat; (trap \"echo b\" USR2; trap -p; (trap -p)); trap -p'"; done
