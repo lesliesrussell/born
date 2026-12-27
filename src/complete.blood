@@ -374,7 +374,10 @@ priv fn lex_step(mut l: Lex, s: str, i: u64) -> u64 {
         return next
     }
     if c == '`' {
-        if top == '`' { let _ = l.open.try_pop() } else {
+        if top == '`' {
+            let _ = l.open.try_pop()
+            l.esc = (next, false)
+        } else {
             if lex_in(l, '`') { l.bad = true }
             l.open.push((c, i))
         }
@@ -397,7 +400,12 @@ priv fn lex_step(mut l: Lex, s: str, i: u64) -> u64 {
             if top == '(' {
                 // The `)` of a `case` pattern closes nothing.
                 if s[l.open[l.open.len() - 1].1..i].contains("case") { l.bad = true }
+                // born-3ol
+                // `#` goes on the word after `$(..)` and `<(..)`, and starts a comment after `( .. )`.
+                let at = l.open[l.open.len() - 1].1
+                let b = if at == 0 { ' ' } else { s.byte(at - 1) }
                 let _ = l.open.try_pop()
+                if b == '$' || b == '<' || b == '>' { l.esc = (next, false) } else if !lex_start(l, s, at) && next < s.len() && s.byte(next) == '#' { l.bad = true }
             }
         },
         '}' => { if top == '{' { let _ = l.open.try_pop() } },

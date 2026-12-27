@@ -197,3 +197,6 @@ declare -A m=([-1]=q); echo ${m[-1]} ${m[-2]} ${#m[-1]}
 f() { echo "${FUNCNAME[-1]}${FUNCNAME[-9]}"; }; f; echo ${PIPESTATUS[-5]}
 a=(1); f() { local -n r=a; echo "${r[-5]}"; }; f
 END
+# born-376
+### nounset-element-length
+for s in 'a=(1); echo ${#a[5]}; declare -A m=([x]=1); echo ${#m[zz]} ${#m[x]}' 'echo ${#zz[1]}' 'declare -a a; echo ${#a[5]}'; do "$BASH" -c "set -u; $s; echo ok" 2>/dev/null; echo "= $?"; done

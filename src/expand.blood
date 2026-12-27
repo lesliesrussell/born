@@ -402,17 +402,19 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         return
     }
     // born-376
-    if p.op == 'L' && !p.ind && p.idx is .Sub(ps) && !is_assoc(sh, p.name) {
+    if p.op == 'L' && !p.ind && p.idx is .Sub(ps) {
         // Before the start of an array there is nothing to measure.
-        let k = whole(sub_key(mut sh, p.name, ps)?) ?? 0
+        let key = sub_key(mut sh, p.name, ps)?
+        let assoc = is_assoc(sh, p.name)
+        let k = if assoc { 0 } else { whole(key) ?? 0 }
         let t = deref(sh, p.name)
         if k < 0 && sh.vars.get_view_str(t) is .Some(v) && !(v.val is .Unset) && !flag_on(v, F_BLANK) && k.wrapping_add(if v.val is .Arr(x) { arr_next(x) } else { 0 }) < 0 {
             warn(sh, "[$k]: bad array subscript")
             fail .Discard(1)
         }
         let v: Option<str> = .None
-        if k >= 0 || is_list(sh, p.name) { v = elem(sh, p.name, "$k") }
-        if v.is_none() && sh.o.nounset { unbound(sh, param_text(p))? }
+        if k >= 0 || is_list(sh, p.name) { v = elem(sh, p.name, key) }
+        if v.is_none() && sh.o.nounset && !given_value(mut sh, p.name) { unbound(sh, param_text(p))? }
         add_value(mut a, "${(v ?? "").char_count()}", q)
         return
     }

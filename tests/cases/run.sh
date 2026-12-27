@@ -87,6 +87,14 @@ t() { printf '%s\n' "$1" >env; BASH_ENV=env "$BASH" -c 'echo "last $?"' x a 2>/d
 t 'exit 4'; t 'return 3'; t 'false; return'; t 'echo ${x?bad}; echo no'; t 'trap "echo bye" EXIT; exit 5'; t 'set -e; false; echo no'; t 'f() { exit 6; }; f'; t '(exit 7)'
 t 'set -u; echo $nope; echo no'; t 'readonly q=1; q=2; echo on'; t 'if'; t $'echo ${x?bad}; echo no\necho next line'; t 'f() { return 3; }; f'
 mkdir d; BASH_ENV=d "$BASH" -c 'echo $?' 2>/dev/null; echo >u; chmod 0 u; BASH_ENV=u "$BASH" -c 'echo $?' 2>/dev/null
+# born-oln
+### startup-file-line-errors
+t() { printf '%b' "$1" >env; BASH_ENV=env "$BASH" -c 'echo "last $? $q"' 2>/dev/null; echo "= $?"; }
+t 'readonly q=1\nq=2\necho L2 $?\n'; t 'echo $((1/0))\necho L2 $?\n'; t 'declare -A m; m[]=1\necho L2 $?\n'; t 'a=(1); a[-9]=1\necho L2 $?\n'; t 'f() { echo $((1/0)); }\nf; echo no\necho L3 $?\n'
+t 'f() { echo ${x?}; }\nf\necho no\n'; t '(echo ${x?})\necho $?\n'; t 'y=$(echo ${x?})\necho $?\n'; t 'set -e\nreadonly q=1\nq=2\necho no\n'; t 'set -e\necho ${x?}\necho no\n'; t 'eval "echo \${x?}"\necho no\n'
+printf 'echo ${x?}\necho no\n' >in; t '. ./in\necho after $?\n'; printf 'readonly q=1\nq=2\necho in\n' >in; t '. ./in\necho after $?\n'
+### stdin-call-stack
+echo 'f() { echo "${#BASH_SOURCE[@]}|${BASH_LINENO[*]}|${FUNCNAME[*]}"; caller; caller 0; }; f; echo "[$BASH_SOURCE|$BASH_LINENO]"; caller' | "$BASH"
 ### startup-file-login
 echo 'echo pr; exit 3' >.born_profile; cp .born_profile .bash_profile; for a in '' s; do echo 'echo no' >s; HOME=$PWD "$BASH" -l $a <s; echo $?; done; HOME=$PWD "$BASH" -l -c 'echo no'; echo $?
 echo 'echo rc; exit 4' >rc; echo 'echo no' | HOME=$PWD "$BASH" --rcfile rc -i 2>/dev/null; echo $?

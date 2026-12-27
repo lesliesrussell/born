@@ -123,3 +123,21 @@ a=(); echo "[${a[@]@A}] [${a@A}] [${a[@]@Q}]"; declare -A m=(); echo "[${m[@]@A}
 for s in 'trap "echo q" USR1; kill -USR1 $$' '(trap "echo q" USR1; kill -USR1 $BASHPID); echo $?' 'x=$(trap "echo q" USR1; kill -USR1 $BASHPID); echo $x' '{ trap "echo q; exit 3" QUIT; kill -QUIT $BASHPID; } & wait $!; echo $?' 'trap "echo q \$?" USR1; trap "echo bye \$?" EXIT; (exit 4); kill -USR1 $$' '{ trap "echo hi" INT; kill -INT $BASHPID; echo after; } & wait'; do "$BASH" -c "$s"; echo "= $?"; done
 ### wait-with-child-trap
 trap ': $((n++))' CHLD; sleep .2 & sleep .1 & wait; echo $? $n; sleep .1 & wait $!; echo $?
+# born-376
+### wait-trap-changes-jobs
+for t in wait 'jobs >/dev/null' 'wait -n' 'wait $p' '(exit 2)'; do "$BASH" -c "trap '$t' CHLD; (sleep .1; exit 4) & p=\$!; wait \$p; echo \$?; sleep .1 & wait; echo \$?"; echo "= $?"; done 2>/dev/null
+trap 'jobs >/dev/null' CHLD; sleep .1 & sleep .2 & (sleep .3; exit 6) & wait $!; echo $?; trap - CHLD; (exit 3) & wait; wait $! 2>/dev/null; echo $?; (exit 3) & wait -n; wait $!; echo $?
+### child-trap-forks
+for s in "trap '(exit 2)' CHLD; (exit 5)" "trap /usr/bin/true CHLD; x=\$(echo a)" "trap '(:)' CHLD; (trap - CHLD; :) | (:)" "trap '(:)' CHLD; (exit 5); echo \$?"; do "$BASH" -c "$s"; echo "= $?"; done
+### background-trap-reset
+for s in 'trap - QUIT; kill -QUIT $BASHPID; echo a' "trap 'echo i' INT; trap - INT; /bin/sh -c 'kill -INT \$\$; echo c'" "/bin/sh -c 'kill -INT \$\$; echo c'"; do "$BASH" -c "{ $s; } & wait \$!; echo \$?"; done
+### declare-plus-arrays
+for s in 'declare -A m=([a]=1); declare +a m' 'declare -A m=([a]=1); declare +A m' 'm=(1); declare +a m' 'm=(1); declare +A m' 'declare -A m; declare +ax m' 'declare -A m; typeset +a m[a]=2' 'm=(1); declare +A m=(2)' 'm=1; declare +a m' 'm=1; declare -A m' 'm=1; declare -A m=([k]=v)'; do "$BASH" -c "$s; echo \$?; declare -p m" 2>/dev/null; done
+### unset-assigned-special
+for v in HISTCMD EPOCHSECONDS EPOCHREALTIME BASHPID BASH_SUBSHELL BASH_COMMAND GROUPS DIRSTACK SRANDOM LINENO; do eval "$v=5"; unset $v; echo "$v[${!v}]"; done
+### declare-empty-key
+f() { declare -A m; k='""'; declare "m[$k]=1"; echo in; declare 'm[$zz]=1'; echo $?; declare -p m; }; f 2>/dev/null; a=(1); declare 'a[$zz]=5'; declare -p a
+### alias-names
+alias a/b=1 ok=2 'g?=3' é=5 'x y=6' '$q=7' 2>/dev/null; echo $?; alias ok 'g?' é; BASH_ALIASES['a b']=1 2>/dev/null; echo $? ${#BASH_ALIASES[@]}
+### read-nothing-bad-descriptor
+read -n0 x <&-; echo $?; read -n0 x </; echo $?; read -n0 x </dev/null; echo $?; read -n0 x <<<a; echo $?

@@ -70,6 +70,7 @@ priv fn retire(mut sh: Sh) {
 priv fn child_init(mut sh: Sh) needs { World } {
     sh.subshell += 1
     sh.direct = false
+    sh.reaping = false
     sh.borrowed = true
     sh.orphans.clear()
     for i in 0..sh.procs.len() { sh.procs[i].pid = 0 }
@@ -219,6 +220,18 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
     if !sh.sigs { return }
     fetch_signals(mut sh)
     while sh.pending.try_remove(0) is .Some(s) {
+        // born-376
+        if s == 20 {
+            if sh.reaping { continue }
+            sh.reaping = true
+            let t = sh.traps.lookup_str("CHLD") ?? ""
+            let r = try run_trap(mut sh, t)
+            fetch_signals(mut sh)
+            sh.pending.retain { x => x != 20 }
+            sh.reaping = false
+            r?
+            continue
+        }
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
             run_trap(mut sh, t)?
         } else if !sh.o.interactive {
@@ -1441,6 +1454,7 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
             // The job may still trap these: they are not ignored since the shell started.
             let _ = deaf_to(mut sh, 2)
             let _ = deaf_to(mut sh, 3)
+            sh.quiet = true
             let _ = Sys.signal_raw(2, 1)
             let _ = Sys.signal_raw(3, 1)
             // Unless something was redirected into us, do not compete for the script's input.
@@ -1591,9 +1605,9 @@ priv fn eval_text(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fails
                 .Discard(n) if sh.subshell == 0 => {
                     // born-2li
                     // Ctrl-C at the prompt comes back to the prompt, `set -e` or not.
-                    if sh.o.errexit && n != 130 { fail .Exit(n) }
+                    if sh.o.errexit && n != 130 { fail .Exit(n & 255) }
                     // born-oln
-                    if sh.starting && !sh.o.interactive { fail .Discard(n) }
+                    if n == FILE_END { fail .Discard(n) }
                     st = n
                     sh.last = n
                     sh.noerr = false
