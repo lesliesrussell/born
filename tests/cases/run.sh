@@ -74,3 +74,10 @@ set -a; f() { echo from f; }; "$BASH" -c f
 for i in 1 2; do x=$(echo a; break; echo b); echo "$x"; read y < <(continue; echo c); echo "[$y]"; done
 ### script-on-path
 mkdir p; echo 'echo $0 $# ${BASH_SOURCE##*/}' >p/zs; PATH=$PWD/p:$PATH "$BASH" zs a b
+# born-9tq
+### env-file-not-from-path
+echo 'echo "local [$BASH_SOURCE]"' >env; echo 'echo script' >s; BASH_ENV=env "$BASH" s; BASH_ENV=env "$BASH" -c 'echo c'; BASH_ENV=./env "$BASH" s; BASH_ENV='$PWD/env' "$BASH" -c 'echo c' | sed "s:$PWD:.:"; BASH_ENV=nope "$BASH" s
+### rcfile-not-from-path
+echo 'echo "local [$BASH_SOURCE]"' >env; echo 'echo hi' | "$BASH" --rcfile env -i 2>/dev/null | grep -v '^exit'
+### dot-still-searches-path
+mkdir d; echo 'echo from d "$@"' >d/f; echo 'echo here' >f; PATH=$PWD/d:$PATH; . f 1 2; . ./f

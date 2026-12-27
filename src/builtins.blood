@@ -1414,6 +1414,12 @@ priv fn b_source(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } 
             }
         }
     }
+    run_file(mut sh, av[0], path, av.slice(2, av.len()))?
+}
+
+// born-9tq
+/// Runs exactly this file in this shell, without a search.
+priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 needs { World } fails { Ctl } {
     let e: i32 = 0
     let fd = try { Sys.open(cs(path), O_CLOEXEC, 0)? } catch { std.os.Errno { code } => {
         e = code
@@ -1425,14 +1431,14 @@ priv fn b_source(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } 
     }
     if is_dir(path) {
         let _ = Sys.close(fd)
-        warn(sh, "${av[0]}: $path: is a directory")
+        warn(sh, "$who: $path: is a directory")
         return 1
     }
     let text = std.text.from_utf8_lossy(slurp(fd))
     let _ = Sys.close(fd)
-    let given = av.len() > 2
-    let old = if given { std.mem.replace(mut sh.args, args_of(av.slice(2, av.len()))) } else { args_of([]) }
-    let src = std.mem.replace(mut sh.src, path)
+    let given = !with.is_empty()
+    let old = if given { std.mem.replace(mut sh.args, args_of(move with)) } else { args_of([]) }
+    let src = std.mem.replace(mut sh.src, path.clone())
     let ctx = std.mem.replace(mut sh.ctx, "")
     let line = sh.line
     sh.frames.push(Frame { name: "source", saved: [], line, src: src.clone(), opts: .None, is_fn: false })

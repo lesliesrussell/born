@@ -77,7 +77,14 @@ priv const USAGE: str = "usage: born [-abefhkmnptuvxBCEHPT] [-o option] [-O shop
 pub fn main() -> u8 { provide { World } { start() } }
 
 priv fn source_file(mut sh: Sh, path: str) needs { World } {
-    if file_info(path, true).is_some() { let _ = guard(mut sh, ". ${quote_single(path)}") }
+    // born-9tq
+    if file_info(path, true).is_some() {
+        match try run_file(mut sh, ".", path, []) {
+            .Ok(n) => { sh.last = n },
+            .Err(.Discard(n)) => { sh.last = n },
+            .Err(_) => {},
+        }
+    }
 }
 
 priv fn start() -> u8 needs { World } {
