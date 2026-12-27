@@ -609,7 +609,13 @@ priv fn bang(sh: Sh, s: str) -> Option<str> fails { Missing } {
 /// Reports background jobs that ended since the last prompt.
 priv fn tell_jobs(mut sh: Sh) needs { World } {
     reap(mut sh)
-    for i in 0..sh.jobs.len() { if job_done(sh.jobs[i]) { puts(2, job_line(sh, i, false)) } }
+    for i in 0..sh.jobs.len() {
+        if job_done(sh.jobs[i]) { puts(2, job_line(sh, i, false)) } else if sh.jobs[i].stopped && !sh.jobs[i].told {
+            // born-fjs
+            puts(2, "\n${job_line(sh, i, false)}")
+            sh.jobs[i].told = true
+        }
+    }
     retire(mut sh)
 }
 

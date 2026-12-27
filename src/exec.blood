@@ -652,7 +652,7 @@ priv fn eval_elems(mut sh: Sh, items: Vec<Elem>) -> Vec<PendEl> needs { World } 
 // born-0vo
 /// An assignment in front of a command: a plain exported variable, whatever the name stood for before.
 /// What it covers goes to `old`.
-priv fn front(mut sh: Sh, a: Assign, mut old: Vec<Saved>) needs { World } fails { Ctl } {
+priv fn front(mut sh: Sh, a: Assign, special: bool, mut old: Vec<Saved>) needs { World } fails { Ctl } {
     if a.idx is .Some(k) {
         warn(sh, "`${a.name}[${expand_str(mut sh, k)?}]': not a valid identifier")
         return
@@ -660,21 +660,33 @@ priv fn front(mut sh: Sh, a: Assign, mut old: Vec<Saved>) needs { World } fails 
     let name = deref(sh, a.name)
     // A reference to an element gives way to a variable of its own name.
     if name.contains("[") { name = a.name.clone() }
-    check_ro(sh, name)?
-    let was = sh.vars.lookup_str(name)
-    if a.val is .One(w) {
-        let v = expand_str(mut sh, w)?
-        if sh.o.xtrace { trace(mut sh, "${a.name}${if a.append { "+=" } else { "=" }}${if v.is_empty() { "" } else { quote_needed(v) }}")? }
-        if a.append { v = "${get_or(sh, name, "")}$v" }
-        old.push(Saved { name: name.clone(), old: move was })
-        sh.vars.insert(name.clone(), Var { val: .Str(v.clone()), flags: F_EXPORT })
-        // For what else hangs on it, such as the search path.
-        if name != "RANDOM" && name != "SECONDS" { set(mut sh, name, move v)? }
+    // born-fjs
+    let v = match a.val {
+        .One(w) => expand_str(mut sh, w)?,
+        // No array can be passed on, so the list goes as text.
+        .Many(items) => {
+            let t: Vec<str> = []
+            for x in eval_elems(mut sh, items)? { t.push(if x.key is .Some(k) { "[$k]=${x.val}" } else { x.val.clone() }) }
+            "(${std.text.join(t, " ")})"
+        },
+    }
+    if sh.o.xtrace { trace(mut sh, "${a.name}${if a.append { "+=" } else { "=" }}${if v.is_empty() { "" } else { quote_needed(v) }}")? }
+    if has_flag(sh, name, F_RO) {
+        warn(sh, "$name: readonly variable")
+        if special { fail fatal_ctl(sh) }
+        if sh.o.errexit { fail .Exit(1) }
         return
     }
-    old.push(Saved { name: name.clone(), old: move was })
-    do_assign(mut sh, a)?
-    set_flags(mut sh, name, F_EXPORT, 0)
+    if a.append {
+        let was = get_or(sh, name, "")
+        v = if has_flag(sh, name, F_INT) { "${arith(mut sh, was)? + arith(mut sh, v)?}" } else { cooked(mut sh, name, "$was$v")? }
+    }
+    let twice = false
+    for o in old { if o.name == name { twice = true } }
+    if !twice { old.push(Saved { name: name.clone(), old: sh.vars.lookup_str(name) }) }
+    sh.vars.insert(name.clone(), Var { val: .Str(v.clone()), flags: F_EXPORT })
+    // For what else hangs on it, such as the search path.
+    if name != "RANDOM" && name != "SECONDS" { set(mut sh, name, move v)? }
 }
 
 priv fn do_assign(mut sh: Sh, a: Assign) needs { World } fails { Ctl } {
@@ -796,8 +808,72 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
         drop_procs(mut sh, mark)
         return if ok { sh.subst } else { 1 }
     }
+    // born-fjs
+    if s.asg.is_empty() { return run_words(mut sh, s, move argv, tail, mark)? }
+    fronted(mut sh, s, move argv, tail, mark)?
+}
+
+// born-fjs
+/// Runs a command with assignments in front. Their values are worked out before anything else happens, in this
+/// shell: they may have effects of their own, or end it.
+priv fn fronted(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u64) -> i32 needs { World } fails { Ctl } {
+    let name = argv[0].clone()
+    let is_fn = sh.funcs.contains_str(name)
+    let special = !is_fn && sh.o.posix && name is ":" | "." | "source" | "break" | "continue" | "eval" | "exec" | "exit" | "export" | "readonly" | "return" | "set" | "shift" | "times" | "trap" | "unset"
+    let old: Vec<Saved> = []
+    for a in s.asg {
+        let r = try front(mut sh, a, special, mut old)
+        if r is .Err(_) {
+            restore(mut sh, old.clone())
+            drop_procs(mut sh, mark)
+            r?
+        }
+    }
+    // `a=1 export a`, `a=1 local a`: what the command declares keeps the value.
+    let decl = !is_fn && name is "export" | "readonly" | "declare" | "typeset" | "local"
+    let flags = ""
+    let names: Vec<str> = []
+    let had: Vec<bool> = []
+    if decl {
+        for w in argv.slice(1, argv.len()) {
+            if names.is_empty() && w.starts_with("-") { flags.push(w) } else if !w.starts_with("+") {
+                let e: u64 = 0
+                while e < w.len() && is_name(w.byte(e)) { e += 1 }
+                names.push(w[..e].clone())
+            }
+        }
+    }
+    for o in old { had.push(is_here(sh, o.name)) }
+    sh.pre.push(Pre { depth: sh.frames.len(), saved: old.clone() })
+    let r = try run_words(mut sh, s, move argv, tail, mark)
+    let left: Vec<Saved> = []
+    if sh.pre.try_pop() is .Some(p) { left = p.saved.clone() }
+    if special { left.clear() }
+    if decl {
+        let keeps = if name is "export" | "readonly" { !flags.contains("n") } else { fn_depth(sh) == 0 && (flags.contains("x") || flags.contains("r")) }
+        for i in 0..old.len() {
+            if !names.contains(old[i].name) { continue }
+            let made = !had[i] && is_here(sh, old[i].name)
+            // A new local hides what was there before the assignment.
+            if made { covered(mut sh, old[i]) }
+            if keeps || made { left.retain { x => x.name != old[i].name } }
+        }
+    }
+    restore(mut sh, move left)
+    r?
+}
+
+/// Makes `s` what the innermost function's local of that name will uncover.
+priv fn covered(mut sh: Sh, s: Saved) {
+    let n = fn_depth(sh)
+    if n == 0 { return }
+    for k in 0..sh.frames[n - 1].saved.len() {
+        if sh.frames[n - 1].saved[k].name == s.name { sh.frames[n - 1].saved[k].old = s.old.clone() }
+    }
+}
+
+priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: u64) -> i32 needs { World } fails { Ctl } {
     if sh.o.xtrace {
-        for a in s.asg { if a.val is .One(w) { trace(mut sh, "${a.name}=${quote_needed(expand_str(mut sh, w)?)}")? } }
         trace(mut sh, std.text.join([quote_needed(x) for x in argv], " "))?
     }
     let name = argv[0].clone()
@@ -815,30 +891,9 @@ priv fn exec_simple(mut sh: Sh, s: Simple) -> i32 needs { World } fails { Ctl } 
             drop_procs(mut sh, mark)
             return 1
         }
-        let old: Vec<Saved> = []
-        let traced = sh.o.xtrace
-        sh.o.xtrace = false
-        for a in s.asg {
-            // born-0vo
-            let r = try front(mut sh, a, mut old)
-            if r is .Err(e) {
-                if e is .Discard(_) { continue }
-                sh.o.xtrace = traced
-                undo(mut sh, base)
-                restore(mut sh, move old)
-                let _ = r?
-                return 1
-            }
-        }
-        sh.o.xtrace = traced
-        // born-vih
-        let covers = is_fn && !old.is_empty()
-        if covers { sh.pre.push(Pre { depth: sh.frames.len(), saved: std.mem.take(mut old) }) }
         let r = if is_fn { try call_func(mut sh, name, argv) } else { try builtin(mut sh, name, argv) }
         undo(mut sh, base)
         drop_procs(mut sh, mark)
-        if covers { if sh.pre.try_pop() is .Some(p) { old = p.saved.clone() } }
-        if !old.is_empty() { restore(mut sh, move old) }
         st = r?
     } else {
         st = external(mut sh, s, name, argv, tail)?
@@ -954,7 +1009,8 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
     let own_path = false
     for a in s.asg { if a.name == "PATH" { own_path = true } }
     if own_path {
-        for a in s.asg { if a.name == "PATH" && a.val is .One(w) { path = find_in(mut sh, name, expand_str(mut sh, w)?, false) } }
+        // born-fjs
+        path = find_in(mut sh, name, get_or(sh, "PATH", ""), false)
     } else {
         path = find_cmd(mut sh, name)
     }
@@ -991,14 +1047,6 @@ priv fn exec_child(mut sh: Sh, s: Simple, path: Option<str>, argv: Vec<str>) nee
     let ok = try {
         let good = redirect(mut sh, s.redirs)?
         sh.o.xtrace = false
-        if good {
-            for a in s.asg {
-                // born-0vo
-                let old: Vec<Saved> = []
-                let r = try front(mut sh, a, mut old)
-                if r is .Err(e) { if !(e is .Discard(_)) { fail e } }
-            }
-        }
         good
     } catch { Ctl.Exit(_) => false, Ctl.Return(_) => false, Ctl.Discard(_) => false, Ctl.Break(_) => false, Ctl.Continue(_) => false }
     if !ok { Sys.exit_now(1) }
@@ -1076,18 +1124,7 @@ priv fn do_exec(mut sh: Sh, s: Simple, move argv: Vec<str>) -> i32 needs { World
     }
     if i >= argv.len() {
         keep_redirs(mut sh, base)
-        for a in s.asg {
-            let old: Vec<Saved> = [Saved { name: a.name.clone(), old: sh.vars.lookup_str(a.name) }]
-            let r = try do_assign(mut sh, a)
-            restore(mut sh, move old)
-            r?
-        }
         return 0
-    }
-    for a in s.asg {
-        // born-0vo
-        let old: Vec<Saved> = []
-        front(mut sh, a, mut old)?
     }
     let av = argv.slice(i, argv.len())
     let .Some(p) = find_cmd(mut sh, av[0]) else {
@@ -1515,7 +1552,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     if sh.o.monitor && sh.tty >= 0 && raw & 127 != 0 && sh.modes is .Some(m) { let _ = Sys.tcsetattr(sh.tty, 1, m) }
     if stopped {
         let id = next_job(sh)
-        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, bg: false, pf: sh.o.pipefail })
+        sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -1 } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail })
         puts(2, "\n[$id]+  Stopped                    $txt\n")
         if sh.loops > 0 { fail .Break(sh.loops) }
         return exit_of(raw)
@@ -1561,6 +1598,9 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt: str) -> i32 needs { World } fails { Ct
     // born-0vo
     // The processes of a pipeline are the job; anything else gets a shell of its own.
     if c is .Pipe { cmds, neg: _, timed } { if timed == 0 && cmds.len() > 1 { return pipe_all(mut sh, cmds, .Some(txt.clone()))? } }
+    // born-fjs
+    // As in bash, `! a &` ends with the status of `a`.
+    if c is .Pipe { cmds, neg, timed } { if neg && timed == 0 && cmds.len() == 1 { return start_bg(mut sh, cmds[0], txt)? } }
     let pid = Sys.fork()
     if pid < 0 { fork_failed(sh)? }
     // born-vih
@@ -1597,7 +1637,7 @@ priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
     own_jobs(mut sh)
     let id = next_job(sh)
     let last = pids[pids.len() - 1]
-    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, bg: true, pf: sh.o.pipefail })
+    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, told: false, bg: true, pf: sh.o.pipefail })
     sh.bgpid = last
     if sh.o.interactive { puts(2, "[$id] $last\n") }
     sh.pipest = [0]
@@ -1626,7 +1666,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     set_list(mut sh, name, ["$r", "$w"])?
     set(mut sh, "${name}_PID", "$pid")?
     own_jobs(mut sh)
-    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, bg: true, pf: false })
+    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true, pf: false })
     sh.bgpid = pid
     0
 }

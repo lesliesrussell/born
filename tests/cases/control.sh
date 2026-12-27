@@ -200,3 +200,25 @@ END
 # born-376
 ### nounset-element-length
 for s in 'a=(1); echo ${#a[5]}; declare -A m=([x]=1); echo ${#m[zz]} ${#m[x]}' 'echo ${#zz[1]}' 'declare -a a; echo ${#a[5]}'; do "$BASH" -c "set -u; $s; echo ok" 2>/dev/null; echo "= $?"; done
+# born-fjs
+### assignment-before-command-errors
+while IFS= read -r l; do echo "- $l"; "$BASH" -c "$l" x 2>/dev/null; echo "= $?"; done <<'END'
+readonly r=1; r=2 /bin/echo hi; echo $?; r=2 eval 'echo e'; f() { echo f; }; r=2 f; r=2 :; echo $?
+set -e; readonly r=1; r=2 /bin/echo hi; echo no
+set -e; readonly r=1; r=2 eval 'echo e'; echo no
+set -e; readonly r=1; r=2 /bin/echo hi || echo or; echo end
+set -o posix; readonly r=1; r=2 :; echo no
+set -u; a=$z /bin/echo hi; echo no
+set -u; a=$z eval 'echo hi'; echo no
+set -u; f() { echo f; }; a=$z f; echo no
+set -u; (a=$z /bin/echo hi; echo no); echo $?; a=$z /bin/echo hi | cat; echo ${PIPESTATUS[0]}
+a=$((1/0)) /bin/echo hi; echo no
+f() { a=$((1/0)) /bin/echo hi; echo in; }; f; echo no
+a=${z?bad} /bin/echo hi; echo no
+b=1; b=2 c=$((1/0)) eval :
+END
+printf 'b=1\nb=2 c=$((1/0)) eval :\necho $? $b\nb=3 c=$((1/0)) /bin/echo hi\necho $? $b\n' >s; "$BASH" s 2>/dev/null
+### assignment-before-command-effects
+x=0; a=$((x++)) /bin/echo q; echo $x; a=${y:=5} /bin/echo q; echo $y; a=$((x++)) nosuch 2>/dev/null; echo $? $x; a=$(echo err >&2) /bin/echo hi 2>/dev/null
+a=1; a=2 b=$a /usr/bin/env | grep '^b='; a=2 /bin/echo $a; PATH=/nope ls 2>/dev/null; echo $?; PATH=/bin:$PATH type ls; (a=3 exec /usr/bin/env) | grep ^a=; echo $a
+PS4='+ '; { set -x; a=$((x++)) b='c d' /bin/echo q; set +x; } 2>&1; echo $x

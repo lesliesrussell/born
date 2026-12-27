@@ -216,7 +216,8 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                     if job_done(sh.jobs[k]) {
                         // `wait` may still ask how it ended.
                         let v = exit_of(job_raw(sh.jobs[k]))
-                        job_done_with(mut sh, sh.jobs[k].id, sh.jobs[k].pids.clone(), v)
+                        for q in sh.jobs[k].pids.clone() { sh.gone.insert(q, v) }
+                        let _ = sh.jobs.try_remove(k)
                     } else { let _ = sh.jobs.try_remove(k) }
                 }
             }
@@ -1128,13 +1129,21 @@ priv fn swap_global(mut sh: Sh, name: str, v: Option<Var>) -> Option<Option<Var>
             if sh.frames[f].saved[k].name == name { return .Some(std.mem.replace(mut sh.frames[f].saved[k].old, v.clone())) }
         }
     }
+    // born-fjs
+    for p in 0..sh.pre.len() {
+        if sh.pre[p].depth < sh.frames.len() { continue }
+        for k in 0..sh.pre[p].saved.len() {
+            if sh.pre[p].saved[k].name == name { return .Some(std.mem.replace(mut sh.pre[p].saved[k].old, v.clone())) }
+        }
+    }
     .None
 }
 
 /// Makes `name` exactly `v`, or removes it.
-priv fn put_whole(mut sh: Sh, name: str, v: Option<Var>) {
-    if name == "PATH" { sh.hashed.clear() }
+priv fn put_whole(mut sh: Sh, name: str, v: Option<Var>) needs { World } {
     if v is .Some(x) { sh.vars.insert(name.clone(), x.clone()) } else { let _ = sh.vars.shift_remove(name) }
+    // born-fjs
+    settle(mut sh, name)
 }
 
 priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
@@ -2611,9 +2620,48 @@ priv fn job_line(sh: Sh, i: u64, pids: bool) -> str {
     let n = sh.jobs.len()
     let mark = if i + 1 == n { "+" } else if i + 2 == n { "-" } else { " " }
     let s = job_state(j)
-    let p = if pids { "${j.pids[0]} " } else { "" }
     let amp = if s == "Running" { " &" } else { "" }
-    "[${j.id}]$mark  $p$s${" ".repeat(if s.len() < 27 { 27 - s.len() } else { 1 })}${j.txt}$amp\n"
+    let gap = " ".repeat(if s.len() < 27 { 27 - s.len() } else { 1 })
+    if !pids { return "[${j.id}]$mark  $s$gap${j.txt}$amp\n" }
+    // born-fjs
+    // `-l`: a line for each process, with its part of the pipeline if the text can be told apart.
+    let parts = pipe_parts(j.txt)
+    let split = parts.len() == j.pids.len()
+    let out = "[${j.id}]$mark ${j.pids[0]} $s$gap${if split { parts[0].clone() } else { j.txt.clone() }}"
+    for k in 1..j.pids.len() { out.push("\n     ${j.pids[k]}${" ".repeat(26)}${if split { "| ${parts[k]}" } else { "|" }}") }
+    "$out$amp\n"
+}
+
+/// The commands of a pipeline's text, cut at each `|` that stands in no quotes, brackets or compound command.
+priv fn pipe_parts(t: str) -> Vec<str> {
+    let l = lex_new(true)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    let deep: i32 = 0
+    while i < t.len() {
+        if l.open.is_empty() && lex_start(l, t, i) {
+            let e = i
+            while e < t.len() && is_name(t.byte(e)) { e += 1 }
+            if t.byte(i) == '{' { deep += 1 } else if t.byte(i) == '}' { deep -= 1 } else {
+                match t[i..e].clone() {
+                    "if" | "while" | "until" | "for" | "case" | "select" => { deep += 1 },
+                    "fi" | "done" | "esac" => { deep -= 1 },
+                    _ => {},
+                }
+            }
+        }
+        if t.byte(i) == '|' && l.open.is_empty() && deep == 0 && i != l.esc.0 {
+            out.push(t[from..i].trim().clone())
+            i += 1
+            if i < t.len() && t.byte(i) == '&' { i += 1 }
+            from = i
+            continue
+        }
+        i = lex_step(mut l, t, i)
+    }
+    out.push(t[from..].trim().clone())
+    out
 }
 
 priv fn b_jobs(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
@@ -2685,8 +2733,16 @@ priv fn job_with(sh: Sh, id: u64, pid: i32) -> Option<u64> {
     .None
 }
 
+// born-fjs
+/// At a prompt, `wait` reports the jobs that it saw end.
+priv fn announce(mut sh: Sh, id: u64, pid: i32) needs { Sys } {
+    if !sh.o.interactive || sh.comping { return }
+    if job_with(sh, id, pid) is .Some(k) { if job_done(sh.jobs[k]) { puts(2, job_line(sh, k, false)) } }
+}
+
 /// Takes a job that has been waited for off the list, remembering its status.
-priv fn job_done_with(mut sh: Sh, id: u64, pids: Vec<i32>, v: i32) {
+priv fn job_done_with(mut sh: Sh, id: u64, pids: Vec<i32>, v: i32) needs { Sys } {
+    announce(mut sh, id, pids[0])
     for q in pids { sh.gone.insert(q, v) }
     if job_with(sh, id, pids[0]) is .Some(k) { let _ = sh.jobs.try_remove(k) }
 }
@@ -2777,7 +2833,10 @@ priv fn b_wait(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             let v = wait_job(mut sh, 0)?
             if v < 0 { return -v }
             // Only the wait that a trap interrupted still wants the status.
-            if sh.reaping || pids.contains(known) { job_done_with(mut sh, id, pids, v) } else if job_with(sh, id, pids[0]) is .Some(k) { let _ = sh.jobs.try_remove(k) }
+            if sh.reaping || pids.contains(known) { job_done_with(mut sh, id, pids, v) } else {
+                announce(mut sh, id, pids[0])
+                if job_with(sh, id, pids[0]) is .Some(k) { let _ = sh.jobs.try_remove(k) }
+            }
         }
         // The last process substitution counts as a background job.
         let last = sh.bgpid
@@ -2829,6 +2888,7 @@ priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails {
         return 1
     }
     sh.jobs[i].stopped = false
+    sh.jobs[i].told = false
     let pg = sh.jobs[i].pgid
     if name == "bg" {
         sh.jobs[i].bg = true
@@ -2905,6 +2965,13 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             st = 1
         } }
         for p in rest { let _ = Sys.kill(p, sig) ?? 0 }
+        // born-fjs
+        if sig == 19 { for x in 0..sh.jobs.len() {
+            if sh.jobs[x].pids.contains(pid) || sh.jobs[x].pgid == -pid {
+                sh.jobs[x].stopped = false
+                sh.jobs[x].told = false
+            }
+        } }
         // A stopped job must run to notice that it has been told to end.
         if wake {
             let _ = Sys.kill(pid, 19) ?? 0

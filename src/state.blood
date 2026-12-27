@@ -32,7 +32,7 @@ pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<st
 pub struct Var { val: Val, flags: u32 }
 
 // born-vih
-/// What `a=1 f` covers while the function runs, whose frame is at `depth`.
+/// What `a=1 f` covers while the function runs, whose frame is at `depth`. (A builtin has no frame.)
 pub struct Pre { depth: u64, saved: Vec<Saved> }
 pub struct Saved { name: str, old: Option<Var> }
 pub struct Frame { name: str, saved: Vec<Saved>, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
@@ -49,8 +49,9 @@ pub struct Opts {
 @derive(Copy)
 pub struct Shopts { extglob: bool, nullglob: bool, dotglob: bool, failglob: bool, globstar: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit_errexit: bool }
 
-/// `sts` holds raw wait statuses, -1 while a process runs; `pf`: started under `pipefail`.
-pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, bg: bool, pf: bool }
+/// `sts` holds raw wait statuses, -1 while a process runs; `pf`: started under `pipefail`;
+/// `told`: the user knows that it stopped.
+pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool }
 
 pub struct Pend { name: str, items: Vec<PendEl>, append: bool }
 pub struct PendEl { key: Option<str>, append: bool, val: str }
@@ -126,6 +127,9 @@ pub struct Sh {
     ended: u64
     /// A CHLD signal came: there may be children to collect.
     chld: bool
+    // born-fjs
+    /// The C locale: `${#x}` counts bytes.
+    bytes: bool
     /// `declare -g` is at work on the globals.
     outer: bool
     /// Assignments in front of running functions, outermost first.
@@ -627,19 +631,35 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
         let _ = sh.vars.remove("RANDOM")
     } else if name == "OPTIND" {
         sh.getopt_at = 0
-    } else if name == "LC_ALL" || name == "LANG" || name == "LC_COLLATE" || name == "LC_CTYPE" {
-        for c in [(1i32, "LC_COLLATE"), (2i32, "LC_CTYPE")] {
-            let l = get_or(sh, "LC_ALL", "")
-            if l.is_empty() { l = get_or(sh, c.1, "") }
-            if l.is_empty() { l = get_or(sh, "LANG", "C") }
-            let _ = Sys.setlocale(c.0, cs(l))
-        }
-    } else if name == "PATH" {
-        sh.hashed.clear()
-    } else if name == "GLOBIGNORE" && get_or(sh, name, "") != "" {
-        shopt_set(mut sh, "dotglob", true)
+    } else { settle(mut sh, name) }
+}
+
+// born-fjs
+/// Brings what depends on `name` in line with its value, after it changed, came back or went away.
+priv fn settle(mut sh: Sh, name: str) needs { World } {
+    match name {
+        "LC_ALL" | "LANG" | "LC_COLLATE" | "LC_CTYPE" => {
+            for c in [(1i32, "LC_COLLATE"), (2i32, "LC_CTYPE")] {
+                let l = get_or(sh, "LC_ALL", "")
+                if l.is_empty() { l = get_or(sh, c.1, "") }
+                if l.is_empty() { l = get_or(sh, "LANG", "") }
+                if l.is_empty() { l = "C" }
+                let _ = Sys.setlocale(c.0, cs(l))
+                if c.0 == 2 { sh.bytes = l == "C" || l == "POSIX" }
+            }
+        },
+        "PATH" => sh.hashed.clear(),
+        "GLOBIGNORE" => {
+            let v = get(sh, name)
+            if v.is_none() { shopt_set(mut sh, "dotglob", false) } else if v != .Some("") { shopt_set(mut sh, "dotglob", true) }
+        },
+        "POSIXLY_CORRECT" => { sh.o.posix = get(sh, name).is_some() },
+        _ => {},
     }
 }
+
+/// `${#x}`: characters, or bytes in the C locale.
+priv fn measure(sh: Sh, v: str) -> u64 { if sh.bytes { v.len() } else { v.char_count() } }
 
 /// Stores without attribute processing or readonly checks.
 priv fn put_raw(mut sh: Sh, name: str, move v: str) {
@@ -838,13 +858,26 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
         }
     }
     if !nameref && name != "PIPESTATUS" && name != "_" && !is_mine(sh, name) && is_special(sh, name) { let _ = sh.plain.insert(name.clone()) }
-    if name == "GLOBIGNORE" { shopt_set(mut sh, "dotglob", false) }
     // born-0vo
     let n = fn_depth(sh)
+    // born-fjs
+    // An assignment in front of the running builtin is the innermost place.
+    let q = sh.pre.len()
+    while q > 0 {
+        q -= 1
+        if sh.pre[q].depth < n { break }
+        for k in 0..sh.pre[q].saved.len() {
+            if sh.pre[q].saved[k].name == name {
+                if sh.pre[q].saved.try_remove(k) is .Some(s) { restore(mut sh, [s.clone()]) }
+                return true
+            }
+        }
+    }
     if n > 0 {
         for s in sh.frames[n - 1].saved {
             if s.name == name {
                 sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 })
+                settle(mut sh, name)
                 return true
             }
         }
@@ -871,7 +904,7 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
         }
     }
     let _ = sh.vars.shift_remove(name)
-    if name == "PATH" { sh.hashed.clear() }
+    settle(mut sh, name)
     true
 }
 
@@ -887,6 +920,8 @@ priv fn fn_depth(sh: Sh) -> u64 {
 /// Then a new local starts with that value.
 priv fn is_pre(sh: Sh, name: str) -> bool {
     let n = fn_depth(sh)
+    // born-fjs
+    for p in sh.pre { if p.depth >= n { for s in p.saved { if s.name == name { return true } } } }
     let f = n
     while f > 0 {
         f -= 1
@@ -1011,15 +1046,15 @@ priv fn save_var(mut sh: Sh, name: str) -> bool {
     true
 }
 
-priv fn restore(mut sh: Sh, move saved: Vec<Saved>) {
+priv fn restore(mut sh: Sh, move saved: Vec<Saved>) needs { World } {
     saved.reverse()
     for s in move saved {
-        if s.name == "PATH" { sh.hashed.clear() }
         if s.old is .Some(v) {
             sh.vars.insert(s.name.clone(), v.clone())
         } else {
             let _ = sh.vars.shift_remove(s.name)
         }
+        settle(mut sh, s.name)
     }
 }
 

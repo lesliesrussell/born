@@ -415,14 +415,14 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         let v: Option<str> = .None
         if k >= 0 || is_list(sh, p.name) { v = elem(sh, p.name, key) }
         if v.is_none() && sh.o.nounset && !given_value(mut sh, p.name) { unbound(sh, param_text(p))? }
-        add_value(mut a, "${(v ?? "").char_count()}", q)
+        add_value(mut a, "${measure(sh, v ?? "")}", q)
         return
     }
     let g = fetch_param(mut sh, p)?
     match p.op {
         'L' => {
             if !g.set && !g.multi && sh.o.nounset { unbound(sh, param_text(p))? }
-            let n = if g.multi { g.vals.len() } else { g.vals[0].char_count() }
+            let n = if g.multi { g.vals.len() } else { measure(sh, g.vals[0]) }
             add_value(mut a, "$n", q)
             return
         },

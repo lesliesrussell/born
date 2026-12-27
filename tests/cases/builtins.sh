@@ -230,3 +230,22 @@ x=1; declare -n r=x; r=5 eval 'echo $x $r'; r=5 /usr/bin/env | grep '^[xr]='; ec
 z=(a b); declare -n e='z[1]'; e=5 /usr/bin/env | grep '^[ez]'; echo "${z[@]}"; f() { echo "$e ${z[@]}"; declare -p | grep -c 'z\['; }; e=5 f; echo "${z[@]} $e"; e=6; echo "${z[@]}"
 ### kill-finished-job
 set -m; true & sleep .1; kill %1 2>/dev/null; echo $?; sleep 5 | sleep 5 & kill %%; wait $! 2>/dev/null; echo $?
+# born-fjs
+### declared-with-assignment-before
+a=1 export a; echo "[$a]"; b=1 readonly b; echo "[$b]"; f() { c=1 local c; echo "[$c]"; d=8 local d=9; echo "[$d]"; e=1 declare e; echo "[$e]"; }; c=0; f; echo "[$c$d$e]"; g=1 declare g; echo "[$g]"; h=1 declare -x h; declare -p h; i=1 typeset i=2; echo "[$i]"
+j=1 export k=2; echo "[$j$k]"; l=1; l=2 export l; echo $l; m=1 export n=$m; echo "[$m$n]"; o=1 export o=2; echo $o; p=1 export -n p; echo "[$p]"; q=1; q=2 unset q; echo "[$q]"; i=1; i=2 eval 'unset i; echo $i'; echo $i; f() { a=5 export a; }; f; echo $a; f() { local v=1; v=2 eval 'unset v; echo $v'; echo $v; }; f
+a=0; f() { unset a; echo "[$a]"; }; a=1 a=2 f; echo $a; f() { a=3 eval 'declare -g a=9; echo $a'; echo $a; }; f; echo $a
+### posix-special-assignments
+set -o posix; a=1 :; echo "[$a]"; b=1 eval 'echo $b; b=3'; echo "[$b]"; c=1 true; echo "[$c]"; f() { :; }; d=1 f; echo "[$d]"; e=1 export g=2; echo "[$e]"; declare -p a; h=1 /usr/bin/true; echo "[$h]"; i=1 set -- x; echo "[$i]"; j=1 command :; echo "[$j]"; k=1 . /dev/null; echo "[$k]"; l=1 unset zz; echo "[$l]"
+POSIXLY_CORRECT=1 "$BASH" -c 'shopt -qo posix; echo $?; a=1 :; echo $a'; set +o posix; POSIXLY_CORRECT=1; shopt -qo posix; echo $?; unset POSIXLY_CORRECT; shopt -qo posix; echo $?
+### lists-and-appends-before-commands
+a=(7 8) /usr/bin/env | grep ^a=; a=(7 "8 9" [5]=x $((1+1))) eval 'declare -p a'; f() { declare -p a; }; a=(1 2) f; a=() f; a+=(3) f; declare -A m; m=([k]=v) f 2>/dev/null; m=([k]=v) eval 'declare -p m'
+declare -i n=1; n+=4 eval 'echo $n'; n+=4 /usr/bin/env | grep ^n=; echo $n; n+=x eval 'echo $n'; n=2+2 eval 'echo $n'; s=a; s+=b eval 'echo $s'; declare -u u=a; u+=b eval 'echo $u'
+### length-in-c-locale
+unset LC_ALL LC_CTYPE; LANG=en_US.UTF-8; x=é日; echo ${#x}; LC_ALL=C eval 'echo ${#x}'; echo ${#x}; LC_ALL=C; echo ${#x}; unset LC_ALL; echo ${#x}; f() { local LC_ALL=C; echo ${#x}; }; f; echo ${#x}; LANG=C; echo ${#x}; LC_CTYPE=en_US.UTF-8; echo ${#x}; a=(é); LC_ALL=POSIX; echo ${#a[0]} ${#a[@]}; set -- 日; echo ${#1}
+### globignore-restored
+touch .h v s; GLOBIGNORE=v eval 'echo *'; echo *; GLOBIGNORE=v; echo *; GLOBIGNORE=; echo *; GLOBIGNORE=v; unset GLOBIGNORE; echo *; f() { local GLOBIGNORE=s; echo *; }; f; echo *
+### background-negated
+! true & wait $!; echo $?; ! false & wait $!; echo $?; ! (exit 3) & wait $!; echo $?; { ! true; } & wait $!; echo $?; true && ! true & wait $!; echo $?
+### jobs-long
+p() { jobs -l | sed 's/[0-9]\{3,\}/P/'; }; sleep .2 | sleep .3 & p; wait; sleep .2 | tr '|' "|" | sleep .2 & p; wait; sleep .1 & p; wait
