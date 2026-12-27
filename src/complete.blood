@@ -276,7 +276,7 @@ priv fn comp_action(mut sh: Sh, act: str, w: str) -> Vec<str> needs { World } {
         "directory" => { out = comp_files(sh, w, true) },
         "file" => { out = comp_files(sh, w, false) },
         "export" => sh.vars.for_each { k, v => if v.flags & F_EXPORT != 0 { out.push(k.clone()) } },
-        "variable" => { out = sh.vars.keys() },
+        "variable" => { out = all_vars(sh) },
         "arrayvar" => sh.vars.for_each { k, v => if v.val is .Arr(_) | .Map(_) { out.push(k.clone()) } },
         "function" => { out = sh.funcs.keys() },
         "keyword" => { for k in KEYWORDS { out.push(k.clone()) } },

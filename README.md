@@ -43,7 +43,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - Values are UTF-8 text. Bytes that aren't valid UTF-8 are replaced when they pass through a variable,
   a command substitution or a file name. Data in pipes and files is never touched.
 - Associative arrays keep insertion order; bash's order comes from its hash table.
-- `declare -f` and `type` print a function as it was written, not reformatted.
+- `declare -f` and `type` print a function as it was written, not reformatted, and `jobs` shows commands the same way.
 - An `INT` trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line being typed.
   With `set -e`, Ctrl-C at a plain command such as `sleep 5` leaves the shell running; bash exits.
 - When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.

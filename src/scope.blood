@@ -11,7 +11,7 @@ pub struct Scope { saved: Vec<Saved>, call: bool, deep: u64, tab: bool }
 
 /// A variable in a scope, and `old`, what it covers. The marks belong to the variable, not to what is covered:
 /// `temp`: made by an assignment in front of a command. `own`: a local. `prop`: handed down when its scope ends,
-/// which only happens in POSIX mode. `dead`: no longer temporary, for good. `hard`: handed down even to a global.
+/// which only happens in POSIX mode. `dead`: no longer temporary, until a function hands down a new value. `hard`: handed down even to a global.
 pub struct Saved { name: str, old: Option<Var>, temp: bool, own: bool, prop: bool, dead: bool, hard: bool, deep: u64 }
 
 @derive(Copy)
@@ -167,6 +167,7 @@ priv fn close_scope(mut sh: Sh, special: bool) needs { World } {
         if d.0.own { sh.scopes[at.s].saved[at.k].own = true }
         if x.call {
             sh.scopes[at.s].saved[at.k].temp = true
+            sh.scopes[at.s].saved[at.k].dead = false
             if !sh.scopes[at.s].call { sh.scopes[at.s].saved[at.k].hard = true }
         } else { sh.scopes[at.s].saved[at.k].hard = d.0.hard }
     }

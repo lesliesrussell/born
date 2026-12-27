@@ -108,6 +108,13 @@ pub extern service Sys {
     fn strtod(@ptr s: [u8], end: u64) -> f64 = "strtod";
     fn exe_path(@ptr mut b: [u8], mut n: Size32) -> i32 = "_NSGetExecutablePath";
     fn login_name(@ptr mut b: [u8], n: u64) -> i32 = "getlogin_r";
+    // born-0kk
+    fn clock(kind: i32) -> u64 = "clock_gettime_nsec_np";
+    fn getpwuid(id: u32) -> u64 = "getpwuid";
+    fn getpwnam(@ptr name: [u8]) -> u64 = "getpwnam";
+    /// Copies what the system keeps at an address.
+    fn fetch(@ptr mut b: [u64], at: u64, n: u64) -> u64 = "memcpy";
+    fn text_at(@ptr mut b: [u8], n: u64, @ptr f: [u8], ...at: u64) -> i32 = "snprintf";
     fn strcoll(@ptr a: [u8], @ptr b: [u8]) -> i32 = "strcoll";
     fn setlocale(cat: i32, @ptr name: [u8]) -> u64 = "setlocale";
     fn getrlimit(what: i32, mut r: RLimit) -> i32 = "getrlimit";

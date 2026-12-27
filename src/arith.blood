@@ -46,7 +46,8 @@ priv fn arith_as(mut sh: Sh, who: str, s: str) -> Option<i64> needs { World } fa
     match r {
         .Ok(n) => .Some(n),
         .Err(e) => match e {
-            .Discard(_) => .None,
+            // born-0kk
+            .Discard(n) if n & TOP == 0 => .None,
             _ => { fail e },
         },
     }
@@ -122,7 +123,14 @@ priv fn a_resolve(mut sh: Sh, a: Ar, mut p: Place) needs { World } fails { Ctl }
         p.key = .Some("0")
         return
     }
-    p.key = .Some("${arith_deep(mut sh, key, a.depth + 1)?}")
+    // born-0kk
+    p.key = .Some("${match try arith_deep(mut sh, key, a.depth + 1) {
+        .Ok(n) => n,
+        .Err(e) => match e {
+            .Discard(1) => { fail top_ctl(sh, 1) },
+            _ => { fail e },
+        },
+    }}")
 }
 
 // born-4ad

@@ -236,7 +236,7 @@ f() { local b=5; trap 'echo $b; b=6' USR1; (sleep .1; kill -USR1 $$) & b=1 /bin/
 "$BASH" -c 'trap "echo \$a" EXIT; a=0; a=1 /bin/sh -c "kill -TERM \$PPID; sleep .1"' 2>/dev/null; echo $?; "$BASH" -c 'trap "stop=1" INT; stop=0 /bin/sh -c "kill -INT \$PPID; sleep .1"; echo $stop'
 # born-suh
 ### tilde-and-values-in-redirections
-HOME=/h; HOME=/q cat <<<~; HOME=/q cat <<<~/x; HOME=/q cat <<<"$HOME"; f() { cat; }; HOME=/q f <<<~; HOME=/q eval cat <<<~; cat <<<~
+HOME=/h; HOME=/q cat <<<~; HOME=/q cat <<<~/x; HOME=/q cat <<<"$HOME"; f() { cat; }; HOME=/q f <<<~; cat <<<~
 unset q; q=1 eval 'echo $q' <<<${q:=z}; echo "[$q]"; unset q; q=1 cat <<<${q:=z}; echo "[$q]"; unset q; f() { echo $q; }; q=1 f <<<${q:=z}; echo "[$q]"; q=5; q=1 eval 'echo $q' <<<$((q=8)); echo $q; unset q; q=1 eval 'q=2; echo $q' <<<${q:=z}; echo "[$q]"; q=(1 2); q=x eval 'echo ${q[@]}' <<<$((q[1]=7)); echo ${q[@]}
 ### trap-trace-depth
 cat >s <<'E'

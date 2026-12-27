@@ -31,7 +31,7 @@ pub struct Args { v: Vec<str>, at: u64 }
 pub enum Val { Unset, Str { s: str }, Arr { a: Arr }, Map { m: std.OrderedMap<str, str> } }
 pub struct Var { val: Val, flags: u32 }
 
-pub struct Frame { name: str, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool }
+pub struct Frame { name: str, line: u64, src: str, opts: Option<Opts>, is_fn: bool, hid: bool, given: Option<Vec<str>> }
 pub struct Func { master: Cmd, free: Vec<Cmd>, gen: u64, src: str, exported: bool, file: str }
 
 @derive(Copy)
@@ -47,7 +47,7 @@ pub struct Shopts { extglob: bool, nullglob: bool, dotglob: bool, failglob: bool
 
 /// `sts` holds raw wait statuses, -1 while a process runs; `pf`: started under `pipefail`;
 /// `told`: the user knows that it stopped.
-pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool, turn: u64, hurt: bool }
+pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool, turn: u64, hurt: bool, seen: bool }
 
 pub struct Pend { name: str, items: Vec<PendEl>, append: bool }
 pub struct PendEl { key: Option<str>, append: bool, val: str }
@@ -59,6 +59,9 @@ pub struct Sh {
     builtins: Set<str>
     disabled: Set<str>
     hashed: Map<str, str>
+    // born-0kk
+    /// How often each remembered command has been run.
+    hits: Map<str, u32>
     args: Args
     arg0: str
     src: str
@@ -83,6 +86,9 @@ pub struct Sh {
     jobs: Vec<Job>
     traps: Map<str, str>
     in_trap: bool
+    // born-0kk
+    /// Which of the traps DEBUG (1), ERR (2) and RETURN (4) are running.
+    busy: u8
     sigs: bool
     pending: Vec<i32>
     procs: Vec<Proc>
@@ -150,6 +156,27 @@ pub struct Sh {
     env: Vec<Saved>
     /// What is written now goes no further than those.
     shy: bool
+    /// Did the last builtin fail in a way that ends a script in POSIX mode? 1: unless the status is tested, 2: always.
+    grave: u8
+    /// What `command` runs can't end the script by a syntax error or a missing file.
+    eased: bool
+    /// `break 0`: the loops end with status 1.
+    odd_break: bool
+    /// Running jobs that `disown` took off the list. Until a plain `wait`, they count as ended with status 0.
+    ghosts: Set<i32>
+    /// `exit` was called: what a function or an assignment in front hides stays hidden, for the EXIT trap.
+    bail: bool
+    /// The EXIT trap is running.
+    leaving: bool
+    /// The child about to start is a `( .. )`.
+    group: bool
+    /// With extdebug: the positional parameters when it was turned on, for BASH_ARGV.
+    first: Option<Vec<str>>
+    debugging: bool
+    /// Attributes given to variables that the shell works out, such as RANDOM.
+    marks: Map<str, u32>
+    /// What an assignment to BASH_SUBSHELL adds.
+    extra: i64
     /// `declare_all` works on a local that has been made already.
     placed: bool
     /// A background job, which starts out ignoring INT and QUIT: 1 while it is set up, then 2.
@@ -219,6 +246,29 @@ priv fn flag_on(v: Var, f: u32) -> bool { v.flags & f != 0 }
 priv const FILE_END: i32 = 257
 
 priv fn fatal_ctl(sh: Sh) -> Ctl { if sh.o.interactive { .Discard(1) } else if sh.starting && sh.subshell == 0 { .Discard(FILE_END) } else { .Exit(fatal(sh)) } }
+
+// born-0kk
+/// Marks on the status of a `Discard`. TOP: it goes through any `eval` up to the line of the script that is running.
+/// MILD: it doesn't end a script in POSIX mode, as status 1 alone does.
+priv const TOP: i32 = 512
+priv const MILD: i32 = 1024
+
+/// For errors that end the whole line, and with `-c` everything.
+priv fn top_ctl(sh: Sh, n: i32) -> Ctl { if sh.from_c && !sh.o.interactive && !sh.leaving { .Exit(1) } else { .Discard(n | TOP) } }
+
+/// The status of a child that ended with `Discard(n)`.
+priv fn dropped(sh: Sh, n: i32) -> i32 { if n == 1 && sh.o.posix && !sh.o.interactive { fatal(sh) } else if n & TOP != 0 { 1 } else { n & 255 } }
+
+/// The number of an array element. A bad one is a worse error than a bad number elsewhere.
+priv fn subscript(mut sh: Sh, key: str) -> i64 needs { World } fails { Ctl } {
+    match try arith(mut sh, key) {
+        .Ok(n) => n,
+        .Err(e) => match e {
+            .Discard(1) => { fail top_ctl(sh, 1) },
+            _ => { fail e },
+        },
+    }
+}
 
 priv fn fatal(sh: Sh) -> i32 { if sh.from_c && (sh.subshell == 0 || sh.direct) && !sh.o.errexit { 127 } else { 1 } }
 
@@ -490,6 +540,9 @@ priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
     match name {
         "HISTCMD" => .Some("${sh.hist.len()}"),
         "LINENO" => .Some("${sh.line}"),
+        // born-0kk
+        "BASH_ARGV0" => .Some(sh.arg0.clone()),
+        "BASH_MONOSECONDS" => .Some("${Sys.clock(6) / 1000000000}"),
         "SECONDS" => .Some("${std.time.wall_ns() / 1000000000 - sh.t0}"),
         "EPOCHSECONDS" => .Some("${std.time.wall_ns() / 1000000000}"),
         "EPOCHREALTIME" => {
@@ -499,7 +552,7 @@ priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
         },
         "GROUPS" => if dynamic_list(sh, "GROUPS") is .Some(g) && !g.is_empty() { .Some(g[0].clone()) } else { .None },
         "BASHPID" => .Some("${Sys.getpid()}"),
-        "BASH_SUBSHELL" => .Some("${sh.subshell}"),
+        "BASH_SUBSHELL" => .Some("${sh.subshell.to_i64() + sh.extra}"),
         "BASH_COMMAND" => .Some(sh.cmd.clone()),
         "FUNCNAME" => if in_func(sh) && !sh.frames[sh.frames.len() - 1].hid { .Some(sh.frames[sh.frames.len() - 1].name.clone()) } else { .None },
         "BASH_SOURCE" => if no_main(sh) && sh.frames.is_empty() { .None } else { .Some(sh.src.clone()) },
@@ -553,6 +606,14 @@ priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
             out.push(sh.src.clone())
             for i in 0..(if no_main(sh) { n - 1 } else { n }) { out.push(sh.frames[n - 1 - i].src.clone()) }
         },
+        // born-0kk
+        "BASH_ARGC" | "BASH_ARGV" => {
+            if sh.first.is_none() && n > 0 { return .None }
+            let all: Vec<Vec<str>> = []
+            for i in 0..n { if sh.frames[n - 1 - i].given is .Some(g) { all.push(g.clone()) } }
+            all.push(if sh.first is .Some(g) { g.clone() } else { args_all(sh.args) })
+            for g in all { if name == "BASH_ARGC" { out.push("${g.len()}") } else { for k in 0..g.len() { out.push(g[g.len() - 1 - k].clone()) } } }
+        },
         "GROUPS" => {
             let g: Vec<u32> = Vec.filled(64, 0)
             let k = Sys.getgroups(64, mut g)
@@ -602,6 +663,8 @@ priv fn is_assoc(sh: Sh, name: str) -> bool {
 
 priv fn has_flag(sh: Sh, name: str, f: u32) -> bool {
     if sh.vars.get_view_str(name) is .Some(v) { if v.flags & f != 0 { return true } }
+    // born-0kk
+    if !sh.marks.is_empty() && is_self(sh, name) { if (sh.marks.lookup_str(name) ?? 0) & f != 0 { return true } }
     // born-suh
     f & F_RO != 0 && name is "SHELLOPTS" | "BASHOPTS"
 }
@@ -619,7 +682,8 @@ priv fn check_ro(sh: Sh, name: str) needs { Sys } fails { Ctl } {
 priv fn cooked(mut sh: Sh, name: str, move v: str) -> str needs { World } fails { Ctl } {
     let f: u32 = if sh.vars.get_view_str(name) is .Some(x) { x.flags } else { 0 }
     if f & (F_INT | F_LOWER | F_UPPER | F_CAP) == 0 { return v }
-    if f & F_INT != 0 { return "${arith(mut sh, v)?}" }
+    // born-0kk
+    if f & F_INT != 0 { return "${subscript(mut sh, v)?}" }
     if f & F_LOWER != 0 { return v.lower() }
     if f & F_CAP != 0 {
         if v.is_empty() { return v }
@@ -643,20 +707,14 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
         return
     }
     check_ro(sh, name)?
+    // born-0kk
+    if is_self(sh, name) {
+        set_self(mut sh, name, v)
+        return
+    }
     let x = cooked(mut sh, name, move v)?
     put_raw(mut sh, name, move x)
-    // born-376
-    if sh.plain.contains(name) {
-        // Special no more.
-    } else if (name == "SECONDS" || name == "RANDOM") && is_mine(sh, name) && !sh.outer {
-        // A local is an ordinary variable.
-    } else if name == "SECONDS" {
-        sh.t0 = std.time.wall_ns() / 1000000000 - (whole(get_or(sh, "SECONDS", "0")) ?? 0)
-        let _ = sh.vars.remove("SECONDS")
-    } else if name == "RANDOM" {
-        sh.rnd = (whole(get_or(sh, "RANDOM", "0")) ?? 0).to_u32()
-        let _ = sh.vars.remove("RANDOM")
-    } else if name == "OPTIND" {
+    if name == "OPTIND" {
         sh.getopt_at = 0
     } else { settle(mut sh, name) }
 }
@@ -676,7 +734,11 @@ priv fn settle(mut sh: Sh, name: str) needs { World } {
                 let _ = Sys.setlocale(c.0, cs(l))
             }
         },
-        "PATH" => sh.hashed.clear(),
+        "PATH" => {
+            sh.hashed.clear()
+            // born-0kk
+            sh.hits.clear()
+        },
         "GLOBIGNORE" => {
             let v = get(sh, name)
             if v.is_none() { shopt_set(mut sh, "dotglob", false) } else if v != .Some("") { shopt_set(mut sh, "dotglob", true) }
@@ -749,10 +811,12 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
         return r?
     } }
     check_ro(sh, name)?
+    // born-0kk
+    if is_self(sh, name) { return }
     let assoc = is_assoc(sh, name)
     let k: i64 = 0
     if !assoc {
-        k = if key.trim().is_empty() { 0 } else { arith(mut sh, key)? }
+        k = if key.trim().is_empty() { 0 } else { subscript(mut sh, key)? }
     } else if key.is_empty() {
         warn(sh, "$name[]: bad array subscript")
         fail .Discard(1)
@@ -813,6 +877,8 @@ priv fn set_elem(mut sh: Sh, name0: str, key: str, move v: str, append: bool) ne
 priv fn set_list(mut sh: Sh, name0: str, move vs: Vec<str>) needs { World } fails { Ctl } {
     let name = deref(sh, name0)
     check_ro(sh, name)?
+    // born-0kk
+    if is_self(sh, name) { return }
     put_val(mut sh, name, arr_of(move vs))
 }
 
@@ -826,6 +892,7 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
         return r?
     } }
     check_ro(sh, name)?
+    if is_self(sh, name) { return }
     if is_assoc(sh, name) {
         if !append && !is_magic(sh, name) { put_val(mut sh, name, .Map(std.OrderedMap.new())) }
         // born-4ad
@@ -856,7 +923,7 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
     let next = arr_next(a)
     for it in items {
         if it.key is .Some(k) {
-            next = arith(mut sh, k)?
+            next = subscript(mut sh, k)?
             if next < 0 { next = next.wrapping_add(arr_next(a)) }
         }
         if next < 0 {
@@ -874,6 +941,11 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
 }
 
 priv fn set_flags(mut sh: Sh, name: str, on: u32, off: u32) {
+    // born-0kk
+    if is_self(sh, name) {
+        sh.marks.insert(name.clone(), ((sh.marks.lookup_str(name) ?? 0) | on) & ~off)
+        return
+    }
     if !sh.vars.contains_str(name) { sh.vars.insert(name.clone(), Var { val: .Unset, flags: 0 }) }
     if sh.vars.index_of_str_opt(name) is .Some(i) { sh.vars.with_value_mut(i) { x => x.flags = (x.flags | on) & ~off } }
 }
@@ -882,6 +954,8 @@ priv fn set_flags(mut sh: Sh, name: str, on: u32, off: u32) {
 priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World } fails { Ctl } {
     let name = if nameref { name0.clone() } else { deref(sh, name0) }
     if has_flag(sh, name, F_RO) {
+        // born-0kk
+        sh.grave = 1
         warn(sh, "unset: $name: cannot unset: readonly variable")
         return false
     }
@@ -899,6 +973,10 @@ priv fn unset_var(mut sh: Sh, name0: str, nameref: bool) -> bool needs { World }
     }
     if !nameref && name != "PIPESTATUS" && name != "_" && !is_mine(sh, name) && is_special(sh, name) { let _ = sh.plain.insert(name.clone()) }
     // born-0kk
+    if sh.shy && env_at(sh, name).is_some() {
+        let _ = sh.vars.shift_remove(name)
+        return true
+    }
     let _ = drop_env(mut sh, name)
     if unset_scoped(mut sh, name) { return true }
     let _ = sh.vars.shift_remove(name)
@@ -915,6 +993,94 @@ priv fn fn_depth(sh: Sh) -> u64 {
 }
 
 /// Is this one of the variables whose value the shell makes up when asked?
+// born-0kk
+/// The variables that `declare` lists though they aren't stored.
+priv const LISTED: [str; 11] = [
+    "BASHOPTS", "BASH_ALIASES", "BASH_ARGC", "BASH_ARGV", "BASH_CMDS", "BASH_LINENO", "BASH_SOURCE", "DIRSTACK", "GROUPS", "PIPESTATUS"
+    "SHELLOPTS"
+]
+
+/// Those that `declare` leaves out, because they are different every time.
+priv const MOVING: [str; 12] = [
+    "BASHPID", "BASH_ARGV0", "BASH_COMMAND", "BASH_MONOSECONDS", "BASH_SUBSHELL", "EPOCHREALTIME", "EPOCHSECONDS", "HISTCMD"
+    "LINENO", "RANDOM", "SECONDS", "SRANDOM"
+]
+
+/// A variable with its attributes, also one that the shell works out when asked.
+priv fn whole_var(sh: Sh, name: str) -> Option<Var> needs { World } {
+    let flags: u32 = 0
+    if name == "_" { return .Some(Var { val: .Str(sh.last_arg.clone()), flags: 0 }) }
+    if sh.vars.lookup_str(name) is .Some(v) {
+        if !(v.val is .Unset && name is "SHELLOPTS" | "BASHOPTS") { return .Some(move v) }
+        flags = v.flags
+    }
+    if sh.plain.contains(name) { return .None }
+    flags = flags | (sh.marks.lookup_str(name) ?? 0)
+    if is_magic(sh, name) { return .Some(Var { val: .Map(magic_map(sh, name)), flags: 0 }) }
+    match name {
+        "RANDOM" => {
+            let n = sh.rnd.wrapping_mul(1103515245).wrapping_add(12345)
+            return .Some(Var { val: .Str("${(n >> 16) & 32767}"), flags: flags | F_INT })
+        },
+        "SRANDOM" => { return .Some(Var { val: .Str("${sh.rnd.wrapping_mul(1103515245).wrapping_add(12345)}"), flags: flags | F_INT }) },
+        "FUNCNAME" => if !in_func(sh) { return .Some(Var { val: arr_of([]), flags: flags | F_BLANK }) },
+        "DIRSTACK" => {
+            let all: Vec<str> = [cwd()]
+            for d in sh.dirs { all.push(d.clone()) }
+            return .Some(Var { val: arr_of(all), flags })
+        },
+        _ => {},
+    }
+    if dynamic_list(sh, name) is .Some(l) { return .Some(Var { val: arr_of(l), flags }) }
+    let .Some(s) = dynamic(sh, name) else { return .None }
+    flags = flags | match name {
+        "SECONDS" | "BASHPID" | "HISTCMD" => F_INT,
+        "SHELLOPTS" | "BASHOPTS" => F_RO,
+        _ => 0,
+    }
+    .Some(Var { val: .Str(move s), flags })
+}
+
+priv fn listed_vars(sh: Sh) -> Vec<str> {
+    let names = sh.vars.keys()
+    for n in LISTED { if !sh.vars.contains_str(n) && !sh.plain.contains(n) { names.push(n.clone()) } }
+    if !sh.vars.contains_str("_") { names.push("_") }
+    if in_func(sh) && !sh.vars.contains_str("FUNCNAME") && !sh.plain.contains("FUNCNAME") { names.push("FUNCNAME") }
+    names.sort()
+    names
+}
+
+/// The names of all variables, also those that change by themselves.
+priv fn all_vars(sh: Sh) -> Vec<str> {
+    let names = listed_vars(sh)
+    for n in MOVING { if !sh.vars.contains_str(n) && !sh.plain.contains(n) { names.push(n.clone()) } }
+    names.sort()
+    names
+}
+
+/// Is `name` worked out by the shell when asked for? Not if a local or an assignment in front hides it.
+priv fn is_self(sh: Sh, name: str) -> bool {
+    if name.len() < 6 || name.byte(0) > 'S' { return false }
+    match name {
+        "BASHPID" | "BASH_ARGV0" | "BASH_COMMAND" | "BASH_MONOSECONDS" | "BASH_SUBSHELL" | "EPOCHREALTIME" | "EPOCHSECONDS" | "HISTCMD" => {},
+        "LINENO" | "RANDOM" | "SECONDS" | "SRANDOM" | "GROUPS" | "DIRSTACK" | "FUNCNAME" | "PIPESTATUS" => {},
+        "BASH_ARGC" | "BASH_ARGV" | "BASH_LINENO" | "BASH_SOURCE" => {},
+        _ => { return false },
+    }
+    !sh.vars.contains_str(name) && !sh.plain.contains(name)
+}
+
+/// Assigning to such a variable: a few take it to heart, the others ignore it.
+priv fn set_self(mut sh: Sh, name: str, v: str) needs { World } {
+    match name {
+        "SECONDS" => { sh.t0 = std.time.wall_ns() / 1000000000 - (whole(v) ?? 0) },
+        "RANDOM" => { sh.rnd = (whole(v) ?? 0).to_u32() },
+        "BASH_ARGV0" => { sh.arg0 = v.clone() },
+        "BASH_SUBSHELL" => { sh.extra = (whole(v) ?? 0) - sh.subshell.to_i64() },
+        _ => {},
+    }
+}
+
 priv fn is_special(sh: Sh, name: str) -> bool needs { World } {
     name is "RANDOM" | "SRANDOM" | "FUNCNAME" || is_magic(sh, name) || dynamic_list(sh, name).is_some() || dynamic(sh, name).is_some()
 }
@@ -926,7 +1092,9 @@ priv fn unset_elem(mut sh: Sh, name0: str, key: str) -> bool needs { World } fai
         warn(sh, "unset: $name: cannot unset: readonly variable")
         return false
     }
-    let k: i64 = if is_assoc(sh, name) { 0 } else { arith(mut sh, key)? }
+    // born-0kk
+    if !sh.vars.contains_str(name) && !is_special(sh, name) { return true }
+    let k: i64 = if is_assoc(sh, name) { 0 } else { subscript(mut sh, key)? }
     // born-4ad
     if has_flag(sh, name, F_BLANK) {
         if k < 0 { warn(sh, "unset: [$key]: bad array subscript") }
@@ -1140,6 +1308,11 @@ priv fn default_shopts() -> Map<str, bool> {
 
 priv fn shopt_set(mut sh: Sh, n: str, v: bool) {
     sh.shopts.insert(n.clone(), v)
+    // born-0kk
+    if n == "extdebug" {
+        sh.debugging = v
+        if v && sh.first.is_none() { sh.first = .Some(args_all(sh.args)) }
+    }
     match n {
         "extglob" => { sh.so.extglob = v },
         "nullglob" => { sh.so.nullglob = v },

@@ -177,7 +177,11 @@ declare -A m; read 'm["a b"]' <<<5; read "m['c']" <<<6; read 'm[d\ e]' <<<7; k='
 [ -v 'm["a b"]' ]; echo $?; test -v "m['c']"; echo $?; [ -v 'm[$k]' ]; echo $?; [[ -v m[$k] ]]; echo $?; [ -v 'm[no]' ]; echo $?; k='$x'; m[$k]=1; [[ -v m[$k] ]]; echo $?
 declare -A w; (exit 3) & wait -n -p 'w["q r"]'; echo $? "${!w[@]}"; a=(1); read 'a["1"]' <<<5; declare -p a; getopts a 'x y' -a 2>/dev/null; echo $?
 ### key-text-runs-nothing
-declare -A m; k='$(touch RAN)`touch RAN`'; if [[ -n $BORN_VERSION ]]; then read "m[$k]" <<<1; read 'm[$k]' <<<1; printf -v "m[$k]" 1; [ -v "m[$k]" ]; a=(1); read "a[$k]" <<<1; [ -v "a[$k]" ]; fi 2>/dev/null; ls
+declare -A m; k='$(touch RAN)`touch RAN`'; if [[ -n $BORN_VERSION ]]; then read "m[$k]" <<<1; read 'm[$k]' <<<1; printf -v "m[$k]" 1; [ -v "m[$k]" ]; a=(1); fi 2>/dev/null
+# born-0kk
+a=(1); [[ -z $BORN_VERSION ]] || { read "a[$k]" <<<1; } 2>/dev/null
+[[ -z $BORN_VERSION ]] || { [ -v "a[$k]" ]; } 2>/dev/null
+ls
 ### wait-after-end
 (exit 3) & p=$!; sleep .1; wait; wait $p; echo $?; (exit 3) & a=$!; (exit 4) & b=$!; sleep .1; wait; wait $a 2>/dev/null; echo $?; wait $b; echo $?
 ### child-trap-exact

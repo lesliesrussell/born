@@ -173,6 +173,18 @@ priv fn expand_str(mut sh: Sh, w: Word) -> str needs { World } fails { Ctl } {
 
 priv fn expand_pat(mut sh: Sh, w: Word) -> str needs { World } fails { Ctl } { expand_as(mut sh, w.ps, P_PAT, false)? }
 
+// born-0kk
+/// A number in `${a:1:2}`. A bad one never ends the script.
+priv fn mild(mut sh: Sh, s: str) -> i64 needs { World } fails { Ctl } {
+    match try arith(mut sh, s) {
+        .Ok(n) => n,
+        .Err(e) => match e {
+            .Discard(1) => { fail .Discard(1 | MILD) },
+            _ => { fail e },
+        },
+    }
+}
+
 priv fn expand_arith(mut sh: Sh, w: Word) -> i64 needs { World } fails { Ctl } {
     let s = if w.ps.len() == 1 && w.ps[0] is .Lit(_) { lit_of(w) } else { expand_as(mut sh, w.ps, P_TEXT, true)? }
     arith(mut sh, s)?
@@ -219,12 +231,30 @@ priv fn ex_parts(mut sh: Sh, ps: Vec<Part>, mut a: Acc, q: bool, sl: bool) needs
 
 priv fn tilde_dir(sh: Sh, user: str) -> str needs { World } {
     // born-suh
-    if user.is_empty() { return if sh.home is .Some(h) { h.clone() } else { get_or(sh, "HOME", "~") } }
+    if user.is_empty() {
+        if sh.home is .Some(h) { return h.clone() }
+        // born-0kk
+        return get(sh, "HOME") ?? pw_text(Sys.getpwuid(Sys.getuid()), PW_DIR) ?? "~"
+    }
     if user == "+" { return get_or(sh, "PWD", "~+") }
     if user == "-" { return get_or(sh, "OLDPWD", "~-") }
-    if user == "root" { return if is_dir("/var/root") { "/var/root" } else { "/root" } }
-    for d in ["/Users", "/home"] { if is_dir("$d/$user") { return "$d/$user" } }
-    "~$user"
+    pw_text(Sys.getpwnam(cs(user)), PW_DIR) ?? "~$user"
+}
+
+// born-0kk
+/// Where the home directory and the login shell are in what the system tells about a user, in words of eight bytes.
+priv const PW_DIR: u64 = 6
+priv const PW_SHELL: u64 = 7
+
+priv fn pw_text(at: u64, k: u64) -> Option<str> needs { Sys } {
+    if at == 0 { return .None }
+    let w: Vec<u64> = Vec.filled(8, 0)
+    let _ = Sys.fetch(mut w, at, 64)
+    if w[k] == 0 { return .None }
+    let b: Vec<u8> = Vec.filled(1024, 0)
+    let n = Sys.text_at(mut b, 1024, cs("%s"), w[k])
+    if n < 0 || n >= 1024 { return .None }
+    .Some(std.text.from_utf8_lossy(b[0..n.to_u64()]))
 }
 
 // ---- parameters ----
@@ -285,7 +315,7 @@ priv fn bad_place(sh: Sh, name: str) needs { World } { warn(sh, "$name: bad arra
 
 priv fn sub_key(mut sh: Sh, name: str, ps: Vec<Part>) -> str needs { World } fails { Ctl } {
     let k = expand_as(mut sh, ps, P_TEXT, false)?
-    if is_assoc(sh, name) { k } else { "${arith(mut sh, k)?}" }
+    if is_assoc(sh, name) { k } else { "${subscript(mut sh, k)?}" }
 }
 
 /// One parameter's value or values, before operators.
@@ -321,7 +351,8 @@ priv fn fetch_param(mut sh: Sh, p: Param) -> Got needs { World } fails { Ctl } {
     if t.is_empty() {
         if p.op == 0 || !g.set {
             warn(sh, "${p.name}: invalid indirect expansion")
-            fail .Discard(1)
+            // born-0kk
+            fail .Discard(1 | MILD)
         }
         return Got { multi: false, star: false, set: false, vals: [""], name: move t, key: .None }
     }
@@ -378,7 +409,7 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         fail .Discard(1)
     }
     if p.op == 'N' {
-        let names = [n.clone() for n in sh.vars.keys_view() if n.starts_with(p.name)]
+        let names = [n.clone() for n in all_vars(sh) if n.starts_with(p.name)]
         names.sort()
         emit(mut a, Got { multi: true, star: !p.dbl, set: true, vals: [], name: "", key: .None }, names, q)
         return
@@ -662,11 +693,12 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         if !any { return }
     }
     let e1 = expand_as(mut sh, p.arg, P_TEXT, true)?
-    let off = arith(mut sh, e1)?
+    // born-0kk
+    let off = mild(mut sh, e1)?
     let len: i64 = std.i64.MAX
     if p.has2 {
         let e2 = expand_as(mut sh, p.arg2, P_TEXT, true)?
-        len = arith(mut sh, e2)?
+        len = mild(mut sh, e2)?
     }
     if g.multi {
         // born-od3
@@ -676,7 +708,7 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
             if lo < 0 || lo > arr_next(arr).wrapping_sub(1) { return }
             if len < 0 {
                 warn(sh, "$len: substring expression < 0")
-                fail .Discard(1)
+                fail .Discard(1 | MILD)
             }
             emit(mut a, g, arr_slice(arr, lo, len.to_u64()), q)
             return
@@ -690,7 +722,7 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
         if from < 0 || from > n { return }
         if len < 0 {
             warn(sh, "${std.text.show(len).trim()}: substring expression < 0")
-            fail .Discard(1)
+            fail .Discard(1 | MILD)
         }
         let out: Vec<str> = []
         let i = from
@@ -715,14 +747,15 @@ priv fn substring(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
     let to = if len < 0 { n + len } else if len > n - from { n } else { from + len }
     if to < from {
         warn(sh, "$len: substring expression < 0")
-        fail .Discard(1)
+        fail .Discard(1 | MILD)
     }
     add_value(mut a, s[char_at(s, from.to_u64())..char_at(s, to.to_u64())].clone(), q)
 }
 
-priv fn attrs(sh: Sh, name: str) -> str {
+priv fn attrs(sh: Sh, name: str) -> str needs { World } {
     let s = ""
-    let .Some(v) = sh.vars.get_view_str(name) else { return s }
+    // born-0kk
+    let .Some(v) = whole_var(sh, name) else { return s }
     if v.val is .Arr(_) { s.push("a") }
     if v.val is .Map(_) { s.push("A") }
     if v.flags & F_INT != 0 { s.push("i") }
@@ -740,7 +773,7 @@ priv fn transform(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
     let t = deref(sh, g.name)
     if p.anchor == 'a' {
         let f = attrs(sh, t)
-        if sh.vars.contains_str(t) { emit(mut a, g, [f.clone() for _ in g.vals], q) }
+        if sh.vars.contains_str(t) || is_special(sh, t) { emit(mut a, g, [f.clone() for _ in g.vals], q) }
         return
     }
     // born-376
@@ -782,7 +815,8 @@ priv fn transform(mut sh: Sh, p: Param, g: Got, mut a: Acc, q: bool) needs { Wor
             'L' => v.lower(),
             _ => {
                 warn(sh, "$${${p.name}@${std.text.from_scalar(p.anchor.to_u32())}}: bad substitution")
-                fail .Discard(1)
+                // born-0kk
+                fail fatal_ctl(sh)
             },
         })
     }

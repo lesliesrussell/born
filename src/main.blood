@@ -27,10 +27,10 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
             interactive: false, histexpand: false
         }
         so: Shopts { extglob: false, nullglob: false, dotglob: false, failglob: false, globstar: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit_errexit: false }
-        shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, held: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false
+        shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, held: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false, busy: 0
         sigs: false, pending: [], procs: [], orphans: [], loose: [], parks: [], fed: false, deadly: [], touched: [], deaf: [], was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, hist_own: false, fc_deep: 0, comps: Map.new(), comping: false, begun: "", compopts: [], vi: vi_new(), cut: "", reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
         rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
-        tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", starting: false, plain: Set.new(), direct: false, reaping: false, own: Set.new(), ended: 0, chld: false, quiet: 0, outer: false, turn: 0, watch: false, peek: false, fg_id: 0, mute: false, home: .None, bytes: false, scopes: [], deep: 0, env: [], shy: false, placed: false, args_set: false, cmd: ""
+        tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", starting: false, plain: Set.new(), direct: false, reaping: false, own: Set.new(), ended: 0, chld: false, quiet: 0, outer: false, turn: 0, watch: false, peek: false, fg_id: 0, mute: false, home: .None, bytes: false, scopes: [], deep: 0, env: [], shy: false, placed: false, grave: 0, eased: false, odd_break: false, bail: false, leaving: false, group: false, first: .None, debugging: false, marks: Map.new(), extra: 0, ghosts: Set.new(), hits: Map.new(), args_set: false, cmd: ""
     }
     // born-suh
     for v in std.sys.Env.vars() {
@@ -59,6 +59,11 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
     set_flags(mut sh, "SHLVL", F_EXPORT, 0)
     put_raw(mut sh, "IFS", " \t\n")
     put_raw(mut sh, "OPTIND", "1")
+    // born-0kk
+    set_flags(mut sh, "OPTIND", F_INT, 0)
+    put_raw(mut sh, "OPTERR", "1")
+    if !sh.vars.contains_str("SHELL") { put_raw(mut sh, "SHELL", pw_text(Sys.getpwuid(Sys.getuid()), PW_SHELL) ?? "/bin/sh") }
+    if !sh.vars.contains_str("TERM") { put_raw(mut sh, "TERM", "dumb") }
     // born-q7l
     put_raw(mut sh, "COMP_WORDBREAKS", BREAKS.clone())
     put_raw(mut sh, "PS4", "+ ")
@@ -245,6 +250,8 @@ priv fn start() -> u8 needs { World } {
         sh.src = sh.arg0.clone()
         sh.ctx = "-c: "
         let text = av[i].clone()
+        // born-0kk
+        put_raw(mut sh, "BASH_EXECUTION_STRING", text.clone())
         if i + 1 < av.len() {
             sh.arg0 = av[i + 1].clone()
             sh.src = sh.arg0.clone()
@@ -311,7 +318,8 @@ priv fn from_stdin(mut sh: Sh) -> i32 needs { World } {
             let r = try { eval_text(mut sh, t, line)? } catch {
                 Ctl.Exit(n) => return leave(mut sh, n),
                 Ctl.Return(n) => n,
-                Ctl.Discard(n) => n,
+                // born-0kk
+                Ctl.Discard(n) => dropped(sh, n),
                 Ctl.Break(_) => 0,
                 Ctl.Continue(_) => 0,
             }
