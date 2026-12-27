@@ -314,9 +314,21 @@ struct Lex {
     bad: bool
     /// The text ends in the middle of an escape.
     cut: bool
+    // born-3ol
+    /// Where the last escape ended, and whether a word can start there.
+    esc: (u64, bool)
 }
 
-priv fn lex_new(code: bool) -> Lex { Lex { open: [], code, bad: false, cut: false } }
+priv fn lex_new(code: bool) -> Lex { Lex { open: [], code, bad: false, cut: false, esc: (0, true) } }
+
+// born-3ol
+/// Can a word, or a comment, start at `i`? Not after an escaped blank; an escaped newline counts for nothing.
+priv fn lex_start(l: Lex, s: str, i: u64) -> bool {
+    if i == l.esc.0 { return l.esc.1 }
+    if i == 0 { return true }
+    let c = s.byte(i - 1)
+    c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`'
+}
 
 priv fn lex_top(l: Lex) -> u8 { if l.open.is_empty() { 0 } else { l.open[l.open.len() - 1].0 } }
 
@@ -339,6 +351,8 @@ priv fn lex_step(mut l: Lex, s: str, i: u64) -> u64 {
             l.cut = true
             return next
         }
+        // born-3ol
+        l.esc = (step(s, next), s.byte(next) == '\n' && lex_start(l, s, i))
         return step(s, next)
     }
     if top == 'a' {
@@ -370,7 +384,7 @@ priv fn lex_step(mut l: Lex, s: str, i: u64) -> u64 {
         if c == '"' { let _ = l.open.try_pop() }
         return next
     }
-    let start = i == 0 || s.byte(i - 1) == ' ' || s.byte(i - 1) == '\t' || s.byte(i - 1) == '\n' || s.byte(i - 1) == ';' || s.byte(i - 1) == '|' || s.byte(i - 1) == '&' || s.byte(i - 1) == '(' || s.byte(i - 1) == ')' || s.byte(i - 1) == '`'
+    let start = lex_start(l, s, i)
     match c {
         '"' => l.open.push((c, i)),
         '\'' => {

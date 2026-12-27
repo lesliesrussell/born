@@ -303,7 +303,6 @@ status 1</pre></div>
 <p>born refuses to run some text that bash runs without asking.</p>
 <h3>Names completed with Tab</h3>
 <p>A name you complete is escaped for the quotes the cursor is in. born reads the whole command so far, earlier lines included, to find out which those are. When it can't be sure, Tab beeps and the line stays as it was. That happens inside nested quotes such as <code>"$(cmd "x</code> and after a here-document.</p>
-<p>One gap is known. In a line with an escaped blank just before <code>#</code>, and a quote left open into the next line, a completed name can still run. bash has the same one.</p>
 <h3>Commands hidden in subscripts</h3>
 <p>In bash, arithmetic runs a command that it finds in the value of a variable:</p>
 <div class="box"><pre data-sh>input='b[$(rm -rf ~/work)]'   # imagine this came from a file

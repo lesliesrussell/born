@@ -63,6 +63,10 @@ GROUPS = {
             (': "$(: "x odd/d', '")"\r'), (': "${x:-"y odd/d', '"}"\r'), (": '\rx z2", "\r'\r"), (": '\rx odd/d", "\r'\r"), (': "\rx" "odd/d', '"\r'),
             (': "s\\$(touch PWN)"' + '\x02' * 13, '\r'), (': s\\;touch PWN' + '\x02' * 10, '\r'),
             ("COMP_WORDBREAKS=$' \\\\'\r: \\\"c", '\r'), (': `: back', '`\r'))],
+        # born-3ol
+        # What follows an escaped blank or operator is no comment, so its quote is open on the next line.
+        *[(f': {t}#{q}\rx {q}c;\t\r\x15\x03\0[ -e PWN ] && p PWNED\rp ok', '<ok>\nEND\n') for t in ('a\\ ', 'a\\;', '\\(', 'a\\\t') for q in '"\''],
+        ('p a \\\r#"\r\x03\0p x.t' + '\t\r', '<a>\n<x.txt>\nEND\n'),
         ("set -o vi\rp $'k" + E + '*' + E + '\r[ -e PWN ] && p PWNED', "<k\n' $(touch PWN) #>\nEND\n"), ("set -o vi\rp $'odd/g" + E + '*' + E, '<odd/g!!z>\nEND\n')]),
     'stuck': (SLOW, '\r', ['a x\t\0\x03\0p alive', ('b x\t\0\x03\0p alive', '<alive>\nEND\n'), 'c x\t\0\x03\0p alive',
         "COMP_WORDBREAKS=' '\ra >\t\0\x03\0p alive", "COMP_WORDBREAKS=' '\ra x>y\t\0\x03\0p alive"]),
