@@ -141,7 +141,9 @@ priv fn draw(mut e: Ed) needs { Sys } {
     o.push("\r")
     if here.1 > 0 { o.push("\x1b[${here.1}C") }
     e.row = here.0
-    puts(1, o)
+    // born-5cg
+    // As bash does: `x=$(born -i)` must not get what is drawn.
+    puts(2, o)
 }
 
 /// Row and column of byte `to`, counted from the prompt's last line.
@@ -368,11 +370,11 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             let did = vi_command(mut sh, mut e, k)
             if did is .Editor {
                 let _ = Sys.tcsetattr(0, 1, saved)
-                puts(1, "\r\n")
+                puts(2, "\r\n")
                 let edited = try edit_text(mut sh, e.buf, "")
                 if edited is .Ok(.Some(t)) {
                     e.buf = t.clone()
-                    puts(1, "$t\r\n")
+                    puts(2, "$t\r\n")
                     out = .Line(move t)
                     break
                 }
@@ -399,18 +401,18 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             13 | 10 => {
                 e.cur = e.buf.len()
                 draw(mut e)
-                puts(1, "\r\n")
+                puts(2, "\r\n")
                 out = .Line(e.buf.clone())
                 break
             },
             3 => {
-                puts(1, "^C\r\n")
+                puts(2, "^C\r\n")
                 out = .Cancel
                 break
             },
             4 => {
                 if e.buf.is_empty() {
-                    puts(1, "\r\n")
+                    puts(2, "\r\n")
                     break
                 }
                 if e.cur < e.buf.len() { erase(mut e, e.cur, e.buf.next_grapheme(e.cur)) }
@@ -428,7 +430,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             23 => cut_word(mut e),
             25 => insert(mut e, e.kill.clone()),
             12 => {
-                puts(1, "\x1b[H\x1b[2J")
+                puts(2, "\x1b[H\x1b[2J")
                 e.row = 0
                 e.fresh = true
             },
@@ -685,6 +687,9 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         let shown = try { prompt_text(mut sh, ps, true)? } catch { Ctl.Exit(_) => "$$ ", Ctl.Return(_) => "$$ ", Ctl.Discard(_) => "$$ ", Ctl.Break(_) => "$$ ", Ctl.Continue(_) => "$$ " }
         // born-q7l
         sh.begun = if text.is_empty() { "" } else { "$text\n" }
+        // born-5cg
+        // A program may have kept the terminal.
+        if sh.tty >= 0 && Sys.tcgetpgrp(sh.tty) != sh.pgid { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
         match edit_line(mut sh, shown) {
             .Eof => {
                 // born-3y8

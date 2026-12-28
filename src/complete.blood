@@ -941,12 +941,12 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     s.redir = full.redir
     // A word that itself began on the line before can't be looked up from its second half.
     if full.w != pre.len() + s.w && !pre.is_empty() && how != '=' {
-        puts(1, "\x07")
+        puts(2, "\x07")
         return
     }
     let trust = comp_trust(sh.begun, line, e.cur, s)
     if trust is .Nothing && how != '=' {
-        puts(1, "\x07")
+        puts(2, "\x07")
         return
     }
     let from = s.w
@@ -1014,7 +1014,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
             // `bashdefault` alone brings variables and home directories, not files.
             own = !hits.is_empty() || !(p.1.contains("default") || p.1.contains("bashdefault") && (typed.starts_with("$$") || typed.starts_with("~")))
             if hits.is_empty() && own {
-                puts(1, "\x07")
+                puts(2, "\x07")
                 return
             }
         }
@@ -1058,7 +1058,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     let seen: Set<str> = Set.new()
     hits.retain { h => seen.insert(h.clone()) }
     if hits.is_empty() {
-        puts(1, "\x07")
+        puts(2, "\x07")
         return
     }
     if how == '=' {
@@ -1068,7 +1068,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     if trust is .Plain && !verbatim {
         for h in hits {
             if comp_quote(h, 0) != h {
-                puts(1, "\x07")
+                puts(2, "\x07")
                 return
             }
         }
@@ -1076,7 +1076,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     if how == '*' {
         let all = ["$lead${if verbatim { h.clone() } else { comp_quote(h, 0) }}" for h in hits]
         if inner {
-            puts(1, "\x07")
+            puts(2, "\x07")
             return
         }
         // They are quoted one by one, so a quote left open goes.
@@ -1095,7 +1095,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
         if dir && common.ends_with("/") { common = common[..(common.len() - 1)].clone() }
         let shut = anew || !verbatim && comp_breaks(common, quote)
         if inner && shut {
-            puts(1, "\x07")
+            puts(2, "\x07")
             return
         }
         erase(mut e, if anew { from - 2 } else { from }, e.cur)
@@ -1112,7 +1112,7 @@ priv fn complete(mut sh: Sh, mut e: Ed, how: u8) needs { World } {
     }
     e.tabs += 1
     if e.tabs < 2 {
-        puts(1, "\x07")
+        puts(2, "\x07")
         return
     }
     comp_show(sh, mut e, hits, files, base)
@@ -1135,22 +1135,22 @@ priv fn comp_show(sh: Sh, mut e: Ed, hits: Vec<str>, files: bool, base: str) nee
         wide = std.num.max(wide, n.str_width() + 2)
         names.push(move n)
     }
-    puts(1, "\r\n")
+    puts(2, "\r\n")
     e.row = 0
     if names.len() > 100 {
-        puts(1, "Display all ${names.len()} possibilities? (y or n)")
+        puts(2, "Display all ${names.len()} possibilities? (y or n)")
         while true {
             // born-3y8
             let k = live_key(mut e)
             if k == -2 { return }
             if k == 'y' || k == 'Y' || k == ' ' || k == 9 { break }
             if k == 'n' || k == 'N' || k == 3 || k == 27 || k == 127 || k == -1 {
-                puts(1, "\r\n")
+                puts(2, "\r\n")
                 if k == 3 { e.back = 3 }
                 return
             }
         }
-        puts(1, "\r\n")
+        puts(2, "\r\n")
     }
     let per = std.num.max(e.cols / wide, 1)
     let rows = (names.len() + per - 1) / per
@@ -1164,7 +1164,7 @@ priv fn comp_show(sh: Sh, mut e: Ed, hits: Vec<str>, files: bool, base: str) nee
         }
         o.push("\r\n")
     }
-    puts(1, o)
+    puts(2, o)
 }
 
 /// For the test: `|` marks the cursor.

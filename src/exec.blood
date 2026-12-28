@@ -380,6 +380,8 @@ priv fn die(mut sh: Sh, s: i32) needs { World } {
     if s == 1 && sh.o.interactive { hang_up(mut sh) }
     // The trap sees the status of the last command, as in bash.
     let _ = leave(mut sh, sh.last)
+    // born-5cg
+    if sh.o.interactive { give_back(sh) }
     let _ = Sys.signal_raw(s, 0)
     let _ = Sys.kill(Sys.getpid(), s) ?? 0
     Sys.exit_now(128 + s)

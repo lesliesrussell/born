@@ -559,7 +559,7 @@ priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
             if k == 21 { cut_start(mut e) } else if k == 23 { cut_word(mut e) } else { insert(mut e, e.kill.clone()) }
         },
         12 => {
-            puts(1, "\x1b[H\x1b[2J")
+            puts(2, "\x1b[H\x1b[2J")
             e.row = 0
             e.fresh = true
         },
@@ -572,7 +572,7 @@ priv fn vi_command(mut sh: Sh, mut e: Ed, k0: i32) -> Did needs { World } {
         return .Cancel
     }
     if change && !e.vi.replaying { e.vi.dot = std.mem.take(mut e.vi.rec) }
-    if !ok { puts(1, "\x07") }
+    if !ok { puts(2, "\x07") }
     if e.vi.cmd && did is .Edited { vi_settle(mut e) }
     did
 }

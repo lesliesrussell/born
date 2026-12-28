@@ -106,6 +106,9 @@ pub struct Sh {
     // born-3y8
     /// The process group we wait for, 0 for none: a hangup is passed on to it too.
     front: i32
+    // born-5cg
+    /// The process group that had the terminal before this prompt took it, or 0.
+    lender: i32
     // born-k5b
     /// In the child for `$(..)` or `<(..)` at a prompt: Ctrl-Z must not stop it, for the shell waits for its output.
     steady: bool
