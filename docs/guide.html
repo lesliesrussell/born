@@ -57,6 +57,8 @@ install -m 755 build/born ~/.local/bin/born</pre></div>
 <tr><td><code>born -l</code></td><td>Starts as a login shell.</td></tr>
 <!-- born-3tx -->
 <tr><td><code>born -i -c 'command'</code></td><td>Runs the command as a prompt would, with your <code>~/.bornrc</code> and its aliases, then leaves.</td></tr>
+<!-- born-62v -->
+<tr><td><code>born --posix</code></td><td>Follows the POSIX rules where bash's own differ, as <code>set -o posix</code> does. A link to born named <code>sh</code> does the same.</td></tr>
 <tr><td><code>born --norc</code></td><td>Starts without your <code>~/.bornrc</code>.</td></tr>
 <!-- born-vih -->
 <tr><td><code>born --noprofile</code></td><td>A login shell starts without your <code>~/.born_profile</code>.</td></tr>
@@ -338,6 +340,8 @@ status 1</pre></div>
 <li><code>~</code> always follows <code>HOME</code>. In Homebrew's bash on macOS, <code>HOME=/x; echo ~</code> still prints the old directory.</li>
 <li><code>set</code> also lists <code>BORN_VERSION</code> and <code>COMP_WORDBREAKS</code>, and there is no <code>BASH_LOADABLES_PATH</code>.</li>
 <li>A full <code>declare -p</code> lists variables that change by themselves, such as <code>RANDOM</code>, without a value. bash shows their value once a script has used them.</li>
+<!-- born-62v -->
+<li>After <code>RANDOM=1</code> or another seed, the numbers that follow are not the ones bash gives.</li>
 <li>A script is read whole before it runs, so one that appends to itself doesn't see the addition.</li>
 <li>An <code>EXIT</code> or signal trap uses descriptors 1020 and 1021.</li>
 <li>The wording of some error messages differs. Exit statuses should not.</li>
@@ -345,6 +349,8 @@ status 1</pre></div>
 <h3>At the prompt</h3>
 <ul>
 <li>An <code>INT</code> trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line you are typing. With <code>set -e</code>, Ctrl-C at a plain command such as <code>sleep 5</code> leaves the shell running; bash exits.</li>
+<!-- born-62v -->
+<li>Without a terminal, an <code>INT</code> signal sent while <code>born -i -c</code> is in <code>wait</code> ends it. bash goes on.</li>
 <li>If the editor that vi's <code>v</code> opens fails, the line stays for editing. bash drops it.</li>
 <li><code>fc</code> refuses a number beyond the end of the history. What you edited becomes one history entry, and the <code>fc</code> line stays in the history file as well.</li>
 <li>After a line that ends in a backslash, completion knows the whole command. <code>&lt;(..)</code> counts as one word, <code>@</code> does not split words, long lists have no pager, and <code>-o fullquote</code> has no effect. The target of a redirection completes as a file, and <code>complete</code> prints rules in the order you made them.</li>

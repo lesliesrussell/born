@@ -45,33 +45,33 @@ just build</pre></div></div>
 
 <section class="band" id="fast">
   <div class="rail"><h2>usually faster</h2>
-    <p><span class="stamp">6.0×</span> faster than bash at updating a 20,000-element array in random order.</p>
+    <p><span class="stamp">6.4×</span> faster than bash at updating a 20,000-element array in random order.</p>
     <p>of fifteen tasks, thirteen are faster, one is level and one is slower. all fifteen are here.</p>
     <a href="guide.html#bench">run them yourself</a></div>
   <div id="bench" data-tabs="Benchmarks">
       <div data-tab="arrays"><div class="bars">
         <div class="head"><span>task</span><span class="hot">born</span><span></span><span class="m hot">born</span><span class="n">bash 5.3</span></div>
-        <div><span>random updates</span><span class="bar"><i style="--w:17%"></i></span><span class="x">6.0× faster</span><span class="m">52 ms</span><span class="n">312 ms</span></div>
-        <div><span>map of 20,000 keys</span><span class="bar"><i style="--w:36%"></i></span><span class="x">2.8× faster</span><span class="m">24 ms</span><span class="n">68 ms</span></div>
-        <div><span>append 100,000</span><span class="bar"><i style="--w:40%"></i></span><span class="x">2.5× faster</span><span class="m">57 ms</span><span class="n">143 ms</span></div>
-        <div><span>walk backwards</span><span class="bar"><i style="--w:49%"></i></span><span class="x">2.0× faster</span><span class="m">30 ms</span><span class="n">60 ms</span></div>
-        <div><span>fill from the top</span><span class="bar"><i style="--w:100%"></i></span><span class="x even">16% slower</span><span class="m">37 ms</span><span class="n">32 ms</span></div>
+        <div><span>random updates</span><span class="bar"><i style="--w:16%"></i></span><span class="x">6.4× faster</span><span class="m">54 ms</span><span class="n">342 ms</span></div>
+        <div><span>map of 20,000 keys</span><span class="bar"><i style="--w:35%"></i></span><span class="x">2.8× faster</span><span class="m">24 ms</span><span class="n">67 ms</span></div>
+        <div><span>append 100,000</span><span class="bar"><i style="--w:39%"></i></span><span class="x">2.5× faster</span><span class="m">56 ms</span><span class="n">142 ms</span></div>
+        <div><span>walk backwards</span><span class="bar"><i style="--w:50%"></i></span><span class="x">2.0× faster</span><span class="m">30 ms</span><span class="n">60 ms</span></div>
+        <div><span>fill from the top</span><span class="bar"><i style="--w:100%"></i></span><span class="x even">17% slower</span><span class="m">38 ms</span><span class="n">33 ms</span></div>
       </div></div>
       <div data-tab="scripts"><div class="bars">
         <div class="head"><span>task</span><span class="hot">born</span><span></span><span class="m hot">born</span><span class="n">bash 5.3</span></div>
-        <div><span>string edits</span><span class="bar"><i style="--w:29%"></i></span><span class="x">3.5× faster</span><span class="m">69 ms</span><span class="n">243 ms</span></div>
-        <div><span>count to 300,000</span><span class="bar"><i style="--w:36%"></i></span><span class="x">2.8× faster</span><span class="m">110 ms</span><span class="n">305 ms</span></div>
-        <div><span>fib 21, recursive</span><span class="bar"><i style="--w:37%"></i></span><span class="x">2.7× faster</span><span class="m">61 ms</span><span class="n">166 ms</span></div>
-        <div><span>case and glob match</span><span class="bar"><i style="--w:45%"></i></span><span class="x">2.2× faster</span><span class="m">55 ms</span><span class="n">122 ms</span></div>
-        <div><span>regex match</span><span class="bar"><i style="--w:80%"></i></span><span class="x">1.3× faster</span><span class="m">119 ms</span><span class="n">150 ms</span></div>
+        <div><span>string edits</span><span class="bar"><i style="--w:29%"></i></span><span class="x">3.5× faster</span><span class="m">70 ms</span><span class="n">242 ms</span></div>
+        <div><span>count to 300,000</span><span class="bar"><i style="--w:38%"></i></span><span class="x">2.7× faster</span><span class="m">114 ms</span><span class="n">301 ms</span></div>
+        <div><span>fib 21, recursive</span><span class="bar"><i style="--w:38%"></i></span><span class="x">2.6× faster</span><span class="m">64 ms</span><span class="n">166 ms</span></div>
+        <div><span>case and glob match</span><span class="bar"><i style="--w:47%"></i></span><span class="x">2.1× faster</span><span class="m">56 ms</span><span class="n">119 ms</span></div>
+        <div><span>regex match</span><span class="bar"><i style="--w:82%"></i></span><span class="x">1.2× faster</span><span class="m">121 ms</span><span class="n">148 ms</span></div>
       </div></div>
       <div data-tab="files and programs"><div class="bars">
         <div class="head"><span>task</span><span class="hot">born</span><span></span><span class="m hot">born</span><span class="n">bash 5.3</span></div>
-        <div><span>start and exit</span><span class="bar"><i style="--w:48%"></i></span><span class="x">2.1× faster</span><span class="m">3 ms</span><span class="n">7 ms</span></div>
-        <div><span>read 100,000 lines</span><span class="bar"><i style="--w:59%"></i></span><span class="x">1.7× faster</span><span class="m">203 ms</span><span class="n">345 ms</span></div>
-        <div><span>mapfile 100,000 lines</span><span class="bar"><i style="--w:83%"></i></span><span class="x">1.2× faster</span><span class="m">18 ms</span><span class="n">22 ms</span></div>
-        <div><span>1,000 $(..)</span><span class="bar"><i style="--w:90%"></i></span><span class="x">1.1× faster</span><span class="m">609 ms</span><span class="n">675 ms</span></div>
-        <div><span>300 programs</span><span class="bar"><i style="--w:100%"></i></span><span class="x even">level</span><span class="m">506 ms</span><span class="n">504 ms</span></div>
+        <div><span>start and exit</span><span class="bar"><i style="--w:57%"></i></span><span class="x">1.8× faster</span><span class="m">3 ms</span><span class="n">6 ms</span></div>
+        <div><span>read 100,000 lines</span><span class="bar"><i style="--w:66%"></i></span><span class="x">1.5× faster</span><span class="m">227 ms</span><span class="n">344 ms</span></div>
+        <div><span>mapfile 100,000 lines</span><span class="bar"><i style="--w:81%"></i></span><span class="x">1.2× faster</span><span class="m">16 ms</span><span class="n">20 ms</span></div>
+        <div><span>1,000 $(..)</span><span class="bar"><i style="--w:89%"></i></span><span class="x">1.1× faster</span><span class="m">576 ms</span><span class="n">648 ms</span></div>
+        <div><span>300 programs</span><span class="bar"><i style="--w:100%"></i></span><span class="x even">level</span><span class="m">422 ms</span><span class="n">414 ms</span></div>
       </div></div>
     <p class="note">a full bar is bash's time; a shorter red one is better. median of 7 runs (25 for start and exit), each a new process, on an Apple M3 with macOS 27.2.1 and bash 5.3.3.</p>
   </div>
@@ -96,7 +96,7 @@ done | sort -k2 -rn</pre></div>
     <div class="proof">
       <div><span><span class="stamp">363 of 363</span></span><p>script comparisons with bash give the same output and exit status.</p></div>
       <div><span><span class="stamp">291 of 291</span></span><p>typed sessions pass: the same keys go to both shells on a real terminal. a few cases expect born's own answer, on purpose.</p></div>
-      <div><span><span class="stamp">513 of 513</span></span><p>shell scripts found on one Mac get the same verdict from <code>-n</code>, the syntax check.</p></div>
+      <div><span><span class="stamp">673 of 673</span></span><p>shell scripts found on one Mac get the same verdict from <code>-n</code>, the syntax check.</p></div>
       <div><span><span class="stamp">50 of 55</span></span><p>lines tried on real completion scripts complete alike. in four of the rest bash stops at a pager; one is redrawn differently.</p></div>
     </div>
   </div>
@@ -176,7 +176,7 @@ $ fc -l
 
 <section class="band" id="inside">
   <div class="rail"><h2>under the skin</h2>
-    <p>12,000 lines of Blood, one 1.4 MB binary, linked to nothing but the system library.</p>
+    <p>15,000 lines of Blood, one 1.6 MB binary, linked to nothing but the system library.</p>
     <a href="guide.html#source">find your way around the source</a></div>
   <div>
     <p class="note" style="margin:0 0 18px"><code>break</code>, <code>return</code>, <code>exit</code> and Ctrl-C all have to leave through many layers of a shell. in born they are typed failures: a function that can be left that way says so, and the compiler checks who handles it.</p>

@@ -2,13 +2,14 @@
 # born
 
 A bash-compatible shell written in Blood. No C, no parser generator, no
-readline: about 12,000 lines of Blood calling libc directly.
+readline: about 15,000 lines of Blood calling libc directly.
 
 ```
 just build                 # -> build/born
 ./build/born               # interactive
 ./build/born script.sh a b
 ./build/born -c 'echo $((6 * 7))'
+./build/born -i -c 'll'     # as a prompt would: ~/.bornrc, aliases, jobs
 just test                  # unit tests, then a comparison with GNU bash
 just test-terminal         # the same for line editing and completion
 just bench                 # time born against GNU bash
@@ -35,7 +36,12 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - **Interactive**: line editing with emacs keys or, after `set -o vi`, vi's (counts, operators and motions,
   `.`, `u`, `f`/`t`/`;`, `/` search, `v` to use `$EDITOR`), history (`~/.born_history`, Ctrl-R, `!!`, `fc`), completion of
   commands, files and variables, programmable completion (`complete`, `compgen`, `compopt`; the completion
-  scripts of git, docker, cargo and others work), job control, prompt escapes. Startup file: `~/.bornrc`.
+  scripts of git, docker, cargo and others work), job control, prompt escapes.
+<!-- born-62v -->
+- **Startup files**: `~/.bornrc` at a prompt, also with `-i -c`; `~/.born_profile` first in a login shell; the file in
+  `$BASH_ENV` for scripts and `-c`. bash's own files are left alone.
+- **POSIX mode**: `--posix`, `set -o posix`, `POSIXLY_CORRECT`, or a link to born named `sh`. At a prompt it reads the
+  file in `$ENV` instead of `~/.bornrc`.
 
 ## What differs from bash
 
@@ -46,6 +52,7 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - `declare -f` and `type` print a function as it was written, not reformatted, and `jobs` shows commands the same way.
 - An `INT` trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line being typed.
   With `set -e`, Ctrl-C at a plain command such as `sleep 5` leaves the shell running; bash exits.
+- Without a terminal, an `INT` signal sent while `born -i -c` is in `wait` ends it; bash goes on.
 - When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind` is accepted but does nothing; `suspend` reports an error. `read -e` is plain `read`.
 - `fc` is born's own. It takes bash's options (`-l`, `-n`, `-r`, `-e`, `-s old=new`), with these differences: the
@@ -69,7 +76,9 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - An `EXIT` trap set in `{ ..; } | cmd &` runs; in bash it doesn't.
 - `~` always follows `HOME`. In Homebrew's bash on macOS, `HOME=/x; echo ~` still prints the old directory.
 - A full `declare -p` lists variables that change by themselves, such as `RANDOM`, without a value; bash shows their
-  value once a script has used them. `set` also lists `BORN_VERSION` and `COMP_WORDBREAKS`.
+  value once a script has used them. `set` also lists `BORN_VERSION` and `COMP_WORDBREAKS`, and there is no
+  `BASH_LOADABLES_PATH`.
+- After `RANDOM=1` or another seed, the numbers that follow are not the ones bash gives.
 - A script is read whole before it runs, so one that appends to itself does not see the addition.
 - Processes that a `CHLD` trap starts itself don't set the trap off again.
 - Setting an `EXIT` or signal trap uses descriptors 1020 and 1021.
