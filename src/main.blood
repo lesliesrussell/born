@@ -387,6 +387,23 @@ priv fn give_back(sh: Sh) needs { Sys } {
     if sh.tty >= 0 && sh.lender > 0 && sh.lender != sh.pgid && Sys.tcgetpgrp(sh.tty) == sh.pgid { let _ = Sys.tcsetpgrp(sh.tty, sh.lender) }
 }
 
+// born-b0j
+/// Is the terminal ours to take? In the background we stop here until we are called to the front.
+/// False when nobody can call us: a group that no shell looks after doesn't stop.
+priv fn in_front() -> bool needs { Sys } {
+    for _ in 0..16i32 {
+        let pg = Sys.tcgetpgrp(0)
+        // Nobody has it, or those who had it are gone.
+        if pg <= 0 || pg == Sys.getpgrp() { return true }
+        let gone = try { Sys.kill(-pg, 0)? != 0 } catch { std.os.Errno { code } => code == 3 }
+        if gone { return true }
+        let old = Sys.signal_raw(21, 0)
+        let _ = Sys.kill(0, 21) ?? 0
+        let _ = Sys.signal_raw(21, old)
+    }
+    false
+}
+
 // born-5cg
 priv fn at_prompt(mut sh: Sh, login: bool, as_sh: bool, rc: str, text: Option<str>) -> i32 needs { World } {
     let n = interactive(mut sh, login, as_sh, rc, text)
@@ -407,7 +424,8 @@ priv fn interactive(mut sh: Sh, login: bool, as_sh: bool, rc: str, text: Option<
     if get(sh, "PS1").is_none() { put_raw(mut sh, "PS1", "\\s-\\v\\$$ ") }
     if get(sh, "PS2").is_none() { put_raw(mut sh, "PS2", "> ") }
     hold_signals(mut sh)
-    if Sys.isatty(0) == 1 {
+    // born-b0j
+    if Sys.isatty(0) == 1 && !in_front() { warn(sh, "no job control in this shell") } else if Sys.isatty(0) == 1 {
         // Take the terminal: our own process group, in the foreground.
         let _ = Sys.setpgid(0, 0)
         sh.pgid = Sys.getpgrp()
