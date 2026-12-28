@@ -390,7 +390,7 @@ priv fn give_back(sh: Sh) needs { Sys } {
 // born-b0j
 /// Is the terminal ours to take? In the background we stop here until we are called to the front.
 /// False when nobody can call us: a group that no shell looks after doesn't stop.
-priv fn in_front() -> bool needs { Sys } {
+priv fn in_front(mut sh: Sh) -> bool needs { World } {
     for _ in 0..16i32 {
         let pg = Sys.tcgetpgrp(0)
         // Nobody has it, or those who had it are gone.
@@ -400,6 +400,8 @@ priv fn in_front() -> bool needs { Sys } {
         let old = Sys.signal_raw(21, 0)
         let _ = Sys.kill(0, 21) ?? 0
         let _ = Sys.signal_raw(21, old)
+        // A hangup ends us here too.
+        end_if_told(mut sh)
     }
     false
 }
@@ -425,7 +427,7 @@ priv fn interactive(mut sh: Sh, login: bool, as_sh: bool, rc: str, text: Option<
     if get(sh, "PS2").is_none() { put_raw(mut sh, "PS2", "> ") }
     hold_signals(mut sh)
     // born-b0j
-    if Sys.isatty(0) == 1 && !in_front() { warn(sh, "no job control in this shell") } else if Sys.isatty(0) == 1 {
+    if Sys.isatty(0) == 1 && !in_front(mut sh) { warn(sh, "no job control in this shell") } else if Sys.isatty(0) == 1 {
         // Take the terminal: our own process group, in the foreground.
         let _ = Sys.setpgid(0, 0)
         sh.pgid = Sys.getpgrp()

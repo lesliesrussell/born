@@ -168,6 +168,8 @@ GROUPS = {
         # born-b0j
         '("$BASH")\r\0"$BASH" &\r\0p out $?\r\0fg\r\0p in\rexit 4\r\0p back $?',
         '("$BASH")\r\0"$BASH" -i -c "p hi" &\r\0p out $?\rkill -9 %1\r\0p end',
+        '("$BASH")\r\0"$BASH" &\r\0kill -HUP %1; sleep .3; p $(jobs | grep -c Stopped)\r\0p end',
+        # born-qs2
         'echo no >~/f; trap "echo ran \\$? >~/f" WINCH\r\0(sleep .2; kill -WINCH $$; sleep .4; cat ~/f >&9) & false\r\0\0\0\0\r\0p end',
         'echo no >~/f; trap "echo ran \\$? >~/f" INT\r\0(sleep .2; kill -INT $$; sleep .4; cat ~/f >&9) & false\rp a\0\0\0\0p b\r\0p end',
         'echo no >~/f; trap "echo ran \\$? >~/f" ALRM\r\0(sleep .2; kill -ALRM $$; sleep .4; cat ~/f >&9) & false\rp a\0\0\0\0p b\r\0p end',
