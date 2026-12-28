@@ -81,6 +81,6 @@ pub enum Cmd {
     Func { name: str, body: Box<Cmd>, src: str }
     Test { e: Cond, line: u64 }
     ArithC { w: Word, line: u64 }
-    Coproc { name: str, body: Box<Cmd> }
+    Coproc { name: str, body: Box<Cmd>, txt: str }
     With { c: Box<Cmd>, redirs: Vec<Redir> }
 }

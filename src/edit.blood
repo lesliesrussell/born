@@ -333,6 +333,8 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     let e = Ed { got: [], doom: [n for n in 1..=31i32 if n != 2 && fatal_sig(sh, n)], wake: [], fresh: true, back: 0, buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: sh.cut.clone(), tabs: 0, hi: sh.hist.len(), draft: "", vi: std.mem.replace(mut sh.vi, vi_new()) }
     draw(mut e)
     let out: Got1 = .Eof
+    // born-eaz
+    let robbed: i32 = 0
     while true {
         // born-3y8
         // A signal that ends the shell doesn't wait for a key.
@@ -373,6 +375,19 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
         // In the middle of a command only INT, which drops the line, doesn't wait for a key.
         e.wake = [2]
         if k == -2 { continue }
+        // born-eaz
+        // Something we started, or whoever started us, has the terminal now. Nothing can be read until we have it again.
+        if k == -1 && sh.tty >= 0 && robbed < 50 {
+            let pg = Sys.tcgetpgrp(sh.tty)
+            if pg > 0 && pg != sh.pgid {
+                robbed += 1
+                if pg == sh.lender { let _ = in_front(mut sh) } else { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+                let _ = Sys.tcsetattr(0, 1, t)
+                e.row = 0
+                draw(mut e)
+                continue
+            }
+        }
         if sh.o.vi && (e.vi.cmd || k == 27 || k == 22) {
             if !e.vi.cmd && k == 22 {
                 // Ctrl-V: the next key as it is.

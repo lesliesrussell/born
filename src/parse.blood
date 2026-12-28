@@ -373,12 +373,24 @@ priv fn command_in(mut p: Parser) -> Cmd fails { Syn } {
         while is_name(at(p, e)) { e += 1 }
         let k = e
         while at(p, k) == ' ' { k += 1 }
-        if e > s && k > e && (at(p, k) == '{' || at(p, k) == '(') {
+        // born-eaz
+        let named = at(p, k) == '{' || at(p, k) == '('
+        if e > s && k > e && !named {
+            let here = p.pos
+            p.pos = k
+            for w in ["while", "until", "for", "if", "case", "select", "[["] { if kw(p, w) { named = true } }
+            p.pos = here
+        }
+        if e > s && k > e && named {
             name = cut(p, s, e)
             p.pos = k
         }
+        let from = p.pos
         let b = command(mut p)?
-        return .Coproc { name: move name, body: Box.new(move b) }
+        // As `jobs` shows it: a simple command without the name.
+        let txt = if from <= p.pos && p.pos <= p.src.len() { cut(p, from, p.pos).trim() } else { "" }
+        let txt2 = if b is .Simple(_) { "coproc $txt" } else { "coproc $name $txt" }
+        return .Coproc { name: move name, body: Box.new(move b), txt: txt2.trim() }
     } else {
         if eof(p) || is_meta(c) && c != '<' && c != '>' && !(c == '&' && at(p, p.pos + 1) == '>') || list_end(p) { fail unexpected(p, "") }
         return simple(mut p, from)?

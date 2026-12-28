@@ -275,3 +275,9 @@ python3 run "$BASH"
 ### ignored-on-arrival-listed
 # born-xld
 for t in "{ trap; trap ':' HUP; trap; } & wait" "{ trap ':' HUP; trap; } & wait" "{ trap; trap 'echo t' HUP; kill -HUP \$BASHPID; echo x; } & wait" "{ trap 'echo t' HUP; trap; kill -HUP \$BASHPID; echo x; } & wait" "(trap ':' HUP; trap; trap - HUP; /bin/sh -c 'kill -HUP \$\$; echo in')" "(trap ':' HUP; trap - HUP; /bin/sh -c 'kill -HUP \$\$; echo in')" "trap '' HUP; (trap - HUP; trap; trap - HUP; /bin/sh -c 'kill -HUP \$\$; echo in')"; do echo "$t"; (trap '' HUP; "$BASH" --norc -i -c "$t" 2>/dev/null </dev/null); echo $?; done
+### coproc-shown
+# born-eaz
+coproc cat; jobs; kill $COPROC_PID; wait
+coproc M { cat; }; jobs; kill $M_PID; wait
+coproc W while read l; do echo "<$l>"; done; echo q >&${W[1]}; read x <&${W[0]}; echo $x; kill $W_PID; wait
+coproc I if true; then echo a; fi; read x <&${I[0]}; echo $x; wait

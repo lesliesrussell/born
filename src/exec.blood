@@ -865,7 +865,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
             let v: i32 = if (expand_arith_as(mut sh, "((", w)? ?? 0) != 0 { 0 } else { 1 }
             checked(mut sh, v)?
         },
-        .Coproc { name, body } => start_coproc(mut sh, name, body.view())?,
+        .Coproc { name, body, txt } => start_coproc(mut sh, name, body.view(), txt)?,
         .With { c: inner, redirs } => {
             let base = sh.parks.len()
             let mark = sh.procs.len()
@@ -2252,7 +2252,7 @@ priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
     sh.pipest = [0]
 }
 
-priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fails { Ctl } {
+priv fn start_coproc(mut sh: Sh, name: str, body: Cmd, txt: str) -> i32 needs { World } fails { Ctl } {
     let a = FdPair { r: 0, w: 0 }
     let b = FdPair { r: 0, w: 0 }
     let _ = Sys.pipe(mut a) ?? 0
@@ -2266,8 +2266,12 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
         let _ = Sys.close(b.w)
         place(b.r, 0)
         place(a.w, 1)
+        // born-eaz
+        if sh.o.monitor { let _ = Sys.setpgid(0, 0) }
         run_child(mut sh, body, false)
     }
+    // born-eaz
+    if sh.o.monitor { let _ = Sys.setpgid(pid, pid) }
     let _ = Sys.close(a.w)
     let _ = Sys.close(b.r)
     let r = fd_high(a.r)
@@ -2277,7 +2281,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     own_jobs(mut sh)
     // born-suh
     sh.turn += 1
-    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true, pf: false, turn: sh.turn, hurt: false, seen: false, spare: false })
+    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: txt.clone(), stopped: false, told: false, bg: true, pf: false, turn: sh.turn, hurt: false, seen: false, spare: false })
     sh.bgpid = pid
     0
 }
