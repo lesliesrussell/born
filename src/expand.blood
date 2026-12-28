@@ -262,7 +262,7 @@ priv fn pw_text(at: u64, k: u64) -> Option<str> needs { Sys } {
 // born-pqi
 /// The generator that Park and Miller proposed as a minimal standard, which bash uses too, so that a seed gives the
 /// same numbers in both. A number never comes twice in a row.
-priv fn next_random(state: u32, drawn: u32) -> u32 {
+priv fn next_random(state: u32, drawn: u32, compat: i64) -> u32 {
     let x = state.to_u64()
     while true {
         if x == 0 { x = 123459876 }
@@ -270,19 +270,30 @@ priv fn next_random(state: u32, drawn: u32) -> u32 {
         let t = 16807 * (l % 127773) - 2836 * (l / 127773)
         if t < 0 { t += 2147483647 }
         x = (t & 4294967295).to_u64()
-        if random_part(x.to_u32()) != drawn { break }
+        if random_part(x.to_u32(), compat) != drawn { break }
     }
     x.to_u32()
 }
 
-priv fn random_part(x: u32) -> u32 { ((x >> 16) ^ (x & 65535)) & 32767 }
+// born-bla
+priv fn random_part(x: u32, compat: i64) -> u32 { (if compat > 50 { (x >> 16) ^ (x & 65535) } else { x }) & 32767 }
 
 priv fn random(mut sh: Sh) -> i64 {
     // born-pqi
-    sh.rnd = next_random(sh.rnd, sh.drawn)
-    sh.drawn = random_part(sh.rnd)
+    sh.rnd = next_random(sh.rnd, sh.drawn, sh.compat)
+    sh.drawn = random_part(sh.rnd, sh.compat)
     sh.seed = sh.drawn.to_i64()
     sh.seed
+}
+
+// born-bla
+/// Is `name`, perhaps a reference, the RANDOM that gives numbers?
+priv fn is_random(sh: Sh, name: str) -> bool { (name == "RANDOM" || has_flag(sh, name, F_REF)) && deref(sh, name) == "RANDOM" && is_self(sh, "RANDOM") }
+
+/// Draws `n` numbers and gives the last.
+priv fn draw_random(mut sh: Sh, n: i32) -> str {
+    for _ in 1..n { let _ = random(mut sh) }
+    "${random(mut sh)}"
 }
 
 /// Any parameter by name: variables, positionals and the special ones.
@@ -337,6 +348,8 @@ priv fn elem(sh: Sh, name: str, key: str) -> Option<str> needs { World } {
         return if i >= 0 && i < n { .Some(l[i.to_u64()].clone()) } else { .None }
     }
     if k < 0 { bad_place(sh, t) }
+    // born-bla
+    if key == "0" && t == "SRANDOM" && is_self(sh, t) { return .Some("${Sys.arc4random()}") }
     if key == "0" { get(sh, t) } else { .None }
 }
 
@@ -355,12 +368,17 @@ priv fn fetch(mut sh: Sh, name: str, idx: Idx) -> Got needs { World } fails { Ct
     if name == "@" || name == "*" { return Got { multi: true, star: name == "*", set: args_len(sh.args) > 0, vals: args_all(sh.args), name: name.clone(), key: .None } }
     match idx {
         .At | .Star => {
-            let v = values(sh, name)
+            // born-bla
+            // bash looks twice, and shows the second number.
+            let v: Vec<str> = []
+            if is_random(sh, name) { v.push(draw_random(mut sh, 2)) } else { v = values(sh, name) }
             Got { multi: true, star: idx is .Star, set: !v.is_empty(), vals: move v, name: name.clone(), key: .None }
         },
         .Sub(ps) => {
             let k = sub_key(mut sh, name, ps)?
-            let v = elem(sh, name, k)
+            // born-bla
+            let odd = if is_random(sh, name) { draw_random(mut sh, 2) } else { "" }
+            let v: Option<str> = if odd.is_empty() || k != "0" { elem(sh, name, k) } else { .Some(move odd) }
             Got { multi: false, star: false, set: v.is_some(), vals: [v ?? ""], name: name.clone(), key: .Some(move k) }
         },
         .No => {
@@ -437,6 +455,14 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
     if p.op == 'B' {
         warn(sh, "$${${p.name}}: bad substitution")
         fail .Discard(1)
+    }
+    // born-bla
+    if (p.op == 'K' || p.op == 'L') && !p.ind && !(p.idx is .No) && is_random(sh, p.name) {
+        let v = draw_random(mut sh, 1)
+        if p.op == 'K' { add_value(mut a, "0", q) } else if p.idx is .Sub(ps) {
+            add_value(mut a, if sub_key(mut sh, p.name, ps)? == "0" { "${v.len()}" } else { "0" }, q)
+        } else { add_value(mut a, "1", q) }
+        return
     }
     if p.op == 'N' {
         let names = [n.clone() for n in all_vars(sh) if n.starts_with(p.name)]
@@ -523,7 +549,16 @@ priv fn ex_param(mut sh: Sh, p: Param, mut a: Acc, q: bool) needs { World } fail
         emit(mut a, g, g.vals, q)
         return
     }
+    // born-bla
+    // To edit the value bash draws more numbers.
+    if g.set && is_random(sh, g.name) {
+        let v = draw_random(mut sh, if g.multi { 1 } else { 2 })
+        if g.key.is_some() { g.vals = [move v] }
+    }
     if p.op == 's' {
+        // born-bla
+        // With a plain variable `[@]` changes nothing.
+        if g.multi && g.vals.len() == 1 && !(p.idx is .No) && (is_random(sh, g.name) || !is_list(sh, g.name)) { g.multi = false }
         substring(mut sh, p, g, mut a, q)?
         return
     }

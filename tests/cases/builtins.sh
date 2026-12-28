@@ -314,3 +314,17 @@ for p in : ': $SECONDS' '((x = SECONDS))'; do "$BASH" -c "$p; SECONDS=5; SECONDS
 for t in 'declare -i i=5; i+=5x' ': $SECONDS; SECONDS+=5x' 'RANDOM=5; RANDOM+=5x'; do "$BASH" -c "$t; echo no
 echo hi" 2>/dev/null; echo $?; echo "$t; echo no
 echo hi \$?" >s; "$BASH" ./s 2>/dev/null; echo $?; done
+### random-looks
+# born-bla
+for w in '${RANDOM:0:2}' '${RANDOM#1}' '${RANDOM/1/x}' '${RANDOM^^}' '${RANDOM@Q}' '${RANDOM@a}' '${RANDOM[0]}' '${RANDOM[@]}' '${RANDOM[@]:0:3}' '${RANDOM[@]#1}' '${RANDOM[*]/1/x}' '${RANDOM[1]}' '${RANDOM[0]:0:2}' '${RANDOM[0]#1}' '${RANDOM[0]:-3}' '${RANDOM[0]:+3}' '${#RANDOM[@]}' '${#RANDOM[0]}' '${#RANDOM}' '${!RANDOM[@]}' '$((RANDOM[0]))' '${n:0:2}' '${!r}' '${!r:0:2}' '${RANDOM:-3}' '${RANDOM:+3}'; do declare -n n=RANDOM; r=RANDOM; RANDOM=1; eval "echo \"$w\" \$RANDOM"; done; [ -n "${SRANDOM[0]}" ]; echo $?
+for c in 50 5.0 5.1 44 42 '' 53; do BASH_COMPAT=$c; RANDOM=1; echo "$c" $RANDOM $RANDOM $RANDOM; RANDOM=0; echo $RANDOM; done; BASH_COMPAT=50 "$BASH" -c 'RANDOM=1; echo $RANDOM $RANDOM'; "$BASH" -O compat44 -c 'RANDOM=1; echo $RANDOM $RANDOM'
+f() { local BASH_COMPAT=44; RANDOM=1; echo $RANDOM $RANDOM; }; f; RANDOM=1; echo $RANDOM $RANDOM; shopt -s compat44; echo $BASH_COMPAT; shopt -u compat44; echo $BASH_COMPAT; BASH_COMPAT=43; shopt compat43 compat44; BASH_COMPAT=99; echo $? $BASH_COMPAT; unset BASH_COMPAT; shopt compat43
+### special-from-environment
+export RANDOM=5 SECONDS=7 SRANDOM=5 EPOCHSECONDS=3 BASH_SUBSHELL=6; "$BASH" -c 'a=$RANDOM$RANDOM$RANDOM; [ $a = 555 ]; echo $?; echo $SECONDS $BASH_SUBSHELL; [ $SRANDOM = 5 ]; echo $?; [ $EPOCHSECONDS = 3 ]; echo $?; declare -p SECONDS; SECONDS=40; echo $((SECONDS >= 40)); RANDOM=1; echo $RANDOM $RANDOM; unset SECONDS; echo "[$SECONDS]"'
+### seconds-declared
+for t in 'declare SECONDS; SECONDS=1+2' 'typeset SECONDS; SECONDS+=4' 'SECONDS=1+2' 'declare -n s=SECONDS; SECONDS=5; s+=3' 'declare -n s=SECONDS; s=1+2' 'declare +i SECONDS; SECONDS=1+3' 'export SECONDS; SECONDS=1+3' 'SECONDS=5; SECONDS+=3 eval "echo \$SECONDS"' 'SECONDS=5; SECONDS+=3 /usr/bin/env | grep ^SECONDS' 'RANDOM=5; RANDOM+=3 eval "echo \$RANDOM"; echo $RANDOM' 'RANDOM=5; RANDOM+= eval "echo \$RANDOM"'; do "$BASH" -c "$t; echo \$SECONDS"; done
+### slice-of-a-plain-variable
+x=abcd; echo ${x[@]:0:2} ${x[@]:1} ${x[*]:1:1} "${x[@]: -2}"; y=(abcd ef); echo ${y[@]:0:1} ${y[@]:1}; declare -A z=([a]=abcd); echo ${z[@]:0:2}
+### bad-number-message
+for t in '1 + 3x + 2' '0x1g+2' '2#12+2' '5#4a + 1' 09 '3_4' '3@' '1+08*2'; do "$BASH" -c "echo \$(($t)); echo no" 2>&1 | sed 's/^.*line 1/line 1/'; done; i=09; ((i++)) 2>&1 | sed 's/^.*line [0-9]*//'
+declare -ia a=(1 2); eval 'a+=(3x)' 2>/dev/null; echo no

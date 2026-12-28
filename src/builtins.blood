@@ -1482,6 +1482,8 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             st = 1
             continue
         }
+        // born-bla
+        if name == "SECONDS" && is_local && !in_fn && off == 0 { sh.timed = true }
         let list: Option<Pend> = .None
         if !sh.pend.is_empty() && sh.pend[0].name == name && val.is_none() { list = sh.pend.try_remove(0) }
         if is_local && in_fn && !global && !sh.placed {

@@ -973,8 +973,10 @@ priv fn front(mut sh: Sh, a: Assign, special: bool, mut old: Vec<Saved>) needs {
         return
     }
     if a.append {
-        let was = get_or(sh, name, "")
-        v = if has_flag(sh, name, F_INT) { "${arith(mut sh, was)? + arith(mut sh, v)?}" } else { cooked(mut sh, name, "$was$v")? }
+        // born-bla
+        let own = name is "RANDOM" | "SECONDS" && is_self(sh, name)
+        let was = if own && name == "RANDOM" { "${random(mut sh)}" } else { get_or(sh, name, "") }
+        v = if own || has_flag(sh, name, F_INT) { "${arith(mut sh, was)? + arith(mut sh, v)?}" } else { cooked(mut sh, name, "$was$v")? }
     }
     let twice = false
     for o in old { if o.name == name { twice = true } }
@@ -1024,7 +1026,7 @@ priv fn append(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
     } }
     // born-pqi
     let own = deref(sh, name)
-    if own is "RANDOM" | "SECONDS" && is_self(sh, own) && (own == "RANDOM" || seconds_int(sh)) {
+    if own is "RANDOM" | "SECONDS" && is_self(sh, own) && (own == "RANDOM" || own != name || seconds_int(sh)) {
         let n = if own == "RANDOM" { sh.seed } else { whole(get_or(sh, own, "0")) ?? 0 }
         set(mut sh, own, "${n.wrapping_add(if v.trim().is_empty() { 0 } else { subscript(mut sh, v)? })}")?
         return

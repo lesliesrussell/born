@@ -29,7 +29,7 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
         so: Shopts { extglob: false, nullglob: false, dotglob: false, failglob: false, globstar: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit_errexit: false }
         shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, held: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false, busy: 0
         sigs: false, pending: [], procs: [], orphans: [], loose: [], parks: [], fed: false, deadly: [], front: 0, lender: 0, steady: false, touched: [], deaf: [], soft: [], awake: false, aside: false, was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, hist_own: false, fc_deep: 0, comps: Map.new(), comping: false, begun: "", compopts: [], vi: vi_new(), cut: "", reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
-        drawn: 0, seed: 0, timed: false, rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
+        drawn: 0, seed: 0, timed: false, compat: 53, rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
         tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", starting: false, plain: Set.new(), direct: false, reaping: false, own: Set.new(), ended: 0, chld: false, quiet: 0, outer: false, turn: 0, watch: false, peek: false, fg_id: 0, mute: false, home: .None, bytes: false, scopes: [], deep: 0, env: [], shy: false, placed: false, grave: 0, eased: false, odd_break: false, bail: false, leaving: false, group: false, prompted: false, mask: .None, calm: false, lent: false, listing: 0, unwind: false, kept: .None, told: false, first: .None, debugging: false, marks: Map.new(), extra: 0, ghosts: Set.new(), hits: Map.new(), args_set: false, cmd: ""
     }
     // born-suh
@@ -41,6 +41,11 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
             let name = v.0[10..(v.0.len() - 2)].clone()
             let _ = guard(mut sh, "$name ${v.1}")
             if sh.funcs.index_of_str_opt(name) is .Some(i) { sh.funcs.with_value_mut(i) { f => f.exported = true } }
+        } else if is_self(sh, v.0) {
+            // born-bla
+            // Such a variable keeps its meaning. A number is taken over only as the start of SECONDS.
+            if v.0 is "SECONDS" { sh.t0 -= whole(v.1) ?? 0 }
+            if dynamic_list(sh, v.0).is_none() && v.0 != "PIPESTATUS" { sh.marks.insert(v.0.clone(), F_EXPORT) }
         } else if valid_name(v.0) {
             sh.vars.insert(v.0.clone(), Var { val: .Str(v.1.clone()), flags: F_EXPORT })
         } else {
@@ -54,6 +59,8 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
     // born-fjs
     settle(mut sh, "LANG")
     settle(mut sh, "POSIXLY_CORRECT")
+    // born-bla
+    settle(mut sh, "BASH_COMPAT")
     set_flags(mut sh, "PWD", F_EXPORT, 0)
     put_raw(mut sh, "SHLVL", "${(whole(get_or(sh, "SHLVL", "0")) ?? 0) + 1}")
     set_flags(mut sh, "SHLVL", F_EXPORT, 0)

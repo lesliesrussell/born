@@ -247,6 +247,9 @@ pub struct Sh {
     seed: i64
     /// Has `SECONDS` been read?
     timed: bool
+    // born-bla
+    /// The version of bash that `BASH_COMPAT` asks for, such as 44.
+    compat: i64
     dirs: Vec<str>
     pend: Vec<Pend>
     subshell: u64
@@ -759,6 +762,9 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
     check_ro(sh, name)?
     // born-0kk
     if is_self(sh, name) {
+        // born-bla
+        // Reached through a reference it counts as declared.
+        if name == "SECONDS" && name0 != name { sh.timed = true }
         set_self(mut sh, name, v)?
         return
     }
@@ -788,6 +794,15 @@ priv fn settle(mut sh: Sh, name: str) needs { World } {
             sh.hashed.clear()
             // born-0kk
             sh.hits.clear()
+        },
+        // born-bla
+        "BASH_COMPAT" => {
+            let v = get_or(sh, name, "")
+            let n = whole(if v.len() == 3 && v.byte(1) == '.' { v.replace(".", "") } else { v.clone() }) ?? 0
+            let ok = n >= 31 && n <= 53
+            if !ok && !v.is_empty() { warn(sh, "$name: $v: compatibility value out of range") }
+            sh.compat = if ok { n } else { 53 }
+            for c in 31..=44i64 { if sh.shopts.contains_str("compat$c") { sh.shopts.insert("compat$c", c == sh.compat) } }
         },
         "GLOBIGNORE" => {
             let v = get(sh, name)
@@ -997,6 +1012,8 @@ priv fn set_items(mut sh: Sh, name0: str, items: Vec<PendEl>, append: bool) need
 priv fn set_flags(mut sh: Sh, name: str, on: u32, off: u32) {
     // born-0kk
     if is_self(sh, name) {
+        // born-bla
+        if name == "SECONDS" && on != 0 { sh.timed = true }
         sh.marks.insert(name.clone(), ((sh.marks.lookup_str(name) ?? 0) | on) & ~off)
         return
     }
@@ -1079,7 +1096,7 @@ priv fn whole_var(sh: Sh, name: str) -> Option<Var> needs { World } {
     match name {
         "RANDOM" => {
             // born-pqi
-            return .Some(Var { val: .Str("${random_part(next_random(sh.rnd, sh.drawn))}"), flags: flags | F_INT })
+            return .Some(Var { val: .Str("${random_part(next_random(sh.rnd, sh.drawn, sh.compat), sh.compat)}"), flags: flags | F_INT })
         },
         "SRANDOM" => { return .Some(Var { val: .Str("${Sys.arc4random()}"), flags: flags | F_INT }) },
         "FUNCNAME" => if !in_func(sh) { return .Some(Var { val: arr_of([]), flags: flags | F_BLANK }) },
@@ -1142,7 +1159,8 @@ priv fn any_number(mut sh: Sh, v: str) -> Option<i64> needs { World } fails { Ct
     }
 }
 
-priv fn seconds_int(sh: Sh) -> bool { sh.timed || (sh.marks.lookup_str("SECONDS") ?? 0) != 0 }
+// born-bla
+priv fn seconds_int(sh: Sh) -> bool { sh.timed || (sh.marks.lookup_str("SECONDS") ?? 0) & ~F_EXPORT != 0 }
 
 /// Assigning to such a variable: a few take it to heart, the others ignore it.
 priv fn set_self(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
@@ -1401,6 +1419,15 @@ priv fn default_shopts() -> Map<str, bool> {
 
 priv fn shopt_set(mut sh: Sh, n: str, v: bool) {
     sh.shopts.insert(n.clone(), v)
+    // born-bla
+    if n.starts_with("compat") {
+        let c = whole(n[6..]) ?? 53
+        if v || sh.compat == c {
+            sh.compat = if v { c } else { 53 }
+            put_raw(mut sh, "BASH_COMPAT", "${sh.compat}")
+            for o in 31..=44i64 { if sh.shopts.contains_str("compat$o") { sh.shopts.insert("compat$o", o == sh.compat) } }
+        }
+    }
     // born-0kk
     if n == "extdebug" {
         sh.debugging = v

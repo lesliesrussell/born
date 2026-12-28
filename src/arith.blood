@@ -156,7 +156,8 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
         // born-376
         if k.is_empty() && !given_value(mut sh, p.name) && sh.o.nounset { unbound(sh, p.name)? }
         if k.is_empty() { if sh.o.nounset { fail fatal_ctl(sh) } else { return 0 } }
-        v = elem(sh, p.name, k)
+        // born-bla
+        v = if k == "0" && is_random(sh, p.name) { .Some(draw_random(mut sh, 2)) } else { elem(sh, p.name, k) }
     } else {
         v = lookup(mut sh, p.name)
     }
@@ -378,6 +379,8 @@ priv fn a_unary(mut sh: Sh, mut a: Ar) -> i64 needs { World } fails { Ctl } {
 @overflow(wrap)
 priv fn a_number(sh: Sh, mut a: Ar) -> i64 needs { Sys } fails { Ctl } {
     let base: i64 = 10
+    // born-bla
+    let st = a.i
     if a_at(a, 0) == '0' {
         base = 8
         if a_at(a, 1) == 'x' || a_at(a, 1) == 'X' {
@@ -407,7 +410,15 @@ priv fn a_number(sh: Sh, mut a: Ar) -> i64 needs { Sys } fails { Ctl } {
         } else {
             return v
         }
-        if n >= base { fail a_err(sh, a, "value too great for base") }
+        // born-bla
+        if n >= base {
+            // The message ends with this number.
+            let e = a.i
+            while is_name(a_at(a, e - a.i)) || a_at(a, e - a.i) == '#' || a_at(a, e - a.i) == '@' { e += 1 }
+            a.s = a.s[..e].clone()
+            a.i = st
+            fail a_err(sh, a, "value too great for base")
+        }
         v = v * base + n
         a.i += 1
     }
