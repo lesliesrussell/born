@@ -2,7 +2,7 @@
 # born
 
 A bash-compatible shell written in Blood. No C, no parser generator, no
-readline: about 15,000 lines of Blood calling libc directly.
+readline: about 15,600 lines of Blood calling libc directly.
 
 ```
 just build                 # -> build/born
@@ -53,6 +53,14 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - `declare -f` and `type` print a function as it was written, not reformatted, and `jobs` shows commands the same way.
 - An `INT` trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line being typed.
   With `set -e`, Ctrl-C at a plain command such as `sleep 5` leaves the shell running; bash exits.
+<!-- born-wz3 -->
+- Assigning to `PIPESTATUS` has no effect.
+- In a script, a Ctrl-C that lands just as a program ends normally can be lost. Press it again.
+- In `(set -m; ..)` at a prompt, Ctrl-C ends the whole subshell; bash goes on with its next command.
+- A nested shell that was stopped and is sent to the background with `bg` stops again, and the outer shell keeps the
+  terminal. In bash one of the two exits.
+- After `coproc`, a name in quotes or from a variable, or one on a line of its own, is a syntax error. The array of a
+  coprocess keeps its values after it ends, so its last output can still be read; bash removes it.
 - Without a terminal, an `INT` signal sent while `born -i -c` is in `wait` ends it; bash goes on.
 - A prompt without job control that gets a `HUP` signal passes it on to its jobs only; bash sends it to its whole process
   group, which can include the program that started it.

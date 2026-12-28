@@ -26,7 +26,7 @@
 <nav class="corner" aria-label="Site" style="justify-content:space-between;align-items:center"><a class="mark" href="./" aria-label="born, front page"><svg viewBox="4 0 24 31" aria-hidden="true"><path d="M16 .5C10.500 .5 5.500 10.500 5.500 19a10.500 11 0 0 0 21 0C26.500 10.500 21.500 .5 16 .5Z" fill="currentColor"/><path d="M4 18.500l5-4 4 5 4-5.500 4 5 3.500-4 4 3" fill="none" stroke="#0a0a0a" stroke-width="2.200"/></svg><b>BORN</b></a><a href="https://github.com/lesliesrussell/born">GitHub</a></nav>
 <main class="guide">
 <nav class="toc" aria-label="Contents">
-<a href="#install">Build and install</a><a href="#run">Run it</a><a href="#setup">Set it up</a><a href="#editing">Line editing</a><a href="#vi">Vi mode</a><a href="#history">History</a><a href="#fc">fc</a><a href="#completion">Completion</a><a href="#scripting">Scripting</a><a href="#builtins">Builtins and options</a><a href="#safety">Safety</a><a href="#differences">Differences from bash</a><a href="#bench">Speed</a><a href="#source">Source and tests</a>
+<a href="#install">Build and install</a><a href="#run">Run it</a><a href="#setup">Set it up</a><a href="#editing">Line editing</a><a href="#vi">Vi mode</a><a href="#history">History</a><a href="#fc">fc</a><a href="#completion">Completion</a><a href="#scripting">Scripting</a><a href="#jobs">Jobs</a><a href="#builtins">Builtins and options</a><a href="#safety">Safety</a><a href="#differences">Differences from bash</a><a href="#bench">Speed</a><a href="#source">Source and tests</a>
 </nav>
 <div class="doc">
 <h1>The born guide</h1>
@@ -277,6 +277,29 @@ cleaning up
 status 1</pre></div>
 </section>
 
+<!-- born-wz3 -->
+<section id="jobs">
+<h2>Jobs</h2>
+<p>At a prompt, every command line is a job. You can stop it, go on with it, or leave it running while you do something else.</p>
+<div class="wide"><table>
+<tr><th>Type</th><th>What it does</th></tr>
+<tr><td>Ctrl-Z</td><td>Stop the job in front and return to the prompt</td></tr>
+<tr><td><code>jobs</code>, <code>jobs -l</code></td><td>List the jobs. <code>-l</code> adds their process numbers.</td></tr>
+<tr><td><code>fg</code>, <code>fg %2</code></td><td>Bring a job to the front</td></tr>
+<tr><td><code>bg</code></td><td>Let a stopped job go on in the background</td></tr>
+<tr><td><code>kill %1</code></td><td>End a job</td></tr>
+<tr><td><code>wait</code>, <code>wait -n</code></td><td>Wait for all background jobs, or for the next one to end</td></tr>
+<tr><td><code>disown</code></td><td>Forget a job, so that closing the terminal doesn't end it</td></tr>
+</table></div>
+<p>If a job is stopped, the first <code>exit</code> only warns you. The second one leaves. After <code>shopt -s checkjobs</code> it also warns about running jobs, and lists them. An <code>exit</code> in a trap or a sourced file leaves at once.</p>
+<h3>Coprocesses</h3>
+<p><code>coproc</code> starts a command in the background with a pipe to it and one from it. Give it a name, and an array of that name holds the two descriptors. Without a name it is <code>COPROC</code>.</p>
+<div class="box"><pre data-sh data-run>coproc calc { while read -r n; do echo $((n * n)); done; }
+echo 12 &gt;&amp;"${calc[1]}"
+read -r answer &lt;&amp;"${calc[0]}"
+echo "$answer"</pre><pre class="out">144</pre></div>
+</section>
+
 <section id="builtins">
 <h2>Builtins and options</h2>
 <p>These commands are part of the shell. <code>help</code> prints the list.</p>
@@ -303,6 +326,7 @@ status 1</pre></div>
 <tr><td><code>dotglob</code></td><td><code>*</code> matches hidden files as well</td></tr>
 <tr><td><code>nocaseglob</code>, <code>nocasematch</code></td><td>Ignore the case in file names, or in <code>case</code> and <code>[[ ]]</code></td></tr>
 <tr><td><code>lastpipe</code></td><td>Run the last part of a pipeline in this shell</td></tr>
+<tr><td><code>checkjobs</code></td><td><code>exit</code> warns about running jobs as well</td></tr>
 <tr><td><code>inherit_errexit</code></td><td><code>$(..)</code> keeps <code>set -e</code></td></tr>
 </table></div>
 <p><code>set -o</code> and <code>shopt</code> alone print every option and its state. A few that bash scripts set are accepted without any effect, <code>autocd</code> among them.</p>
@@ -342,6 +366,10 @@ status 1</pre></div>
 <li>A full <code>declare -p</code> lists variables that change by themselves, such as <code>RANDOM</code>, without a value. bash shows their value once a script has used them.</li>
 <!-- born-pqi -->
 <li>A seed such as <code>RANDOM=1</code> gives the numbers bash gives, but where an expansion edits the value, such as <code>${RANDOM:0:2}</code> or <code>${RANDOM/1/x}</code>, and in <code>local RANDOM</code>, bash draws one more number. The sequences then part.</li>
+<!-- born-wz3 -->
+<li>Assigning to <code>PIPESTATUS</code> has no effect.</li>
+<li>A Ctrl-C that lands just as a program in a script ends normally can be lost. Press it again.</li>
+<li>After <code>coproc</code>, a name in quotes or from a variable, or one on a line of its own, is a syntax error. The array of a coprocess keeps its values after it ends, so its last output can still be read. bash removes it.</li>
 <li>A script is read whole before it runs, so one that appends to itself doesn't see the addition.</li>
 <li>An <code>EXIT</code> or signal trap uses descriptors 1020 and 1021.</li>
 <li>The wording of some error messages differs. Exit statuses should not.</li>
@@ -349,6 +377,9 @@ status 1</pre></div>
 <h3>At the prompt</h3>
 <ul>
 <li>An <code>INT</code> trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line you are typing. With <code>set -e</code>, Ctrl-C at a plain command such as <code>sleep 5</code> leaves the shell running; bash exits.</li>
+<!-- born-wz3 -->
+<li>In <code>(set -m; ..)</code>, Ctrl-C ends the whole subshell. bash goes on with its next command.</li>
+<li>A nested shell that was stopped and is sent to the background with <code>bg</code> stops again, and the outer shell keeps the terminal. In bash one of the two exits.</li>
 <!-- born-62v -->
 <li>Without a terminal, an <code>INT</code> signal sent while <code>born -i -c</code> is in <code>wait</code> ends it. bash goes on.</li>
 <!-- born-3y8 -->
