@@ -28,7 +28,7 @@ priv fn new_shell(move arg0: str) -> Sh needs { World } {
         }
         so: Shopts { extglob: false, nullglob: false, dotglob: false, failglob: false, globstar: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit_errexit: false }
         shopts: default_shopts(), line: 1, noerr: false, tail: false, loops: 0, held: 0, sourced: 0, jobs: [], traps: Map.new(), in_trap: false, busy: 0
-        sigs: false, pending: [], procs: [], orphans: [], loose: [], parks: [], fed: false, deadly: [], touched: [], deaf: [], soft: [], awake: false, aside: false, was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, hist_own: false, fc_deep: 0, comps: Map.new(), comping: false, begun: "", compopts: [], vi: vi_new(), cut: "", reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
+        sigs: false, pending: [], procs: [], orphans: [], loose: [], parks: [], fed: false, deadly: [], front: 0, touched: [], deaf: [], soft: [], awake: false, aside: false, was: Map.new(), odd: [], broke: false, modes: .None, nag: 0, exe: own_path(), nest: 0, hist_own: false, fc_deep: 0, comps: Map.new(), comping: false, begun: "", compopts: [], vi: vi_new(), cut: "", reads: false, hist: [], t0: std.time.wall_ns() / 1000000000
         drawn: 0, seed: 0, timed: false, rnd: (std.time.wall_ns() / 1000 & 0x7FFFFFFF).to_u32() ^ pid.to_u32(), dirs: [], pend: [], subshell: 0, getopt_at: 0, gens: 0
         tty: -1, pgid: 0, from_c: false, last_arg: "", last_txt: "", who: "", gone: Map.new(), borrowed: false, stack: RLimit { cur: 0, max: 0 }, floor: 0, ctx: "", starting: false, plain: Set.new(), direct: false, reaping: false, own: Set.new(), ended: 0, chld: false, quiet: 0, outer: false, turn: 0, watch: false, peek: false, fg_id: 0, mute: false, home: .None, bytes: false, scopes: [], deep: 0, env: [], shy: false, placed: false, grave: 0, eased: false, odd_break: false, bail: false, leaving: false, group: false, prompted: false, mask: .None, calm: false, lent: false, listing: 0, unwind: false, kept: .None, told: false, first: .None, debugging: false, marks: Map.new(), extra: 0, ghosts: Set.new(), hits: Map.new(), args_set: false, cmd: ""
     }
@@ -366,6 +366,12 @@ priv fn hold_signals(mut sh: Sh) needs { World } {
     } }
     for s in [SIGTSTP, 21i32, 22, 3, 15] { if !sh.traps.contains_str(sig_name(s)) { let _ = Sys.signal_raw(s, 1) } }
     catch_signal(mut sh, 2)
+    // born-3y8
+    // A hangup is passed on to the jobs.
+    if !sh.deadly.contains(1) && !sh.traps.contains_str("HUP") {
+        catch_signal(mut sh, 1)
+        sh.deadly.push(1)
+    }
 }
 
 priv fn interactive(mut sh: Sh, login: bool, as_sh: bool, rc: str, text: Option<str>) -> i32 needs { World } {

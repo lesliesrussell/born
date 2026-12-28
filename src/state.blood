@@ -47,7 +47,7 @@ pub struct Shopts { extglob: bool, nullglob: bool, dotglob: bool, failglob: bool
 
 /// `sts` holds raw wait statuses, -1 while a process runs; `pf`: started under `pipefail`;
 /// `told`: the user knows that it stopped.
-pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool, turn: u64, hurt: bool, seen: bool }
+pub struct Job { id: u64, pgid: i32, pids: Vec<i32>, sts: Vec<i32>, txt: str, stopped: bool, told: bool, bg: bool, pf: bool, turn: u64, hurt: bool, seen: bool, spare: bool }
 
 pub struct Pend { name: str, items: Vec<PendEl>, append: bool }
 pub struct PendEl { key: Option<str>, append: bool, val: str }
@@ -103,6 +103,9 @@ pub struct Sh {
     fed: bool
     /// Signals caught only so that the EXIT trap runs before they kill us.
     deadly: Vec<i32>
+    // born-3y8
+    /// The process group we wait for, 0 for none: a hangup is passed on to it too.
+    front: i32
     /// Signals whose first disposition has been looked at, and those found ignored: they stay so.
     touched: Vec<i32>
     deaf: Vec<i32>

@@ -351,6 +351,8 @@ status 1</pre></div>
 <li>An <code>INT</code> trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line you are typing. With <code>set -e</code>, Ctrl-C at a plain command such as <code>sleep 5</code> leaves the shell running; bash exits.</li>
 <!-- born-62v -->
 <li>Without a terminal, an <code>INT</code> signal sent while <code>born -i -c</code> is in <code>wait</code> ends it. bash goes on.</li>
+<!-- born-3y8 -->
+<li>A prompt without job control that gets a <code>HUP</code> signal passes it on to its jobs only. bash sends it to its whole process group, which can include the program that started it.</li>
 <li>If the editor that vi's <code>v</code> opens fails, the line stays for editing. bash drops it.</li>
 <li><code>fc</code> refuses a number beyond the end of the history. What you edited becomes one history entry, and the <code>fc</code> line stays in the history file as well.</li>
 <li>After a line that ends in a backslash, completion knows the whole command. <code>&lt;(..)</code> counts as one word, <code>@</code> does not split words, long lists have no pager, and <code>-o fullquote</code> has no effect. The target of a redirection completes as a file, and <code>complete</code> prints rules in the order you made them.</li>

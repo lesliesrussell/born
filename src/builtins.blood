@@ -332,7 +332,9 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             let st: i32 = 0
             if i >= av.len() && (every || running) {
                 reap(mut sh)
-                // `-h` only keeps a job from a hangup, which born never passes on.
+                // born-3y8
+                // `-h` only keeps a job from a hangup.
+                if mark { for k in 0..sh.jobs.len() { if !running || !job_done(sh.jobs[k]) && !sh.jobs[k].stopped { sh.jobs[k].spare = true } } }
                 if !mark { if running { sh.jobs.retain { j => job_done(j) || j.stopped } } else { sh.jobs.clear() } }
             } else {
                 let specs: Vec<str> = if i < av.len() { av.slice(i, av.len()) } else { ["%+"] }
@@ -343,7 +345,11 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
                         st = 1
                         continue
                     }
-                    if mark { continue }
+                    if mark {
+                        // born-3y8
+                        sh.jobs[k].spare = true
+                        continue
+                    }
                     reap(mut sh)
                     if job_done(sh.jobs[k]) {
                         // `wait` may still ask how it ended.
@@ -2418,9 +2424,12 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             if act == "-" && !sh.traps.contains_str(key) { continue }
             if !sh.o.interactive { sh.soft.retain { x => x != n } }
         }
-        if key == "EXIT" && act != "-" && !act.is_empty() && !sh.o.interactive {
+        if key == "EXIT" && act != "-" && !act.is_empty() {
             // A signal must not kill us before the trap has run.
             for d in DEADLY {
+                // born-3y8
+                // A prompt lives through these two.
+                if sh.o.interactive && d is 2 | 15 { continue }
                 // born-qwy
                 if sh.traps.contains_str(sig_name(d)) || sh.deadly.contains(d) || deaf_to(mut sh, d) && !(d == 2 && sh.awake) { continue }
                 catch_signal(mut sh, d)

@@ -54,6 +54,8 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - An `INT` trap also runs when Ctrl-C ends a command, but not when Ctrl-C only clears the line being typed.
   With `set -e`, Ctrl-C at a plain command such as `sleep 5` leaves the shell running; bash exits.
 - Without a terminal, an `INT` signal sent while `born -i -c` is in `wait` ends it; bash goes on.
+- A prompt without job control that gets a `HUP` signal passes it on to its jobs only; bash sends it to its whole process
+  group, which can include the program that started it.
 - When the editor that vi's `v` opens fails, the line stays for editing; bash drops it.
 - `bind` is accepted but does nothing; `suspend` reports an error. `read -e` is plain `read`.
 - `fc` is born's own. It takes bash's options (`-l`, `-n`, `-r`, `-e`, `-s old=new`), with these differences: the

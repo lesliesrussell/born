@@ -293,3 +293,7 @@ trap : HUP; exec ./sc
 END
 ### pipe-ignored-on-arrival
 trap '' PIPE; "$BASH" -c 'yes 2>/dev/null | head -1; echo ${PIPESTATUS[@]}; for i in {1..40000}; do echo $i || exit 7; done 2>/dev/null | :; echo ${PIPESTATUS[@]}; trap'
+### exit-trap-when-a-signal-ends-a-prompt
+# born-3y8
+for s in HUP USR1 PIPE ALRM XCPU TERM; do for c in "kill -$s \$\$" "false; kill -$s \$\$" "trap - EXIT; kill -$s \$\$" "trap : $s; trap - $s; kill -$s \$\$" "trap 'echo own' $s; kill -$s \$\$" "(kill -$s \$BASHPID; echo no)"; do
+echo "- $c"; HOME=$PWD "$BASH" -i -c "trap 'echo e \$?' EXIT; $c; echo b" 2>/dev/null </dev/null; echo "= $?"; done; done

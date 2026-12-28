@@ -314,6 +314,13 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     draw(mut e)
     let out: Got1 = .Eof
     while true {
+        // born-3y8
+        // A signal that ends the shell doesn't wait for a key.
+        fetch_signals(mut sh)
+        for s in sh.pending.clone() { if s != 2 && fatal_sig(sh, s) {
+            let _ = Sys.tcsetattr(0, 1, saved)
+            die(mut sh, s)
+        } }
         // born-n6u
         let k = if e.back != 0 { std.mem.replace(mut e.back, 0) } else if sh.o.vi { vi_key(mut e) } else { key() }
         if k == -2 { continue }
@@ -664,6 +671,9 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         sh.begun = if text.is_empty() { "" } else { "$text\n" }
         match edit_line(mut sh, shown) {
             .Eof => {
+                // born-3y8
+                // The terminal may be gone.
+                if (try poll_signals(mut sh)) is .Err(.Exit(n)) { return leave(mut sh, n) }
                 if text.is_empty() {
                     if sh.o.ignoreeof || get(sh, "IGNOREEOF").is_some() {
                         puts(2, "Use \"exit\" to leave the shell.\n")

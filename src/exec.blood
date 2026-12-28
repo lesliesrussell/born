@@ -37,7 +37,8 @@ priv fn wait_sh(mut sh: Sh, pid: i32, opts: i32) -> i32 needs { World } fails { 
         let r = try { Sys.waitpid(pid, mut st, opts)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { -1 } }
         if r == -4 {
             fetch_signals(mut sh)
-            if !sh.o.interactive { for s in sh.pending.clone() { if s != 2 && !sh.traps.contains_str(sig_name(s)) { die(mut sh, s) } } }
+            // born-3y8
+            for s in sh.pending.clone() { if s != 2 && fatal_sig(sh, s) { die(mut sh, s) } }
             continue
         }
         if r < 0 { return 127 << 8 }
@@ -329,13 +330,36 @@ priv fn sig_num(s: str) -> i32 {
 /// The signals caught on behalf of an EXIT trap.
 priv const DEADLY: [i32; 11] = [1, 2, 13, 14, 15, 24, 25, 26, 27, 30, 31]
 
+// born-3y8
+/// Is `s` to end this shell? A prompt lives through some that kill a script.
+priv fn fatal_sig(sh: Sh, s: i32) -> bool { !sh.traps.contains_str(sig_name(s)) && (!sh.o.interactive || sh.deadly.contains(s)) }
+
+/// Passes a hangup on to the jobs, but not to those that `disown -h` spared.
+priv fn hang_up(mut sh: Sh) needs { Sys } {
+    if sh.front > 1 {
+        let _ = Sys.kill(-sh.front, 1) ?? 0
+        // Or the system would send it another when we end.
+        if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+        sh.front = 0
+    }
+    for j in sh.jobs {
+        if j.spare || job_done(j) { continue }
+        // Without job control the processes of a job have no group of their own.
+        if j.pgid <= 1 || (Sys.kill(-j.pgid, 1) ?? -1) < 0 { for k in 0..j.pids.len() { if j.sts[k] < 0 { let _ = Sys.kill(j.pids[k], 1) ?? 0 } } }
+        if j.stopped && j.pgid > 1 { let _ = Sys.kill(-j.pgid, 19) ?? 0 }
+    }
+}
+
 /// Runs the EXIT trap, then lets signal `s` do what it would have done.
 priv fn die(mut sh: Sh, s: i32) needs { World } {
     // born-vih
     // QUIT reset in a background job is for its commands; the shell itself lives on.
     if s == 3 && sh.quiet > 0 { return }
     sh.pending.clear()
-    let _ = leave(mut sh, 128 + s)
+    // born-3y8
+    if s == 1 && sh.o.interactive { hang_up(mut sh) }
+    // At a prompt the trap sees the status of the last command.
+    let _ = leave(mut sh, if sh.o.interactive { sh.last } else { 128 + s })
     let _ = Sys.signal_raw(s, 0)
     let _ = Sys.kill(Sys.getpid(), s) ?? 0
     Sys.exit_now(128 + s)
@@ -397,7 +421,7 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
     while sh.pending.try_remove(0) is .Some(s) {
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
             let _ = run_trap(mut sh, sig_name(s), t)?
-        } else if !sh.o.interactive {
+        } else if fatal_sig(sh, s) {
             die(mut sh, s)
         } else if s == 2 {
             // born-3tx
@@ -2000,11 +2024,14 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     }
     let sts: Vec<i32> = []
     let stopped = false
+    // born-3y8
+    sh.front = if sh.o.monitor { pg } else { 0 }
     for p in pids {
         let raw = wait_sh(mut sh, p, if sh.o.monitor { 2 } else { 0 })?
         if raw & 255 == 127 { stopped = true }
         sts.push(raw)
     }
+    sh.front = 0
     if sh.o.monitor && sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
     sh.pipest = [exit_of(s) for s in sts]
     let raw = sts[sts.len() - 1]
@@ -2020,7 +2047,7 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
         sh.turn += 1
         let at = sh.jobs.len()
         while at > 0 && sh.jobs[at - 1].id > id { at -= 1 }
-        let _ = try sh.jobs.insert(at, Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -100 - (s >> 8 & 255) } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail, turn: sh.turn, hurt: false, seen: false })
+        let _ = try sh.jobs.insert(at, Job { id, pgid: pg, pids: pids.clone(), sts: [if s & 255 == 127 { -100 - (s >> 8 & 255) } else { s } for s in sts], txt: txt.clone(), stopped: true, told: true, bg: false, pf: sh.o.pipefail, turn: sh.turn, hurt: false, seen: false, spare: false })
         puts(2, "\n[$id]+  Stopped                    $txt\n")
         if sh.loops > 0 { fail .Break(sh.loops) }
         return exit_of(raw)
@@ -2141,7 +2168,7 @@ priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
     let last = pids[pids.len() - 1]
     // born-suh
     sh.turn += 1
-    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, told: false, bg: true, pf: sh.o.pipefail, turn: sh.turn, hurt: false, seen: false })
+    sh.jobs.push(Job { id, pgid: pg, pids: pids.clone(), sts: [-1 for _ in pids], txt: txt.clone(), stopped: false, told: false, bg: true, pf: sh.o.pipefail, turn: sh.turn, hurt: false, seen: false, spare: false })
     // born-suh
     rank_jobs(mut sh)
     sh.bgpid = last
@@ -2174,7 +2201,7 @@ priv fn start_coproc(mut sh: Sh, name: str, body: Cmd) -> i32 needs { World } fa
     own_jobs(mut sh)
     // born-suh
     sh.turn += 1
-    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true, pf: false, turn: sh.turn, hurt: false, seen: false })
+    sh.jobs.push(Job { id: next_job(sh), pgid: pid, pids: [pid], sts: [-1], txt: "coproc $name", stopped: false, told: false, bg: true, pf: false, turn: sh.turn, hurt: false, seen: false, spare: false })
     sh.bgpid = pid
     0
 }

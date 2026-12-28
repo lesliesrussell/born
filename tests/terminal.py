@@ -162,7 +162,12 @@ GROUPS = {
         'x=5; sleep $x\r\0\x1a\0a=1 sleep 6\r\0\x1a\0jobs >&9; bg %1 >&9; jobs >&9; kill -9 %1 %2',
         'sleep 5 & sleep 6 &\rkill -STOP %1\r\0jobs %+ >&9; jobs %- >&9; kill -CONT %1\r\0jobs >&9; kill -9 %1 %2',
         # born-qwy
-        '(trap "" TSTP TTIN TTOU; exec "$BASH")\r\0sleep 5\r\0\x1a\0p $?; jobs >&9; kill -9 %1']),
+        '(trap "" TSTP TTIN TTOU; exec "$BASH")\r\0sleep 5\r\0\x1a\0p $?; jobs >&9; kill -9 %1',
+        # born-3y8
+        '("$BASH")\r\0trap \'p bye $?\' EXIT; false\r\0kill -HUP $$\r\0p $?',
+        '("$BASH")\r\0trap "p bye" EXIT\r\0(sleep .4; kill -HUP $$) & sleep 9\r\0\0\0p $?',
+        '("$BASH")\r\0trap "sleep .2; p bye" EXIT; (trap "p hup; exit" HUP; for i in {1..30}; do sleep .1; done) &\r\0kill -HUP $$\r\0\0p $?',
+        '("$BASH")\r\0(trap "p hup; exit" HUP; for i in {1..5}; do sleep .1; done; p spared) & disown -h\r\0kill -HUP $$\r\0\0\0p $?']),
     'emacs': ('', '\r', ['p ' + k for k in [
         'one two\x17three', 'one two\x01\x1bf X', 'one two\x15p x', 'ab\x02\x04', 'one two\x17\x19\x19', 'ab\x7fc', 'ab' + E + '[DX',
         'a b' + E + 'bX']]),
