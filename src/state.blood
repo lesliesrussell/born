@@ -106,6 +106,9 @@ pub struct Sh {
     // born-3y8
     /// The process group we wait for, 0 for none: a hangup is passed on to it too.
     front: i32
+    // born-k5b
+    /// In the child for `$(..)` or `<(..)` at a prompt: Ctrl-Z must not stop it, for the shell waits for its output.
+    steady: bool
     /// Signals whose first disposition has been looked at, and those found ignored: they stay so.
     touched: Vec<i32>
     deaf: Vec<i32>

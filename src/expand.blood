@@ -995,6 +995,8 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         sh.nest += 1
         // born-suh
         sh.peek = false
+        // born-k5b
+        sh.steady = true
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(p.w)
@@ -1041,6 +1043,8 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
         let _ = Sys.close(theirs)
         // born-suh
         sh.peek = false
+        // born-k5b
+        sh.steady = true
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(theirs)

@@ -165,6 +165,11 @@ GROUPS = {
         '(trap "" TSTP TTIN TTOU; exec "$BASH")\r\0sleep 5\r\0\x1a\0p $?; jobs >&9; kill -9 %1',
         # born-3y8
         '("$BASH")\r\0trap \'p bye $?\' EXIT; false\r\0kill -HUP $$\r\0p $?',
+        # born-k5b
+        '("$BASH")\r\0x=$(sleep 1; echo a); p k$x\r\0\x1a\0\0\0p $? $x; jobs >&9',
+        '("$BASH")\r\0for i in 1 2; do p $(sleep .6; echo $i | cat); done\r\0\x1a\0\0\0p $?',
+        ('("$BASH")\r\0. <(sleep 1; echo p sourced)\r\0\x1a\0\0\0p next', '<sourced>\n<next>\nEND\n'),
+        ('("$BASH")\r\0x=$(/bin/sh -c "sleep 9; echo a"); p no\r\0\x1a\0\x03\0p next', '<next>\nEND\n'),
         '("$BASH")\r\0set -o vi; trap "p bye" EXIT\r\0(sleep .4; kill -HUP $$) &\r\0\0\0p $?',
         '("$BASH")\r\0trap "p bye" EXIT\r\0(sleep .4; kill -HUP $$) & x=$(sleep 9); p no\r\0\0\0p $?',
         '("$BASH")\r\0trap "p bye" EXIT\r\0(sleep .4; kill -HUP $$) & sleep 9\r\0\0\0p $?',
