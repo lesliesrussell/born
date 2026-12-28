@@ -40,8 +40,9 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 <!-- born-62v -->
 - **Startup files**: `~/.bornrc` at a prompt, also with `-i -c`; `~/.born_profile` first in a login shell; the file in
   `$BASH_ENV` for scripts and `-c`. bash's own files are left alone.
+  With `--posix` none of these is read, only `$ENV` at a prompt.
 - **POSIX mode**: `--posix`, `set -o posix`, `POSIXLY_CORRECT`, or a link to born named `sh`. At a prompt it reads the
-  file in `$ENV` instead of `~/.bornrc`.
+  file in `$ENV` instead of `~/.bornrc`. As `sh`, it skips `$BASH_ENV` too.
 
 ## What differs from bash
 
