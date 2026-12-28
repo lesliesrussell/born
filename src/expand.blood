@@ -1037,7 +1037,19 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
     let _ = Sys.close(p.w)
     let b = drain(mut sh, p.r)
     let _ = Sys.close(p.r)
-    sh.subst = exit_of(wait_sh(mut sh, pid, 0)?)
+    let raw = wait_sh(mut sh, pid, 0)?
+    sh.subst = exit_of(raw)
+    // born-k69
+    // With `set -m` inside, only the substitution may have had the Ctrl-C.
+    if sh.o.interactive && raw & 127 == 2 {
+        fetch_signals(mut sh)
+        if !sh.pending.contains(2) { sh.pending.push(2) }
+    }
+    // An interrupted substitution leaves no status behind.
+    if sh.sigs && !sh.o.interactive {
+        fetch_signals(mut sh)
+        if sh.pending.contains(2) && fatal_sig(sh, 2) { die(mut sh, 2) }
+    }
     sh.last = sh.subst
     // born-3tx
     // Ctrl-C reaches both this shell and the substitution; it stops the whole line.

@@ -245,3 +245,30 @@ E
 "$BASH" s 2>&1 | sed 's/[0-9][0-9]*$/P/'
 ### ignored-chld-in-plain-script
 printf 'trap -p CHLD\n(exit 3); echo $?\n' >s; chmod +x s; trap '' CHLD; ./s; (exec ./s); "$BASH" ./s; trap - CHLD; ./s
+### interrupt-meant-for-the-program
+# born-k69
+cat >run <<'X'
+import os, signal, subprocess, sys
+signal.signal(signal.SIGINT, signal.default_int_handler)
+for t in open('list').read().splitlines():
+    r = subprocess.run([sys.argv[1], '-c', t], stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True)
+    print(t, repr(r.stdout), r.returncode, flush=True)
+X
+cat >list <<'X'
+(sleep .2; kill -INT $$) & sleep .5; echo after $?
+(sleep .2; kill -INT $$) & /bin/sh -c 'sleep .5; echo child'; echo after $?
+/bin/sh -c 'trap : INT; kill -INT 0; exit 3'; echo a $?
+/bin/sh -c 'kill -INT 0; exit 3'; echo a $?
+/bin/sh -c 'kill -INT $$'; echo a $?
+(sleep .2; kill -INT $$) & for i in 1 2; do sleep .3; echo $i; done; echo after $?
+(sleep .2; kill -INT $$; sleep .1; kill -TERM $$) & sleep .5; echo after
+(sleep .2; kill -INT $$) & x=$(sleep .5; echo a); echo after $x
+trap 'echo E $?' EXIT; (sleep .2; kill -INT $$) & x=$(sleep .5; exit 4); echo no
+trap 'echo T $?' USR1; (sleep .2; kill -USR1 $$) & /bin/sh -c 'sleep .5; exit 4'; echo $?
+trap 'echo T $?' USR1; false; (sleep .2; kill -USR1 $$) & wait; echo $?
+trap 'echo U' USR1; trap 'echo C' CHLD; (sleep .2; kill -USR1 $$) & sleep .5; echo e
+set -m; /bin/sh -c 'kill -INT $$'; echo a $?
+set -m; trap 'echo E' EXIT; for i in 1 2; do /bin/sh -c 'kill -INT $$'; echo $i; done; echo a
+(set -m; /bin/sh -c 'kill -INT $$'; echo a $?); echo $?
+X
+python3 run "$BASH"

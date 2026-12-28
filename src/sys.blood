@@ -53,6 +53,8 @@ pub extern service Sys {
     fn fork() -> i32 = "fork";
     // born-0kk
     /// The masks are 32 bits, in `r`.
+    // born-k69
+    fn sigpending(mut set: FdPair) -> i32 = "sigpending";
     fn sigprocmask(how: i32, set: FdPair, mut old: FdPair) -> i32 = "sigprocmask";
     fn execve(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
     fn waitpid(pid: i32, mut st: WaitStatus, opts: i32) -> i32 fails { std.os.Errno } = "waitpid";

@@ -3354,6 +3354,8 @@ priv fn interrupted(mut sh: Sh) -> Option<i32> needs { World } fails { Ctl } {
     // The end of a child is what `wait` is for: its trap runs, and the waiting goes on.
     let s: Option<i32> = .None
     if !sh.pending.is_empty() { s = .Some(sh.pending[0]) }
+    // born-k69
+    if s is .Some(n) { sh.last = 128 + n }
     poll_signals(mut sh)?
     s
 }

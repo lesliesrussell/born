@@ -181,6 +181,10 @@ GROUPS = {
         # born-5cg
         'x=$("$BASH" -i 2>/dev/tty)\r\0p in\rexit 3\r\0p out $? "$x"',
         'set +m; "$BASH"\r\0p in\rexit 3\r\0p out $?',
+        # born-k69
+        '("$BASH")\r\0x=$(trap - TSTP; sleep .8; echo a); p k$x\r\0\x1a\0\0\0p $? $x',
+        '("$BASH")\r\0x=$(set -m; sleep 2; p no); p no\r\0\x03\0p $?',
+        '("$BASH")\r\0trap : INT; x=$(sleep 3) || p or $?\r\0\x03\0p next',
         # born-k5b
         '("$BASH")\r\0x=$(sleep 1; echo a); p k$x\r\0\x1a\0\0\0p $? $x; jobs >&9',
         '("$BASH")\r\0for i in 1 2; do p $(sleep .6; echo $i | cat); done\r\0\x1a\0\0\0p $?',

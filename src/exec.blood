@@ -134,6 +134,8 @@ priv fn child_init(mut sh: Sh) needs { World } {
             let _ = Sys.signal_raw(s, if sh.steady && s is SIGTSTP | 21 | 22 { 1 } else { 0 })
         }
     }
+    // born-k69
+    let steady = sh.steady && sh.o.interactive
     sh.steady = false
     sh.o.interactive = false
     // born-suh
@@ -156,6 +158,9 @@ priv fn child_init(mut sh: Sh) needs { World } {
     for n in sh.soft { if (sh.traps.lookup_str(sig_name(n)) ?? "").is_empty() { own.push(n) } }
     for n in own { let _ = Sys.signal_raw(n, 1) }
     sh.soft = move own
+    // born-k69
+    // `trap - TSTP` doesn't change that these are ignored here.
+    if steady { for n in [SIGTSTP, 21, 22] { if !sh.soft.contains(n) { sh.soft.push(n) } } }
     sh.awake = false
     // born-3y8
     for n in sh.deadly { if !keep.contains_str(sig_name(n)) && !sh.deaf.contains(n) && !sh.soft.contains(n) { let _ = Sys.signal_raw(n, 0) } }
@@ -375,6 +380,8 @@ priv fn die(mut sh: Sh, s: i32) needs { World } {
     // born-vih
     // QUIT reset in a background job is for its commands; the shell itself lives on.
     if s == 3 && sh.quiet > 0 { return }
+    // born-k69
+    unmask(mut sh)
     sh.pending.clear()
     // born-3y8
     if s == 1 && sh.o.interactive { hang_up(mut sh) }
@@ -440,6 +447,13 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
         sweep(mut sh)
     }
     if sh.ended > 0 && !sh.reaping { child_traps(mut sh)? }
+    // born-k69
+    // The trap for CHLD finishes before that of another signal starts.
+    let later: Vec<i32> = []
+    if sh.reaping {
+        later = [s for s in sh.pending if sh.traps.contains_str(sig_name(s))]
+        sh.pending.retain { s => !sh.traps.contains_str(sig_name(s)) }
+    }
     while sh.pending.try_remove(0) is .Some(s) {
         if sh.traps.lookup_str(sig_name(s)) is .Some(t) {
             let _ = run_trap(mut sh, sig_name(s), t)?
@@ -453,8 +467,9 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
         }
         // born-0kk
         // The last command of a trap may have sent another signal.
-        if sh.pending.is_empty() { fetch_signals(mut sh) }
+        if sh.pending.is_empty() && !sh.reaping { fetch_signals(mut sh) }
     }
+    sh.pending.append_move(move later)
 }
 
 /// One pass of a loop: signals must be noticed even when nothing in it runs a command.
@@ -484,7 +499,10 @@ priv fn run_trap(mut sh: Sh, name: str, text: str) -> i32 needs { World } fails 
     let was = sh.vars.lookup_str("BASH_TRAPSIG")
     sh.vars.insert("BASH_TRAPSIG", Var { val: .Str("$sig"), flags: 0 })
     let inner = std.mem.replace(mut sh.in_trap, true)
+    // born-k69
+    let subst = sh.subst
     let r = try eval_text(mut sh, text, line)
+    sh.subst = subst
     sh.in_trap = inner
     sh.kept = kept
     if was is .Some(v) { sh.vars.insert("BASH_TRAPSIG", v.clone()) } else { let _ = sh.vars.shift_remove("BASH_TRAPSIG") }
@@ -1293,7 +1311,12 @@ priv fn run_words(mut sh: Sh, s: Simple, move argv: Vec<str>, tail: bool, mark: 
     } else {
         st = external(mut sh, s, name, argv, tail)?
         drop_procs(mut sh, mark)
-        if sh.sigs { poll_signals(mut sh)? }
+        // born-k69
+        // A trap sees the status of the program it waited for.
+        if sh.sigs {
+            sh.last = st
+            poll_signals(mut sh)?
+        }
     }
     sh.last_arg = move last
     st
@@ -2050,12 +2073,41 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     let stopped = false
     // born-3y8
     sh.front = if sh.o.monitor { pg } else { 0 }
+    // born-k69
+    // INT waits until the program is done: only if that died of it, a script does too.
+    let hold = !sh.o.interactive && !sh.o.monitor && sh.mask.is_none() && !sh.deadly.contains(2) && !sh.traps.contains_str("INT")
+    if hold {
+        let old = FdPair { r: 0, w: 0 }
+        let _ = Sys.sigprocmask(1, FdPair { r: 2, w: 0 }, mut old)
+        sh.mask = .Some(old.r)
+    }
     for p in pids {
         let raw = wait_sh(mut sh, p, if sh.o.monitor { 2 } else { 0 })?
         if raw & 255 == 127 { stopped = true }
         sts.push(raw)
     }
+    // born-k69
+    if hold {
+        let due = FdPair { r: 0, w: 0 }
+        let _ = Sys.sigpending(mut due)
+        if due.r & 2 != 0 && sts[sts.len() - 1] & 127 != 2 {
+            // To ignore a signal is to forget one that is held back.
+            let was = Sys.signal_raw(2, 1)
+            let _ = Sys.signal_raw(2, was)
+        }
+        unmask(mut sh)
+    }
     sh.front = 0
+    // born-k69
+    // A script with `set -m` hears of Ctrl-C only through its programs, and ends with them.
+    if sh.o.monitor && !sh.o.interactive && (sh.subshell == 0 || sh.tty >= 0) && !sh.traps.contains_str("INT") {
+        for s in sts { if s & 127 == 2 {
+            if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+            // The prompt outside must see what happened.
+            if sh.subshell > 0 { die(mut sh, 2) }
+            fail .Exit(130)
+        } }
+    }
     if sh.o.monitor && sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
     sh.pipest = [exit_of(s) for s in sts]
     let raw = sts[sts.len() - 1]
