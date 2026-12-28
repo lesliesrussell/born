@@ -381,7 +381,7 @@ priv fn command_in(mut p: Parser) -> Cmd fails { Syn } {
             fail unexpected(p, "!")
         }
         // `{a,b}` is a word, not a group.
-        let named = at(p, k) == '{' && after is ' ' | '\t' | '\n' || at(p, k) == '('
+        let named = at(p, k) == '{' && after is ' ' | '\t' | '\n' | '(' || at(p, k) == '('
         if e > s && k > e && !named {
             let here = p.pos
             p.pos = k
