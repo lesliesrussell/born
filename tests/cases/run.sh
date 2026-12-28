@@ -263,3 +263,21 @@ trap; trap -p INT; echo b
 END
 HOME=$PWD "$BASH" --norc -i -c 'hi; echo "$1"' a b 2>/dev/null; echo $?
 PS1=mine "$BASH" --norc -i -c 'echo "$PS1"' 2>/dev/null; (set -m; echo $-; set +m; echo $-); set -m; (echo $-)
+### signals-ignored-on-arrival
+for sig in INT TERM QUIT HUP USR1 PIPE CHLD; do for m in "-c" "-i -c" "--posix -c"; do while IFS= read -r l; do
+echo "- $sig $m ${l//@/$sig}"; (trap '' $sig; HOME=$PWD "$BASH" $m "${l//@/$sig}" 2>/dev/null </dev/null); echo "= $?"
+done <<'END'
+trap; trap -p @; kill -@ $$; echo b
+trap 'echo t' @; kill -@ $$; echo b $?
+trap 'echo t' @; trap - @; kill -@ $$; echo b
+trap - @; trap '' @; kill -@ $$; echo b
+(trap - @; kill -@ $BASHPID; echo in); echo $?
+(kill -@ $BASHPID; echo in); echo $?
+trap - @; /bin/sh -c 'kill -@ $$; echo in'; echo $?
+(trap - @; exec /bin/sh -c 'kill -@ $$; echo in'); echo $?
+exec /bin/sh -c 'kill -@ $$; echo in'
+END
+done; done
+trap '' INT; "$BASH" -c 'trap "echo e" EXIT; trap - INT; kill -INT $$; echo b'; echo $?; "$BASH" -c 'trap - INT; trap "echo e" EXIT; kill -INT $$; echo b'; echo $?
+### pipe-ignored-on-arrival
+trap '' PIPE; "$BASH" -c 'yes 2>/dev/null | head -1; echo ${PIPESTATUS[@]}; for i in {1..40000}; do echo $i || exit 7; done 2>/dev/null | :; echo ${PIPESTATUS[@]}; trap'

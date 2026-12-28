@@ -148,7 +148,11 @@ priv fn child_init(mut sh: Sh) needs { World } {
             if n > 0 { let _ = Sys.signal_raw(n, 0) }
         }
     }
-    for n in sh.deadly { if !keep.contains_str(sig_name(n)) { let _ = Sys.signal_raw(n, 0) } }
+    // born-qwy
+    for n in sh.deaf { if n != 20 { let _ = Sys.signal_raw(n, 1) } }
+    for n in sh.soft { let _ = Sys.signal_raw(n, 1) }
+    sh.awake = false
+    for n in sh.deadly { if !keep.contains_str(sig_name(n)) && !sh.deaf.contains(n) { let _ = Sys.signal_raw(n, 0) } }
     sh.deadly.clear()
     sh.traps = move keep
     sh.sigs = false
@@ -336,7 +340,6 @@ priv fn die(mut sh: Sh, s: i32) needs { World } {
 
 /// Is `n` to stay ignored because it was when the shell started?
 priv fn deaf_to(mut sh: Sh, n: i32) -> bool needs { Sys } {
-    if sh.o.interactive { return false }
     if !sh.touched.contains(n) {
         sh.touched.push(n)
         if Sys.signal_raw(n, 1) == 1 { sh.deaf.push(n) } else { let _ = Sys.signal_raw(n, 0) }
@@ -1455,6 +1458,9 @@ priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
     // We never ignore CHLD ourselves, but programs shall if we were told to.
     let deaf = sh.deaf.contains(20) || (sh.traps.lookup_str("CHLD") ?? "-").is_empty()
     if deaf { let _ = Sys.signal_raw(20, 1) }
+    // born-qwy
+    for n in sh.deaf { if n != 20 { let _ = Sys.signal_raw(n, 1) } }
+    if !sh.o.interactive { for n in sh.soft { let _ = Sys.signal_raw(n, 1) } }
     // born-0kk
     // `_` tells a program where it is.
     let envs = environment(sh)
@@ -1470,6 +1476,8 @@ priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
         e = exec_file(sh.exe, av, envs)
     }
     if deaf { let _ = Sys.signal_raw(20, 0) }
+    // born-qwy
+    if sh.awake { if sh.deadly.contains(2) { catch_signal(mut sh, 2) } else { let _ = Sys.signal_raw(2, 0) } }
     if e == 2 && !path.contains("/") {
         warn(sh, "$path: command not found")
         return 127

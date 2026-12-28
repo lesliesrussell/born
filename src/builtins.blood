@@ -2357,10 +2357,11 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         let order: Vec<str> = ["EXIT"]
         for n in 1..=31i32 { order.push(sig_name(n)) }
         order.append_move(["DEBUG", "ERR", "RETURN"])
+        let shown = if sh.was.is_empty() { sh.traps.clone() } else { sh.was.clone() }
         for n in 1..=31i32 { if n != 9 && n != 17 && !(n == 20 && sh.mute) && !sh.traps.contains_str(sig_name(n)) && deaf_to(mut sh, n) {
-            sh.traps.insert(sig_name(n), "")
-            // born-b7o
-            if !sh.was.is_empty() { sh.was.insert(sig_name(n), "") }
+            // born-qwy
+            // Listed, but not a trap of ours: at a prompt INT still ends the command.
+            shown.insert(sig_name(n), "")
         } }
         // born-0kk
         if !want.is_empty() {
@@ -2368,7 +2369,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             for w in want { if trap_key(w) is .Some(k) { order.push(k.clone()) } }
         }
         for k in order {
-            if (if sh.was.is_empty() { sh.traps.lookup_str(k) } else { sh.was.lookup_str(k) }) is .Some(t) {
+            if shown.lookup_str(k) is .Some(t) {
                 // born-0kk
                 puts(1, if act_only { "$t\n" } else { "trap -- ${quote_single(t)} ${trap_label(sh, k)}\n" })
             } else if sh.o.posix && asked && !act_only { puts(1, "trap -- - $k\n") }
@@ -2398,11 +2399,29 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if n == 20 && sh.mute {
             sh.mute = false
             sh.deaf.retain { x => x != 20 }
-        } else if n > 0 && deaf_to(mut sh, n) { continue }
+        } else if n > 0 && deaf_to(mut sh, n) {
+            // born-qwy
+            // It stays ignored, but `trap - INT` lets the shell itself be interrupted again.
+            if n == 2 && act == "-" && !sh.o.interactive {
+                sh.awake = true
+                if sh.traps.contains_str("EXIT") {
+                    catch_signal(mut sh, 2)
+                    if !sh.deadly.contains(2) { sh.deadly.push(2) }
+                } else { let _ = Sys.signal_raw(2, 0) }
+            }
+            continue
+        }
+        // born-qwy
+        // Once trapped, such a signal is like any other. Before that, there is nothing to reset.
+        if sh.soft.contains(n) {
+            if act == "-" { continue }
+            sh.soft.retain { x => x != n }
+        }
         if key == "EXIT" && act != "-" && !act.is_empty() && !sh.o.interactive {
             // A signal must not kill us before the trap has run.
             for d in DEADLY {
-                if sh.traps.contains_str(sig_name(d)) || sh.deadly.contains(d) || deaf_to(mut sh, d) { continue }
+                // born-qwy
+                if sh.traps.contains_str(sig_name(d)) || sh.deadly.contains(d) || deaf_to(mut sh, d) && !(d == 2 && sh.awake) { continue }
                 catch_signal(mut sh, d)
                 sh.deadly.push(d)
             }
