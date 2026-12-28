@@ -374,12 +374,14 @@ priv fn command_in(mut p: Parser) -> Cmd fails { Syn } {
         // Any plain word can stand there. Whether it is a name is seen when it runs.
         while is_name(at(p, e)) || at(p, e) is '-' | '.' | '+' | ':' | '/' | ',' | '%' | '@' { e += 1 }
         let k = e
-        while at(p, k) == ' ' { k += 1 }
-        if at(p, k) == '!' && (k == s || k > e) && at(p, k + 1) is ' ' | '\t' | '\n' {
+        while at(p, k) is ' ' | '\t' { k += 1 }
+        let after = at(p, k + 1)
+        if at(p, k) == '!' && (k == s || k > e) && (k + 1 >= p.src.len() || after is ' ' | '\t' | '\n' | ';' | '&' | '|') {
             p.pos = k
             fail unexpected(p, "!")
         }
-        let named = at(p, k) == '{' || at(p, k) == '('
+        // `{a,b}` is a word, not a group.
+        let named = at(p, k) == '{' && after is ' ' | '\t' | '\n' || at(p, k) == '('
         if e > s && k > e && !named {
             let here = p.pos
             p.pos = k
