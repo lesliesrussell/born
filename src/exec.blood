@@ -343,12 +343,7 @@ priv fn drain(mut sh: Sh, fd: i32) -> std.bytes.Bytes needs { World } {
     while true {
         let n: i64 = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { 0 } }
         if n == 0 { break }
-        if n > 0 { out.push_bytes(buf.view_of()[0..n.to_u64()]) } else {
-            end_if_told(mut sh)
-            // born-k5b
-            // Ctrl-C: a program that Ctrl-Z stopped here must wake up to get it.
-            if sh.tty >= 0 && sh.o.monitor && sh.pending.contains(2) { let _ = Sys.kill(0, 19) ?? 0 }
-        }
+        if n > 0 { out.push_bytes(buf.view_of()[0..n.to_u64()]) } else { end_if_told(mut sh) }
     }
     out
 }
