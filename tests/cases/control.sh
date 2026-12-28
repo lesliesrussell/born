@@ -272,3 +272,6 @@ set -m; trap 'echo E' EXIT; for i in 1 2; do /bin/sh -c 'kill -INT $$'; echo $i;
 (set -m; /bin/sh -c 'kill -INT $$'; echo a $?); echo $?
 X
 python3 run "$BASH"
+### ignored-on-arrival-listed
+# born-xld
+for t in "{ trap; trap ':' HUP; trap; } & wait" "{ trap ':' HUP; trap; } & wait" "{ trap; trap 'echo t' HUP; kill -HUP \$BASHPID; echo x; } & wait" "{ trap 'echo t' HUP; trap; kill -HUP \$BASHPID; echo x; } & wait" "(trap ':' HUP; trap; trap - HUP; /bin/sh -c 'kill -HUP \$\$; echo in')" "(trap ':' HUP; trap - HUP; /bin/sh -c 'kill -HUP \$\$; echo in')"; do echo "$t"; (trap '' HUP; "$BASH" --norc -i -c "$t" 2>/dev/null </dev/null); echo $?; done

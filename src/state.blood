@@ -122,6 +122,11 @@ pub struct Sh {
     awake: bool
     /// A background job of a prompt: `trap` lists the `soft` ones too.
     aside: bool
+    // born-xld
+    /// Signals like those in `soft` that this subshell has trapped.
+    taken: Vec<i32>
+    /// Once `trap` has listed them, resetting such a trap means ignoring again.
+    again: bool
     /// The parent's traps, for `trap -p` in a subshell.
     was: Map<str, str>
     /// Environment entries whose names are not identifiers, passed on untouched.

@@ -2393,6 +2393,10 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             shown.insert(sig_name(n), "")
         } }
         if sh.aside { for n in sh.soft { if !shown.contains_str(sig_name(n)) { shown.insert(sig_name(n), "") } } }
+        // born-xld
+        // What was listed as ignored stays so, whatever trap it is given.
+        if !sh.o.interactive { sh.again = true }
+        if sh.aside { for n in std.mem.take(mut sh.soft) { sh.deaf.push(n) } }
         // born-0kk
         if !want.is_empty() {
             order.clear()
@@ -2445,7 +2449,18 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         // Without a trap there is nothing to reset. Once a subshell has trapped it, such a signal is like any other.
         if sh.soft.contains(n) {
             if act == "-" && !sh.traps.contains_str(key) { continue }
-            if !sh.o.interactive { sh.soft.retain { x => x != n } }
+            // born-xld
+            if !sh.o.interactive {
+                sh.soft.retain { x => x != n }
+                sh.taken.push(n)
+            }
+        }
+        // born-xld
+        if act == "-" && sh.again && sh.taken.contains(n) {
+            let _ = sh.traps.shift_remove(key)
+            let _ = Sys.signal_raw(n, 1)
+            sh.taken.retain { x => x != n }
+            continue
         }
         if key == "EXIT" && act != "-" && !act.is_empty() {
             // A signal must not kill us before the trap has run.
