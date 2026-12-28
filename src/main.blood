@@ -383,6 +383,8 @@ priv fn give_back(sh: Sh) needs { Sys } {
 // born-5cg
 priv fn at_prompt(mut sh: Sh, login: bool, as_sh: bool, rc: str, text: Option<str>) -> i32 needs { World } {
     let n = interactive(mut sh, login, as_sh, rc, text)
+    // born-oio
+    if (sh.shopts.lookup_str("huponexit") ?? false) && (sh.shopts.lookup_str("login_shell") ?? false) { hang_up(mut sh) }
     give_back(sh)
     n
 }

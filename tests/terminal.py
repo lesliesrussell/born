@@ -165,6 +165,12 @@ GROUPS = {
         '(trap "" TSTP TTIN TTOU; exec "$BASH")\r\0sleep 5\r\0\x1a\0p $?; jobs >&9; kill -9 %1',
         # born-3y8
         '("$BASH")\r\0trap \'p bye $?\' EXIT; false\r\0kill -HUP $$\r\0p $?',
+        # born-oio
+        '("$BASH" -l)\r\0. ~/.bashrc; shopt -s huponexit; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) &\r\0exit\r\0\0\0\0p $?',
+        '("$BASH" -l)\r\0. ~/.bashrc; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) &\r\0exit\r\0\0\0\0p $?',
+        '("$BASH")\r\0shopt -s huponexit; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) &\r\0exit\r\0\0\0\0p $?',
+        '("$BASH" -l)\r\0. ~/.bashrc; shopt -s huponexit; trap "p bye" EXIT; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) &\r\0exit\r\0\0\0\0p $?',
+        '("$BASH" -l)\r\0. ~/.bashrc; shopt -s huponexit; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) & disown -h\r\0exit\r\0\0\0\0p $?',
         # born-5cg
         'x=$("$BASH" -i 2>/dev/tty)\r\0p in\rexit 3\r\0p out $? "$x"',
         'set +m; "$BASH"\r\0p in\rexit 3\r\0p out $?',
