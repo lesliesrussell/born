@@ -297,3 +297,6 @@ trap '' PIPE; "$BASH" -c 'yes 2>/dev/null | head -1; echo ${PIPESTATUS[@]}; for 
 # born-3y8
 for s in HUP USR1 PIPE ALRM XCPU TERM; do for c in "kill -$s \$\$" "false; kill -$s \$\$" "trap - EXIT; kill -$s \$\$" "trap : $s; trap - $s; kill -$s \$\$" "trap 'echo own' $s; kill -$s \$\$" "(kill -$s \$BASHPID; echo no)"; do
 echo "- $c"; HOME=$PWD "$BASH" -i -c "trap 'echo e \$?' EXIT; $c; echo b" 2>/dev/null </dev/null; echo "= $?"; done; done
+### exit-trap-status-after-a-signal
+for s in TERM HUP USR1 INT; do for c in "false; kill -$s \$\$" "(sleep .2; kill -$s \$\$) & false; while :; do :; done" "(sleep .2; kill -$s \$\$) & x=\$(sleep 1; echo ok); echo \$x" "f() { (exit 4); kill -$s \$\$; }; f" "(trap 'echo s \$?' EXIT; (exit 3); kill -$s \$BASHPID); echo \$?"; do
+echo "- $c"; "$BASH" -c "trap 'echo e \$?' EXIT; $c; echo b" 2>/dev/null; echo "= $?"; done; done

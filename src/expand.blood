@@ -969,7 +969,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
             sh.subst = 1
             return ""
         }
-        let b = slurp(fd)
+        let b = drain(mut sh, fd)
         let _ = Sys.close(fd)
         sh.subst = 0
         return text_of(b)
@@ -998,7 +998,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(p.w)
-    let b = slurp(p.r)
+    let b = drain(mut sh, p.r)
     let _ = Sys.close(p.r)
     sh.subst = exit_of(wait_sh(mut sh, pid, 0)?)
     sh.last = sh.subst

@@ -1875,7 +1875,7 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
         sh.grave = 3
         return 1
     }
-    let text = std.text.from_utf8_lossy(slurp(fd))
+    let text = std.text.from_utf8_lossy(drain(mut sh, fd))
     let _ = Sys.close(fd)
     let given = !with.is_empty()
     let old = if given { std.mem.replace(mut sh.args, args_of(move with)) } else { args_of([]) }

@@ -1140,7 +1140,9 @@ priv fn comp_show(sh: Sh, mut e: Ed, hits: Vec<str>, files: bool, base: str) nee
     if names.len() > 100 {
         puts(1, "Display all ${names.len()} possibilities? (y or n)")
         while true {
-            let k = key()
+            // born-3y8
+            let k = live_key(mut e)
+            if k == -2 { return }
             if k == 'y' || k == 'Y' || k == ' ' || k == 9 { break }
             if k == 'n' || k == 'N' || k == 3 || k == 27 || k == 127 || k == -1 {
                 puts(1, "\r\n")

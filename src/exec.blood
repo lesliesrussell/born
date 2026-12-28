@@ -36,9 +36,8 @@ priv fn wait_sh(mut sh: Sh, pid: i32, opts: i32) -> i32 needs { World } fails { 
     while true {
         let r = try { Sys.waitpid(pid, mut st, opts)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { -1 } }
         if r == -4 {
-            fetch_signals(mut sh)
             // born-3y8
-            for s in sh.pending.clone() { if s != 2 && fatal_sig(sh, s) { die(mut sh, s) } }
+            end_if_told(mut sh)
             continue
         }
         if r < 0 { return 127 << 8 }
@@ -335,6 +334,24 @@ priv const DEADLY: [i32; 11] = [1, 2, 13, 14, 15, 24, 25, 26, 27, 30, 31]
 /// Is `s` to end this shell? A prompt lives through some that kill a script.
 priv fn fatal_sig(sh: Sh, s: i32) -> bool { !sh.traps.contains_str(sig_name(s)) && (!sh.o.interactive || sh.deadly.contains(s)) }
 
+/// Everything readable on `fd`, unless a signal ends the shell meanwhile.
+priv fn drain(mut sh: Sh, fd: i32) -> std.bytes.Bytes needs { World } {
+    let out = std.bytes.Bytes.new()
+    let buf = Vec.zeroed_u8(16384)
+    while true {
+        let n: i64 = try { Sys.read(fd, mut buf)? } catch { std.os.Errno { code } => if code == 4 { -4 } else { 0 } }
+        if n == 0 { break }
+        if n > 0 { out.push_bytes(buf.view_of()[0..n.to_u64()]) } else { end_if_told(mut sh) }
+    }
+    out
+}
+
+/// Ends the shell if a signal that came asks for it. INT is left to those who wait for a program.
+priv fn end_if_told(mut sh: Sh) needs { World } {
+    fetch_signals(mut sh)
+    for s in sh.pending.clone() { if s != 2 && fatal_sig(sh, s) { die(mut sh, s) } }
+}
+
 /// Passes a hangup on to the jobs, but not to those that `disown -h` spared.
 priv fn hang_up(mut sh: Sh) needs { Sys } {
     if sh.front > 1 {
@@ -359,8 +376,8 @@ priv fn die(mut sh: Sh, s: i32) needs { World } {
     sh.pending.clear()
     // born-3y8
     if s == 1 && sh.o.interactive { hang_up(mut sh) }
-    // At a prompt the trap sees the status of the last command.
-    let _ = leave(mut sh, if sh.o.interactive { sh.last } else { 128 + s })
+    // The trap sees the status of the last command, as in bash.
+    let _ = leave(mut sh, sh.last)
     let _ = Sys.signal_raw(s, 0)
     let _ = Sys.kill(Sys.getpid(), s) ?? 0
     Sys.exit_now(128 + s)
@@ -1950,7 +1967,7 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
         // born-0kk
         if skip {
             // Nobody reads what the part before writes, but it may finish.
-            if prev >= 0 && i + 1 == n && job.is_none() { let _ = slurp(prev) }
+            if prev >= 0 && i + 1 == n && job.is_none() { let _ = drain(mut sh, prev) }
             if prev >= 0 { let _ = Sys.close(prev) }
             if p.w >= 0 { let _ = Sys.close(p.w) }
             prev = p.r

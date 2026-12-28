@@ -40,7 +40,8 @@ priv fn vi_new() -> Vi {
 priv fn vi_key(mut e: Ed) -> i32 needs { Sys } {
     let k: i32 = -2
     if e.vi.queue.try_remove(0) is .Some(q) { k = q } else {
-        while k == -2 { k = key() }
+        // born-3y8
+        k = live_key(mut e)
         if k == 3 { e.vi.stop = true }
     }
     if e.vi.recording { e.vi.rec.push(k) }
