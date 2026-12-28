@@ -195,7 +195,8 @@ priv fn run_builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } 
             }
             if sh.o.interactive && sh.subshell == 0 && !sh.leaving {
                 if !sh.in_trap { puts(2, if name == "logout" { "logout\n" } else { "exit\n" }) }
-                if held_back(mut sh) { return 1 }
+                // born-b79
+                if !sh.in_trap && sh.sourced == 0 && held_back(mut sh) { return 1 }
             }
             let n = if sh.kept is .Some(k) { k.0 } else { sh.last }
             if count_word(mut sh, name, av)? is .Some(w) { if status_word(mut sh, name, w)? is .Some(x) { n = x } else { return 2 } }
@@ -3379,14 +3380,21 @@ priv fn interrupted(mut sh: Sh) -> Option<i32> needs { World } fails { Ctl } {
 /// `exit` with stopped jobs is refused once.
 priv fn held_back(mut sh: Sh) -> bool needs { World } {
     if sh.nag > 0 { return false }
+    // born-b79
+    // A job may have ended or stopped since we last looked.
+    reap_any(mut sh)
+    let all = sh.shopts.lookup_str("checkjobs") ?? false
+    let stopped = false
+    let live = false
     for j in sh.jobs {
-        if j.stopped {
-            puts(2, "There are stopped jobs.\n")
-            sh.nag = 1
-            return true
-        }
+        if j.stopped { stopped = true }
+        if !job_done(j) { live = true }
     }
-    false
+    if !stopped && !(all && live) { return false }
+    puts(2, if stopped { "There are stopped jobs.\n" } else { "There are running jobs.\n" })
+    if all { for i in 0..sh.jobs.len() { puts(2, job_line(sh, i, false)) } }
+    sh.nag = 1
+    true
 }
 
 // born-vih

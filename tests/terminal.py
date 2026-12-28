@@ -165,6 +165,10 @@ GROUPS = {
         '(trap "" TSTP TTIN TTOU; exec "$BASH")\r\0sleep 5\r\0\x1a\0p $?; jobs >&9; kill -9 %1',
         # born-3y8
         '("$BASH")\r\0trap \'p bye $?\' EXIT; false\r\0kill -HUP $$\r\0p $?',
+        # born-b79
+        '("$BASH")\r\0sleep 5\r\0\x1a\0kill -9 %1\r\0exit 4\r\0p out $?',
+        '("$BASH")\r\0trap "exit 9" USR1; sleep 5\r\0\x1a\0kill -USR1 $$; p no\r\0p out $?',
+        '("$BASH")\r\0shopt -s checkjobs; sleep 1 &\r\0exit 4\r\0p in $?\r\0exit\r\0\0exit\r\0p out $?',
         # born-b0j
         '("$BASH")\r\0"$BASH" &\r\0p out $?\r\0fg\r\0p in\rexit 4\r\0p back $?',
         '("$BASH")\r\0"$BASH" -i -c "p hi" &\r\0p out $?\rkill -9 %1\r\0p end',
