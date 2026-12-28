@@ -86,9 +86,13 @@ priv fn prompt(mut sh: Sh, s: str) -> str needs { World } fails { Ctl } { prompt
 
 // ---- the editor ----
 
-struct Ed { got: Vec<i32>, doom: Vec<i32>, fresh: bool, back: i32, buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str, vi: Vi }
+struct Ed { got: Vec<i32>, doom: Vec<i32>, wake: Vec<i32>, fresh: bool, back: i32, buf: str, cur: u64, row: u64, cols: u64, ps: str, kill: str, tabs: u64, hi: u64, draft: str, vi: Vi }
 
-enum Got1 { Line { s: str }, Eof, Cancel }
+enum Got1 { Line { s: str }, Eof, Cancel, Quit { n: i32 } }
+
+// born-qs2
+/// The signals whose traps run at once at a prompt. Those of the others wait for the line, as in bash.
+priv fn is_prompt_sig(s: i32) -> bool { s is 1 | 2 | 3 | 14 | 15 | 28 }
 
 /// How many columns `s` takes, skipping escape sequences and `\[..\]` spans.
 priv fn shown_width(s: str) -> u64 {
@@ -183,7 +187,7 @@ priv fn key() -> i32 needs { Sys } {
 }
 
 // born-3y8
-/// The next key. -2 only when a signal came that is to end the shell.
+/// The next key. -2 only when a signal came that is to end the shell, or one in `wake`.
 priv fn live_key(mut e: Ed) -> i32 needs { Sys } {
     while true {
         let k = key()
@@ -191,7 +195,7 @@ priv fn live_key(mut e: Ed) -> i32 needs { Sys } {
         let b = Vec.zeroed_u8(32)
         let n = Sys.read(SIG_R, mut b) ?? 0
         for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { e.got.push(b[i].to_i32()) }
-        for s in e.got { if e.doom.contains(s) { return -2 } }
+        for s in e.got { if e.doom.contains(s) || e.wake.contains(s) { return -2 } }
     }
     -2
 }
@@ -326,7 +330,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
     let t = Term { w: saved.w }
     Sys.cfmakeraw(mut t)
     let _ = Sys.tcsetattr(0, 1, t)
-    let e = Ed { got: [], doom: [n for n in 1..=31i32 if n != 2 && fatal_sig(sh, n)], fresh: true, back: 0, buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: sh.cut.clone(), tabs: 0, hi: sh.hist.len(), draft: "", vi: std.mem.replace(mut sh.vi, vi_new()) }
+    let e = Ed { got: [], doom: [n for n in 1..=31i32 if n != 2 && fatal_sig(sh, n)], wake: [], fresh: true, back: 0, buf: "", cur: 0, row: 0, cols: 80, ps: ps.clone(), kill: sh.cut.clone(), tabs: 0, hi: sh.hist.len(), draft: "", vi: std.mem.replace(mut sh.vi, vi_new()) }
     draw(mut e)
     let out: Got1 = .Eof
     while true {
@@ -338,8 +342,35 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             let _ = Sys.tcsetattr(0, 1, saved)
             die(mut sh, s)
         } }
+        // born-qs2
+        if sh.pending.contains(2) {
+            puts(2, "\r\n")
+            out = .Cancel
+            break
+        }
+        let now: Vec<i32> = [s for s in sh.pending if is_prompt_sig(s) && sh.traps.contains_str(sig_name(s))]
+        if !now.is_empty() {
+            sh.pending.retain { s => !now.contains(s) }
+            let _ = Sys.tcsetattr(0, 1, saved)
+            let quit: Option<i32> = .None
+            for s in now {
+                if quit is .None && (try run_trap(mut sh, sig_name(s), sh.traps.lookup_str(sig_name(s)) ?? "")) is .Err(.Exit(n)) { quit = .Some(n) }
+            }
+            if quit is .Some(n) {
+                out = .Quit(n)
+                break
+            }
+            let _ = Sys.tcsetattr(0, 1, t)
+            // In place, so that a silent trap leaves no trace.
+            e.row = 0
+            draw(mut e)
+            continue
+        }
         // born-n6u
+        // born-qs2
+        e.wake = [1, 2, 3, 14, 15, 28]
         let k = if e.back != 0 { std.mem.replace(mut e.back, 0) } else if sh.o.vi { vi_key(mut e) } else { key() }
+        e.wake.clear()
         if k == -2 { continue }
         if sh.o.vi && (e.vi.cmd || k == 27 || k == 22) {
             if !e.vi.cmd && k == 22 {
@@ -708,6 +739,8 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
                 text = ""
                 continue
             },
+            // born-qs2
+            .Quit(n) => { return leave(mut sh, n) },
             .Cancel => {
                 text = ""
                 sh.last = 130

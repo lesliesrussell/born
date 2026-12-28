@@ -44,7 +44,8 @@ priv fn vi_key(mut e: Ed) -> i32 needs { Sys } {
         k = live_key(mut e)
         if k == 3 { e.vi.stop = true }
     }
-    if e.vi.recording { e.vi.rec.push(k) }
+    // born-qs2
+    if e.vi.recording && k != -2 { e.vi.rec.push(k) }
     k
 }
 
