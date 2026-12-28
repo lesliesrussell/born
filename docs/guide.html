@@ -26,15 +26,20 @@
 <nav class="corner" aria-label="Site" style="justify-content:space-between;align-items:center"><a class="mark" href="./" aria-label="born, front page"><svg viewBox="4 0 24 31" aria-hidden="true"><path d="M16 .5C10.500 .5 5.500 10.500 5.500 19a10.500 11 0 0 0 21 0C26.500 10.500 21.500 .5 16 .5Z" fill="currentColor"/><path d="M4 18.500l5-4 4 5 4-5.500 4 5 3.500-4 4 3" fill="none" stroke="#0a0a0a" stroke-width="2.200"/></svg><b>BORN</b></a><a href="https://github.com/lesliesrussell/born">GitHub</a></nav>
 <main class="guide">
 <nav class="toc" aria-label="Contents">
-<a href="#install">Build and install</a><a href="#run">Run it</a><a href="#setup">Set it up</a><a href="#editing">Line editing</a><a href="#vi">Vi mode</a><a href="#history">History</a><a href="#fc">fc</a><a href="#completion">Completion</a><a href="#scripting">Scripting</a><a href="#jobs">Jobs</a><a href="#builtins">Builtins and options</a><a href="#safety">Safety</a><a href="#differences">Differences from bash</a><a href="#bench">Speed</a><a href="#source">Source and tests</a>
+<a href="#install">Install</a><a href="#run">Run it</a><a href="#setup">Set it up</a><a href="#editing">Line editing</a><a href="#vi">Vi mode</a><a href="#history">History</a><a href="#fc">fc</a><a href="#completion">Completion</a><a href="#scripting">Scripting</a><a href="#jobs">Jobs</a><a href="#builtins">Builtins and options</a><a href="#safety">Safety</a><a href="#differences">Differences from bash</a><a href="#bench">Speed</a><a href="#source">Source and tests</a>
 </nav>
 <div class="doc">
 <h1>The born guide</h1>
 <p>born is a shell that aims to run what bash runs. If you know bash, most of this guide is a reminder. The parts worth reading first are <a href="#setup">Set it up</a>, because the startup files have other names, and <a href="#differences">Differences from bash</a>.</p>
 
 <section id="install">
-<h2>Build and install</h2>
-<p>You need a Mac with Apple silicon, <a href="https://blood-lang.org/">Blood</a> 0.0.23, and <a href="https://just.systems/">just</a>. There are no ready-made binaries yet.</p>
+<h2>Install</h2>
+<!-- born-dgs -->
+<p>You need a Mac with Apple silicon and macOS 15 or later. With <a href="https://brew.sh/">Homebrew</a>:</p>
+<div class="box" data-copy><pre data-sh>brew install lesliesrussell/tap/born</pre></div>
+<p>That puts <code>born</code> in <code>/opt/homebrew/bin</code>. <code>brew upgrade born</code> gets a newer one, and <code>brew uninstall born</code> removes it. The same binary is on the <a href="https://github.com/lesliesrussell/born/releases">releases page</a>.</p>
+<h3>Build it yourself</h3>
+<p>For this you need <a href="https://blood-lang.org/">Blood</a> 0.0.23 and <a href="https://just.systems/">just</a>.</p>
 <div class="box" data-copy><pre data-sh>git clone https://github.com/lesliesrussell/born
 cd born
 just build</pre></div>

@@ -33,14 +33,16 @@
   no C. no readline. and <a class="stamp" href="#tab">a safer tab key</a>.</p>
   <p class="warn"><b>young, and macOS on Apple silicon only.</b> keep bash around, and read <a href="guide.html#differences">what differs</a> before you rely on it.</p>
   <div id="start" data-tabs="How to start">
+    <div data-tab="install"><div class="box" data-copy><pre data-sh>brew install lesliesrussell/tap/born
+born</pre></div></div>
     <div data-tab="build"><div class="box" data-copy><pre data-sh>git clone https://github.com/lesliesrussell/born
 cd born
 just build</pre></div></div>
-    <div data-tab="try"><div class="box" data-copy><pre data-sh>./build/born                        # a prompt
-./build/born script.sh one two      # a script
-./build/born -c 'echo $((6 * 7))'   # a line</pre></div></div>
+    <div data-tab="try"><div class="box" data-copy><pre data-sh>born                        # a prompt
+born script.sh one two      # a script
+born -c 'echo $((6 * 7))'   # a line</pre></div></div>
   </div>
-  <p class="links"><a href="guide.html">read the guide</a><a href="https://github.com/lesliesrussell/born">GitHub</a><a href="guide.html#install">what you need to build it</a></p>
+  <p class="links"><a href="guide.html">read the guide</a><a href="https://github.com/lesliesrussell/born">GitHub</a><a href="guide.html#install">other ways to install</a></p>
 </header>
 
 <section class="band" id="fast">
