@@ -281,3 +281,9 @@ coproc cat; jobs; kill $COPROC_PID; wait
 coproc M { cat; }; jobs; kill $M_PID; wait
 coproc W while read l; do echo "<$l>"; done; echo q >&${W[1]}; read x <&${W[0]}; echo $x; kill $W_PID; wait
 coproc I if true; then echo a; fi; read x <&${I[0]}; echo $x; wait
+### small-leftovers
+# born-hhm
+for t in 'echo "[$PIPESTATUS]"; echo "[$PIPESTATUS]"' 'echo "[${#PIPESTATUS[@]}]" "[${PIPESTATUS-u}]"' 'f() { echo "[$PIPESTATUS]"; }; f; f' 'set -u; echo $PIPESTATUS; echo no'; do "$BASH" -c "$t" 2>/dev/null; echo $?; done
+{ RANDOM=1; echo $((RANDOM[-1])) $RANDOM; } 2>&1 | sed 's/^.*line [0-9]*//'
+P="/bin/sh -c 'kill -HUP \$\$; echo in'"
+for t in "x=\$(trap ':' HUP; trap - HUP; $P; $P); echo \$x" "(trap ':' HUP; trap; trap - HUP; trap - HUP; $P)" "trap '' HUP; (trap - HUP; trap ':' HUP; trap; trap - HUP; $P)" "(trap ':' HUP; trap; trap - HUP; trap ':' HUP; $P)"; do (trap '' HUP; "$BASH" --norc -i -c "$t" 2>/dev/null </dev/null); echo $?; done

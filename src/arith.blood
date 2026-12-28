@@ -159,7 +159,8 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
         // born-bla
         if is_random(sh, p.name) {
             let n = draw_random(mut sh, 2)
-            if k == "0" { v = .Some(move n) }
+            // born-hhm
+            if k == "0" { v = .Some(move n) } else { let _ = elem(sh, p.name, k) }
         } else { v = elem(sh, p.name, k) }
     } else {
         v = lookup(mut sh, p.name)

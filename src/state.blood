@@ -126,7 +126,12 @@ pub struct Sh {
     /// Signals like those in `soft` that this subshell has trapped.
     taken: Vec<i32>
     /// Once `trap` has listed them, resetting such a trap means ignoring again.
-    again: bool
+    again: Vec<i32>
+    /// In `$(..)` such a reset means that programs ignore it again, though the shell doesn't.
+    inner: bool
+    // born-hhm
+    /// Ctrl-C ended a program at the prompt.
+    zapped: bool
     /// The parent's traps, for `trap -p` in a subshell.
     was: Map<str, str>
     /// Environment entries whose names are not identifiers, passed on untouched.
@@ -618,7 +623,9 @@ priv fn dynamic(sh: Sh, name: str) -> Option<str> needs { World } {
         "FUNCNAME" => if in_func(sh) && !sh.frames[sh.frames.len() - 1].hid { .Some(sh.frames[sh.frames.len() - 1].name.clone()) } else { .None },
         "BASH_SOURCE" => if no_main(sh) && sh.frames.is_empty() { .None } else { .Some(sh.src.clone()) },
         "BASH_LINENO" => if sh.frames.is_empty() { if no_main(sh) { .None } else { .Some("0") } } else { .Some("${sh.frames[sh.frames.len() - 1].line}") },
-        "PIPESTATUS" => if sh.pipest.is_empty() { .Some("0") } else { .Some("${sh.pipest[0]}") },
+        // born-hhm
+        // Before the first command there is none.
+        "PIPESTATUS" => if sh.pipest.is_empty() { .None } else { .Some("${sh.pipest[0]}") },
         "DIRSTACK" => .Some(cwd()),
         "BASHOPTS" => {
             let on: Vec<str> = []
@@ -651,7 +658,8 @@ priv fn dynamic_list(sh: Sh, name: str) -> Option<Vec<str>> needs { Sys } {
     match name {
         "PIPESTATUS" => {
             for s in sh.pipest { out.push("$s") }
-            if out.is_empty() { out.push("0") }
+            // born-hhm
+            if out.is_empty() { return .None }
         },
         "FUNCNAME" => {
             if !in_func(sh) { return .Some(move out) }

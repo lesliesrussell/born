@@ -168,10 +168,15 @@ GROUPS = {
         # born-b79
         '("$BASH")\r\0sleep 5\r\0\x1a\0kill -9 %1\r\0exit 4\r\0p out $?',
         '("$BASH")\r\0trap "exit 9" USR1; sleep 5\r\0\x1a\0kill -USR1 $$; p no\r\0p out $?',
-        '("$BASH")\r\0shopt -s checkjobs; sleep 1 &\r\0exit 4\r\0p in $?\r\0exit\r\0\0exit\r\0p out $?',
+        '("$BASH")\r\0shopt -s checkjobs; sleep 1 &\r\0exit 4\r\0p in $?\r\0exit\r\0p out $?',
         # born-eaz
         '("$BASH")\r\0coproc "$BASH" -i </dev/tty\r\0p next $(jobs | grep -c Stopped)\r\0kill -9 %1\r\0p end',
         '("$BASH")\r\0: > >(sleep .2; "$BASH" -i -c "p hi" </dev/tty)\r\0\0p k\r\0p end',
+        # born-hhm
+        '("$BASH")\r\0(set -m; sleep .2; p in $?)\r\0p out $?',
+        '("$BASH")\r\0{ set -m; sleep .2; p in $?; } | cat\r\0p out $?',
+        '("$BASH")\r\0trap "sleep 3; :" ALRM\r\0(sleep .3; kill -ALRM $$) &\rp half\0\0\x03\0p k\r\0p end',
+        '("$BASH")\r\0"$BASH" -i &\r\0kill -USR1 %1; sleep .2; p $(jobs | grep -c Stopped)\r\0kill -9 %1\r\0p end',
         # born-b0j
         '("$BASH")\r\0"$BASH" &\r\0p out $?\r\0fg\r\0p in\rexit 4\r\0p back $?',
         '("$BASH")\r\0"$BASH" -i -c "p hi" &\r\0p out $?\rkill -9 %1\r\0p end',

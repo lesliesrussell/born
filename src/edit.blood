@@ -355,11 +355,19 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             sh.pending.retain { s => !now.contains(s) }
             let _ = Sys.tcsetattr(0, 1, saved)
             let quit: Option<i32> = .None
+            // born-hhm
+            sh.zapped = false
             for s in now {
                 if quit is .None && (try run_trap(mut sh, sig_name(s), sh.traps.lookup_str(sig_name(s)) ?? "")) is .Err(.Exit(n)) { quit = .Some(n) }
             }
             if quit is .Some(n) {
                 out = .Quit(n)
+                break
+            }
+            // born-hhm
+            // Ctrl-C in the trap drops the line too.
+            if sh.zapped {
+                out = .Cancel
                 break
             }
             let _ = Sys.tcsetattr(0, 1, t)

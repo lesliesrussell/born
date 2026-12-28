@@ -829,7 +829,7 @@ priv fn exec_cmd(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
                 sh.kept = .None
                 run_subst(mut sh, b.view(), false)
             }
-            let v = wait_fg(mut sh, pid, [pid], "( ... )")?
+            let v = wait_fg(mut sh, pid, [pid], if sh.last_txt.is_empty() { "( ... )" } else { sh.last_txt.clone() })?
             sh.line = line
             if !sh.traps.is_empty() && !sh.in_trap { sh.cmd = "( ${cmd_text(b.view())} )" }
             checked(mut sh, v)?
@@ -1487,10 +1487,7 @@ priv fn external(mut sh: Sh, s: Simple, name: str, argv: Vec<str>, tail: bool) -
     if pid == 0 {
         if sh.o.monitor {
             let _ = Sys.setpgid(0, 0)
-            if sh.tty >= 0 {
-                let _ = Sys.signal_raw(22, 1)
-                let _ = Sys.tcsetpgrp(sh.tty, Sys.getpid())
-            }
+            give_tty(sh, Sys.getpid())
         }
         child_init(mut sh)
         exec_child(mut sh, s, path, argv)
@@ -2011,10 +2008,7 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
             sh.told = cmds[i] is .Simple(_)
             if sh.o.monitor {
                 let _ = Sys.setpgid(0, pg)
-                if sh.tty >= 0 && job.is_none() {
-                    let _ = Sys.signal_raw(22, 1)
-                    let _ = Sys.tcsetpgrp(sh.tty, Sys.getpgrp())
-                }
+                if job.is_none() { give_tty(sh, Sys.getpgrp()) }
             }
             if job.is_some() && !sh.o.monitor { hush(mut sh, prev < 0) }
             if prev >= 0 {
@@ -2061,13 +2055,25 @@ priv fn pipe_all(mut sh: Sh, cmds: Vec<Cmd>, job: Option<str>) -> i32 needs { Wo
     st
 }
 
+// born-hhm
+/// Hands the terminal to group `pg`. From the background that would stop us.
+priv fn give_tty(sh: Sh, pg: i32) needs { Sys } {
+    if sh.tty < 0 { return }
+    let old = Sys.signal_raw(22, 1)
+    let _ = Sys.tcsetpgrp(sh.tty, pg)
+    let _ = Sys.signal_raw(22, old)
+}
+
+/// The group that has the terminal back when a job is done. A subshell may have a group of its own.
+priv fn home_group(sh: Sh) -> i32 needs { Sys } { if sh.subshell > 0 { Sys.getpgrp() } else { sh.pgid } }
+
 /// Waits for a foreground job, giving it the terminal while it runs.
 priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { World } fails { Ctl } {
     // born-suh
     let fg_id = std.mem.replace(mut sh.fg_id, 0)
     if sh.o.monitor {
         let _ = Sys.setpgid(pg, pg)
-        if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, pg) }
+        give_tty(sh, pg)
     }
     let sts: Vec<i32> = []
     let stopped = false
@@ -2075,6 +2081,9 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     sh.front = if sh.o.monitor { pg } else { 0 }
     // born-k69
     // INT waits until the program is done: only if that died of it, a script does too.
+    // One that came before we wait is for us, whatever the program does.
+    if sh.sigs && !sh.o.interactive { fetch_signals(mut sh) }
+    let early = !sh.o.interactive && sh.pending.contains(2)
     let hold = !sh.o.interactive && !sh.o.monitor && sh.mask.is_none() && !sh.deadly.contains(2) && !sh.traps.contains_str("INT")
     if hold {
         let old = FdPair { r: 0, w: 0 }
@@ -2102,19 +2111,19 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     // A script with `set -m` hears of Ctrl-C only through its programs, and ends with them.
     if sh.o.monitor && !sh.o.interactive && (sh.subshell == 0 || sh.tty >= 0) && !sh.traps.contains_str("INT") {
         for s in sts { if s & 127 == 2 {
-            if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+            give_tty(sh, home_group(sh))
             // The prompt outside must see what happened.
             if sh.subshell > 0 { die(mut sh, 2) }
             fail .Exit(130)
         } }
     }
-    if sh.o.monitor && sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+    if sh.o.monitor { give_tty(sh, home_group(sh)) }
     sh.pipest = [exit_of(s) for s in sts]
     let raw = sts[sts.len() - 1]
     if sh.sigs && (!sh.o.interactive || sh.tty < 0) && raw & 127 != 2 && !sh.traps.contains_str("INT") {
         // The child dealt with an interrupt itself, so it was not meant for us.
         fetch_signals(mut sh)
-        sh.pending.retain { s => s != 2 }
+        if !early { sh.pending.retain { s => s != 2 } }
     }
     if sh.o.monitor && sh.tty >= 0 && raw & 127 != 0 && sh.modes is .Some(m) { let _ = Sys.tcsetattr(sh.tty, 1, m) }
     if stopped {
@@ -2131,6 +2140,8 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
     let sig = raw & 127
     if sig != 0 && sig != 13 {
         if sig == 2 { if sh.o.interactive && sh.tty >= 0 {
+            // born-hhm
+            sh.zapped = true
             puts(2, "\n")
             // born-ule
             // The signal went to the command's own group; a trap here still wants to know.

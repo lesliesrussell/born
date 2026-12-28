@@ -2396,7 +2396,8 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if sh.aside { for n in sh.soft { if !shown.contains_str(sig_name(n)) { shown.insert(sig_name(n), "") } } }
         // born-xld
         // What was listed as ignored stays so, whatever trap it is given.
-        if !sh.o.interactive { sh.again = true }
+        // born-hhm
+        for n in sh.taken { if sh.traps.contains_str(sig_name(n)) && !sh.again.contains(n) { sh.again.push(n) } }
         if sh.aside { for n in std.mem.take(mut sh.soft) { sh.deaf.push(n) } }
         // born-0kk
         if !want.is_empty() {
@@ -2453,17 +2454,17 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             // born-xld
             if !sh.o.interactive {
                 sh.soft.retain { x => x != n }
-                sh.taken.push(n)
+                if !sh.taken.contains(n) { sh.taken.push(n) }
             }
         }
         // born-xld
-        if act == "-" && sh.again && sh.taken.contains(n) {
+        // born-hhm
+        if act == "-" && (sh.again.contains(n) || sh.inner && sh.taken.contains(n)) {
             let _ = sh.traps.shift_remove(key)
-            let _ = Sys.signal_raw(n, 1)
-            sh.taken.retain { x => x != n }
+            let _ = Sys.signal_raw(n, if sh.again.contains(n) { 1 } else { 0 })
+            if !sh.again.contains(n) { sh.soft.push(n) }
             continue
         }
-        if act == "-" { sh.taken.retain { x => x != n } }
         if key == "EXIT" && act != "-" && !act.is_empty() {
             // A signal must not kill us before the trap has run.
             for d in DEADLY {
@@ -3579,7 +3580,7 @@ priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails {
     }
     let .Some(j) = sh.jobs.try_remove(i) else { return 1 }
     say(mut sh, "${j.txt}\n")
-    if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, pg) }
+    give_tty(sh, pg)
     let _ = Sys.kill(-pg, 19) ?? 0
     sh.fg_id = j.id
     wait_fg(mut sh, pg, j.pids, j.txt)?
