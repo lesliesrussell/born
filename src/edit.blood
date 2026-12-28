@@ -389,7 +389,7 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
             let pg = Sys.tcgetpgrp(sh.tty)
             if pg > 0 && pg != sh.pgid {
                 robbed += 1
-                if pg == sh.lender { let _ = in_front(mut sh) } else { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+                if above(sh, pg) { let _ = in_front(mut sh) } else { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
                 let _ = Sys.tcsetattr(0, 1, t)
                 e.row = 0
                 draw(mut e)
@@ -744,7 +744,13 @@ priv fn repl(mut sh: Sh) -> i32 needs { World } {
         sh.begun = if text.is_empty() { "" } else { "$text\n" }
         // born-5cg
         // A program may have kept the terminal.
-        if sh.tty >= 0 && Sys.tcgetpgrp(sh.tty) != sh.pgid { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+        if sh.tty >= 0 {
+            let pg = Sys.tcgetpgrp(sh.tty)
+            // born-hhm
+            // The shell that started us isn't robbed: we wait until it calls us.
+            if pg > 0 && pg != sh.pgid && above(sh, pg) { let _ = in_front(mut sh) }
+            if pg != sh.pgid { let _ = Sys.tcsetpgrp(sh.tty, sh.pgid) }
+        }
         match edit_line(mut sh, shown) {
             .Eof => {
                 // born-3y8

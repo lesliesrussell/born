@@ -370,10 +370,15 @@ priv fn command_in(mut p: Parser) -> Cmd fails { Syn } {
         let name = "COPROC"
         let s = p.pos
         let e = s
-        while is_name(at(p, e)) { e += 1 }
+        // born-eaz
+        // Any plain word can stand there. Whether it is a name is seen when it runs.
+        while is_name(at(p, e)) || at(p, e) is '-' | '.' | '+' | ':' | '/' | ',' | '%' | '@' { e += 1 }
         let k = e
         while at(p, k) == ' ' { k += 1 }
-        // born-eaz
+        if at(p, k) == '!' && (k == s || k > e) && at(p, k + 1) is ' ' | '\t' | '\n' {
+            p.pos = k
+            fail unexpected(p, "!")
+        }
         let named = at(p, k) == '{' || at(p, k) == '('
         if e > s && k > e && !named {
             let here = p.pos

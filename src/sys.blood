@@ -75,6 +75,8 @@ pub extern service Sys {
     fn geteuid() -> u32 = "geteuid";
     fn getgid() -> u32 = "getgid";
     fn getegid() -> u32 = "getegid";
+    // born-hhm
+    fn getpgid(pid: i32) -> i32 = "getpgid";
     fn getpgrp() -> i32 = "getpgrp";
     fn setpgid(pid: i32, pg: i32) -> i32 = "setpgid";
     fn tcsetpgrp(fd: i32, pg: i32) -> i32 = "tcsetpgrp";

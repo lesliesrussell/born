@@ -387,6 +387,10 @@ priv fn give_back(sh: Sh) needs { Sys } {
     if sh.tty >= 0 && sh.lender > 0 && sh.lender != sh.pgid && Sys.tcgetpgrp(sh.tty) == sh.pgid { let _ = Sys.tcsetpgrp(sh.tty, sh.lender) }
 }
 
+// born-hhm
+/// Is `pg` the group of the shell that started us?
+priv fn above(sh: Sh, pg: i32) -> bool needs { Sys } { pg == sh.lender || pg == Sys.getpgid(Sys.getppid()) }
+
 // born-b0j
 /// Is the terminal ours to take? In the background we stop here until we are called to the front.
 /// False when nobody can call us: a group that no shell looks after doesn't stop.

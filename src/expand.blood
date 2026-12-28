@@ -1032,7 +1032,7 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
         sh.peek = false
         // born-hhm
         sh.steady = sh.o.monitor
-        sh.inner = true
+        sh.inner = sh.inner || sh.subshell == 0
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(p.w)
@@ -1093,6 +1093,7 @@ priv fn proc_sub(mut sh: Sh, input: bool, body: Cmd) -> str needs { World } fail
         sh.peek = false
         // born-hhm
         sh.steady = sh.o.monitor
+        sh.inner = false
         run_subst(mut sh, body, false)
     }
     let _ = Sys.close(theirs)

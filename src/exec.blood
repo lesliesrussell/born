@@ -227,6 +227,8 @@ priv fn run_child(mut sh: Sh, c: Cmd, piped: bool) needs { World } {
     // born-suh
     // A subshell has no jobs yet. Only `jobs | cmd` shows those of its parent, as `$(jobs)` does.
     sh.peek = piped && c is .Simple(_)
+    // born-hhm
+    sh.inner = false
     if !sh.peek { sh.jobs.clear() }
     // A loop outside is out of reach. (`$(..)` is different: `break` there ends the substitution.)
     sh.loops = 0
@@ -242,6 +244,8 @@ priv fn run_subst(mut sh: Sh, c: Cmd, direct: bool) needs { World } {
     sh.direct = direct
     // born-0kk
     let group = std.mem.replace(mut sh.group, false)
+    // born-hhm
+    if group { sh.inner = false }
     let code = try { child_body(mut sh, c)? } catch {
         Ctl.Exit(n) => n,
         Ctl.Return(n) => n,
@@ -258,6 +262,8 @@ priv fn child_body(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         .Sub { body: b, line: _ } => {
             // born-suh
             sh.jobs.clear()
+            // born-hhm
+            sh.inner = false
             // born-0kk
             sh.kept = .None
             child_body(mut sh, b.view())?
@@ -2264,6 +2270,11 @@ priv fn bg_job(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) needs { World } {
 }
 
 priv fn start_coproc(mut sh: Sh, name: str, body: Cmd, txt: str) -> i32 needs { World } fails { Ctl } {
+    // born-eaz
+    if !valid_name(name) {
+        warn(sh, "`$name': not a valid identifier")
+        return 1
+    }
     let a = FdPair { r: 0, w: 0 }
     let b = FdPair { r: 0, w: 0 }
     let _ = Sys.pipe(mut a) ?? 0

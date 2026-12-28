@@ -177,6 +177,8 @@ GROUPS = {
         '("$BASH")\r\0{ set -m; sleep .2; p in $?; } | cat\r\0p out $?',
         '("$BASH")\r\0trap "sleep 3; :" ALRM\r\0(sleep .3; kill -ALRM $$) &\rp half\0\0\x03\0p k\r\0p end',
         '("$BASH")\r\0"$BASH" -i &\r\0kill -USR1 %1; sleep .2; p $(jobs | grep -c Stopped)\r\0kill -9 %1\r\0p end',
+        # born-hhm
+        ('("$BASH")\r\0"$BASH"\r\0kill -STOP $$\r\0bg\r\0p $(jobs | grep -c Stopped)\r\0kill -9 %1\r\0p end\r\0', '<1>\n<end>\nEND\n'),
         # born-b0j
         '("$BASH")\r\0"$BASH" &\r\0p out $?\r\0fg\r\0p in\rexit 4\r\0p back $?',
         '("$BASH")\r\0"$BASH" -i -c "p hi" &\r\0p out $?\rkill -9 %1\r\0p end',

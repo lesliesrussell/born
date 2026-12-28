@@ -2393,12 +2393,12 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             // Listed, but not a trap of ours: at a prompt INT still ends the command.
             shown.insert(sig_name(n), "")
         } }
-        if sh.aside { for n in sh.soft { if !shown.contains_str(sig_name(n)) { shown.insert(sig_name(n), "") } } }
+        if sh.aside { for n in sh.soft { if !sh.taken.contains(n) && !shown.contains_str(sig_name(n)) { shown.insert(sig_name(n), "") } } }
         // born-xld
         // What was listed as ignored stays so, whatever trap it is given.
         // born-hhm
         for n in sh.taken { if sh.traps.contains_str(sig_name(n)) && !sh.again.contains(n) { sh.again.push(n) } }
-        if sh.aside { for n in std.mem.take(mut sh.soft) { sh.deaf.push(n) } }
+        if sh.aside { for n in std.mem.take(mut sh.soft) { if sh.taken.contains(n) { sh.soft.push(n) } else { sh.deaf.push(n) } } }
         // born-0kk
         if !want.is_empty() {
             order.clear()
@@ -2461,8 +2461,8 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         // born-hhm
         if act == "-" && (sh.again.contains(n) || sh.inner && sh.taken.contains(n)) {
             let _ = sh.traps.shift_remove(key)
-            let _ = Sys.signal_raw(n, if sh.again.contains(n) { 1 } else { 0 })
-            if !sh.again.contains(n) { sh.soft.push(n) }
+            let _ = Sys.signal_raw(n, 0)
+            if !sh.soft.contains(n) { sh.soft.push(n) }
             continue
         }
         if key == "EXIT" && act != "-" && !act.is_empty() {

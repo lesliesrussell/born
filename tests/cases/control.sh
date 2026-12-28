@@ -287,3 +287,6 @@ for t in 'echo "[$PIPESTATUS]"; echo "[$PIPESTATUS]"' 'echo "[${#PIPESTATUS[@]}]
 { RANDOM=1; echo $((RANDOM[-1])) $RANDOM; } 2>&1 | sed 's/^.*line [0-9]*//'
 P="/bin/sh -c 'kill -HUP \$\$; echo in'"
 for t in "x=\$(trap ':' HUP; trap - HUP; $P; $P); echo \$x" "(trap ':' HUP; trap; trap - HUP; trap - HUP; $P)" "trap '' HUP; (trap - HUP; trap ':' HUP; trap; trap - HUP; $P)" "(trap ':' HUP; trap; trap - HUP; trap ':' HUP; $P)"; do (trap '' HUP; "$BASH" --norc -i -c "$t" 2>/dev/null </dev/null); echo $?; done
+### coproc-names
+# born-eaz
+for t in 'coproc A ! true' 'coproc ! true' 'coproc 1a { :; }; echo $?' 'coproc a-b { :; }; echo $?'; do "$BASH" -c "$t" 2>&1 | sed 's/^[^:]*: //'; done
