@@ -328,3 +328,8 @@ x=abcd; echo ${x[@]:0:2} ${x[@]:1} ${x[*]:1:1} "${x[@]: -2}"; y=(abcd ef); echo 
 ### bad-number-message
 for t in '1 + 3x + 2' '0x1g+2' '2#12+2' '5#4a + 1' 09 '3_4' '3@' '1+08*2'; do "$BASH" -c "echo \$(($t)); echo no" 2>&1 | sed 's/^.*line 1/line 1/'; done; i=09; ((i++)) 2>&1 | sed 's/^.*line [0-9]*//'
 declare -ia a=(1 2); eval 'a+=(3x)' 2>/dev/null; echo no
+### output-refused
+# born-c85
+f() { :; }; alias q=1; ls /dev/null >/dev/null; trap : USR1; cd /; cd /usr
+for c in 'type ls' 'type -t ls' 'type nosuch ls' pwd 'declare -p HOME' 'declare -i' 'declare -f f' declare export readonly set 'set -o' shopt 'shopt extglob' trap 'trap -l' 'kill -l' alias 'alias q' hash 'command -v ls' 'command pwd' umask 'umask -S' ulimit dirs 'pushd /' 'cd -' 'help cd' help times enable jobs 'compgen -W a' 'echo a' 'printf a' 'eval pwd' 'printf ""' 'fc -l'; do { eval "$c"; } 2>&1 >&- | sed 's/^.*line [0-9]*: //' ; eval "$c" 2>/dev/null >&-; echo "$c $?"; done
+(trap '' PIPE; { sleep .3; type ls; pwd; echo a; printf b; echo "d$?" >&2; } 2>&1 >&3 3>&- | sed 's/^.*line [0-9]*: //') 3> >(exec true)

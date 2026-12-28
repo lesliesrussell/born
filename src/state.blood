@@ -247,6 +247,9 @@ pub struct Sh {
     seed: i64
     /// Has `SECONDS` been read?
     timed: bool
+    // born-c85
+    /// Why the running builtin could not write its output, or 0.
+    werr: i32
     // born-bla
     /// The version of bash that `BASH_COMPAT` asks for, such as 44.
     compat: i64

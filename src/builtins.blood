@@ -127,7 +127,31 @@ priv fn status_word(mut sh: Sh, name: str, w: str) -> Option<i32> needs { Sys } 
     .None
 }
 
+// born-c85
+/// Output of a builtin. What goes wrong is reported once, when the builtin is done.
+priv fn say(mut sh: Sh, s: str) needs { Sys } { say_bytes(mut sh, std.bytes.of_str(s)) }
+
+priv fn say_bytes(mut sh: Sh, b: [u8]) needs { Sys } { if sh.werr == 0 { sh.werr = put_code(1, b) } }
+
 priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
+    let outer = std.mem.replace(mut sh.werr, 0)
+    let r = try run_builtin(mut sh, name, av)
+    let e = std.mem.replace(mut sh.werr, outer)
+    // In bash these say nothing about it.
+    if e == 0 || name is "kill" | "command" | "jobs" | "compgen" || name == "help" && av.len() == 1 { return r? }
+    warn(sh, "$name: write error: ${errno_text(e)}")
+    let n = r?
+    // Two kinds keep their status in bash.
+    if name == "pushd" { return n }
+    if name is "declare" | "typeset" | "local" && av.len() > 1 {
+        let bare = true
+        for a in av.slice(1, av.len()) { if !a.starts_with("-") || a.contains("p") { bare = false } }
+        if bare { return n }
+    }
+    1
+}
+
+priv fn run_builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
     // born-0kk
     if av.len() > 1 && bad_option(sh, name, av) {
         sh.grave = 1
@@ -150,7 +174,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             1
         },
         "false" => 1,
-        "echo" => b_echo(sh, av),
+        "echo" => b_echo(mut sh, av),
         "printf" => soft(sh, try b_printf(mut sh, av))?,
         "test" => b_test(mut sh, av, 1, av.len())?,
         "[" => {
@@ -160,10 +184,8 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "cd" => b_cd(mut sh, av)?,
         "pwd" => {
             let p = av.len() > 1 && av[1] == "-P" || sh.o.physical
-            if put(1, std.bytes.of_str("${if p { cwd() } else { get_or(sh, "PWD", cwd()) }}\n")) { 0 } else {
-                warn(sh, "pwd: write error: Bad file descriptor")
-                1
-            }
+            say(mut sh, "${if p { cwd() } else { get_or(sh, "PWD", cwd()) }}\n")
+            0
         },
         "exit" | "logout" => {
             // born-0kk
@@ -295,7 +317,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
         "hash" => b_hash(mut sh, av),
         "getopts" => soft(sh, try b_getopts(mut sh, av))?,
         // born-0kk
-        "umask" => b_umask(sh, av),
+        "umask" => b_umask(mut sh, av),
         "ulimit" => b_ulimit(mut sh, av),
         "times" => {
             let a = RUsage { w: [0; 18] }
@@ -303,7 +325,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             let _ = Sys.getrusage(0, mut a)
             let _ = Sys.getrusage(-1, mut b)
             let f = [mmss(us_at(a, 0)), mmss(us_at(a, 2)), mmss(us_at(b, 0)), mmss(us_at(b, 2))]
-            puts(1, "${f[0]} ${f[1]}\n${f[2]} ${f[3]}\n")
+            say(mut sh, "${f[0]} ${f[1]}\n${f[2]} ${f[3]}\n")
             0
         },
         "wait" => b_wait(mut sh, av)?,
@@ -377,18 +399,18 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             let n = if av.len() > 1 { (whole(av[1]) ?? 0).to_u64() } else { 0 }
             if n >= sh.frames.len() {
                 if av.len() > 1 || !sh.frames.is_empty() || sh.from_c || sh.reads { return 1 }
-                puts(1, "0 NULL\n")
+                say(mut sh, "0 NULL\n")
                 return 0
             }
             let k = sh.frames.len() - 1 - n
             // born-oln
             if k == 0 && no_main(sh) {
                 if av.len() > 1 { return 1 }
-                puts(1, "${sh.frames[k].line} NULL\n")
+                say(mut sh, "${sh.frames[k].line} NULL\n")
                 return 0
             }
             let f = if k == 0 { "main" } else { sh.frames[k - 1].name.clone() }
-            if av.len() > 1 { puts(1, "${sh.frames[k].line} $f ${sh.frames[k].src}\n") } else { puts(1, "${sh.frames[k].line} ${sh.frames[k].src}\n") }
+            if av.len() > 1 { say(mut sh, "${sh.frames[k].line} $f ${sh.frames[k].src}\n") } else { say(mut sh, "${sh.frames[k].line} ${sh.frames[k].src}\n") }
             0
         },
         "history" => {
@@ -419,12 +441,12 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
             // born-0kk
             if av.len() > 1 && whole(av[1]).is_none() { return usage(sh, "history", "${av[1]}: numeric argument required") }
             let n = if av.len() > 1 { (whole(av[1]) ?? 0).to_u64() } else { sh.hist.len() }
-            for i in (sh.hist.len() - std.num.min(n, sh.hist.len()))..sh.hist.len() { puts(1, "${pad("${i + 1}", 5)}  ${sh.hist[i]}\n") }
+            for i in (sh.hist.len() - std.num.min(n, sh.hist.len()))..sh.hist.len() { say(mut sh, "${pad("${i + 1}", 5)}  ${sh.hist[i]}\n") }
             0
         },
         "help" => {
-            puts(1, "born ${VERSION}, a bash-compatible shell written in Blood. Builtins:\n")
-            for b in BUILTINS { puts(1, "  $b\n") }
+            say(mut sh, "born ${VERSION}, a bash-compatible shell written in Blood. Builtins:\n")
+            for b in BUILTINS { say(mut sh, "  $b\n") }
             0
         },
         "compgen" => b_compgen(mut sh, av)?,
@@ -438,7 +460,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
 priv fn pad(s: str, w: u64) -> str { if s.len() < w { "${" ".repeat(w - s.len())}$s" } else { s.clone() } }
 priv fn mmss(us: i64) -> str { "${us / 60000000}m${secs(us / 1000 % 60000, 3)}s" }
 
-priv fn b_echo(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
+priv fn b_echo(mut sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
     let nl = true
     let esc = sh.shopts.lookup_str("xpg_echo") ?? false
     let i: u64 = 1
@@ -462,10 +484,8 @@ priv fn b_echo(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
         i += 1
     }
     if nl && !stop { o.push_byte('\n') }
-    if put(1, o) { 0 } else {
-        warn(sh, "echo: write error: Bad file descriptor")
-        1
-    }
+    say_bytes(mut sh, o)
+    0
 }
 
 // ---- printf ----
@@ -494,7 +514,8 @@ priv fn b_printf(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } 
         if stop || k >= av.len() || k == k0 { break }
     }
     if var.is_empty() {
-        if !put(1, o) { return 1 }
+        say_bytes(mut sh, o)
+        if sh.werr != 0 { return 1 }
         return st
     }
     let s = o.into_str_lossy()
@@ -945,7 +966,7 @@ priv fn b_cd(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
         return 2
     }
     let to = ""
-    let say = false
+    let told = false
     if i >= av.len() {
         let .Some(h) = get(sh, "HOME") else {
             warn(sh, "cd: HOME not set")
@@ -961,20 +982,20 @@ priv fn b_cd(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
             return 1
         }
         to = p.clone()
-        say = true
+        told = true
     }
     if to.is_empty() { return 0 }
     if !to.starts_with("/") && !to.starts_with(".") {
         for d in get_or(sh, "CDPATH", "").split(":") {
             if !d.is_empty() && is_dir("$d/$to") {
                 to = "$d/$to"
-                say = true
+                told = true
                 break
             }
         }
     }
     let st = change_dir(mut sh, "cd", to, phys)?
-    if st == 0 && say { puts(1, "${get_or(sh, "PWD", "")}\n") }
+    if st == 0 && told { say(mut sh, "${get_or(sh, "PWD", "")}\n") }
     st
 }
 
@@ -1006,13 +1027,13 @@ priv fn b_dirs(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails
                 _ => {
                     let n = (whole(x[1..].clone()) ?? 0).to_u64()
                     let k = if x.starts_with("-") { all.len() - 1 - n } else { n }
-                    puts(1, "${short_home(all.get(k) ?? "", home)}\n")
+                    say(mut sh, "${short_home(all.get(k) ?? "", home)}\n")
                     return 0
                 },
             }
         }
         let shown = [if long { d.clone() } else { short_home(d, home) } for d in all]
-        if nums { for i in 0..shown.len() { puts(1, "${pad("$i", 2)}  ${shown[i]}\n") } } else { puts(1, "${std.text.join(shown, if lines { "\n" } else { " " })}\n") }
+        if nums { for i in 0..shown.len() { say(mut sh, "${pad("$i", 2)}  ${shown[i]}\n") } } else { say(mut sh, "${std.text.join(shown, if lines { "\n" } else { " " })}\n") }
         return 0
     }
     let here = get_or(sh, "PWD", "")
@@ -1078,7 +1099,7 @@ priv fn b_set(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 o.push(plain_line(n, v))
             }
         }
-        puts(1, o)
+        say(mut sh, o)
         return 0
     }
     let i: u64 = 1
@@ -1106,7 +1127,7 @@ priv fn b_set(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 if i + 1 >= av.len() {
                     for n in opt_names() {
                         let v = opt_get(sh, n)
-                        if on { puts(1, "$n${" ".repeat(std.num.max(15, n.len()) - n.len())}\t${if v { "on" } else { "off" }}\n") } else { puts(1, "set ${if v { "-" } else { "+" }}o $n\n") }
+                        if on { say(mut sh, "$n${" ".repeat(std.num.max(15, n.len()) - n.len())}\t${if v { "on" } else { "off" }}\n") } else { say(mut sh, "set ${if v { "-" } else { "+" }}o $n\n") }
                     }
                     return 0
                 }
@@ -1162,7 +1183,7 @@ priv fn b_shopt(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         for n in all {
             let v = if seto { opt_get(sh, n) } else { sh.shopts.lookup_str(n) ?? false }
             if mode == 's' && !v || mode == 'u' && v { continue }
-            show_opt(n, v, print, seto)
+            show_opt(mut sh, n, v, print, seto)
         }
         return 0
     }
@@ -1176,17 +1197,17 @@ priv fn b_shopt(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if mode != 0 { if seto { let _ = opt_set(mut sh, n, mode == 's') } else { shopt_set(mut sh, n, mode == 's') } } else {
             let v = if seto { opt_get(sh, n) } else { sh.shopts.lookup_str(n) ?? false }
             if !v { st = 1 }
-            if !quiet { show_opt(n, v, print, seto) }
+            if !quiet { show_opt(mut sh, n, v, print, seto) }
         }
     }
     st
 }
 
-priv fn show_opt(n: str, v: bool, print: bool, seto: bool) needs { Sys } {
+priv fn show_opt(mut sh: Sh, n: str, v: bool, print: bool, seto: bool) needs { Sys } {
     if print {
-        puts(1, if seto { "set ${if v { "-" } else { "+" }}o $n\n" } else { "shopt ${if v { "-s" } else { "-u" }} $n\n" })
+        say(mut sh, if seto { "set ${if v { "-" } else { "+" }}o $n\n" } else { "shopt ${if v { "-s" } else { "-u" }} $n\n" })
     } else {
-        puts(1, "$n${" ".repeat(std.num.max(20, n.len()) - n.len())}\t${if v { "on" } else { "off" }}\n")
+        say(mut sh, "$n${" ".repeat(std.num.max(20, n.len()) - n.len())}\t${if v { "on" } else { "off" }}\n")
     }
 }
 
@@ -1242,8 +1263,8 @@ priv fn listed_line(sh: Sh, cmd: str, name: str) -> str needs { World } {
     "$cmd${if f.starts_with("a") { " -a" } else if f.starts_with("A") { " -A" } else { "" }}$rest"
 }
 
-priv fn show_func(sh: Sh, name: str) needs { Sys } {
-    if sh.funcs.get_view_str(name) is .Some(f) { puts(1, "$name () \n${f.src}\n") }
+priv fn show_func(mut sh: Sh, name: str) needs { Sys } {
+    if sh.funcs.get_view_str(name) is .Some(f) { say(mut sh, "$name () \n${f.src}\n") }
 }
 
 // born-vih
@@ -1365,7 +1386,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
         if i >= av.len() {
             let names = sh.funcs.keys()
             names.sort()
-            for n in names { if names_only { puts(1, "declare -f $n\n") } else { show_func(sh, n) } }
+            for n in names { if names_only { say(mut sh, "declare -f $n\n") } else { show_func(mut sh, n) } }
             return 0
         }
         for k in i..av.len() {
@@ -1377,9 +1398,9 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
                 if sh.funcs.index_of_str_opt(av[k]) is .Some(x) { sh.funcs.with_value_mut(x) { f => f.exported = v } }
             } else if cmd == "readonly" {
             } else if names_only {
-                puts(1, "${av[k]}\n")
+                say(mut sh, "${av[k]}\n")
             } else {
-                show_func(sh, av[k])
+                show_func(mut sh, av[k])
             }
         }
         return st
@@ -1394,7 +1415,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
         }
         for n in names {
             let .Some(v) = whole_var(sh, n) else {
-                if is_fixed(n) && !sh.plain.contains(n) && on == 0 && kind != 'A' { puts(1, if print || kind != 0 { "declare -a $n=()\n" } else { "$n=()\n" }) }
+                if is_fixed(n) && !sh.plain.contains(n) && on == 0 && kind != 'A' { say(mut sh, if print || kind != 0 { "declare -a $n=()\n" } else { "$n=()\n" }) }
                 continue
             }
             // What is different every time is listed without a value.
@@ -1402,13 +1423,13 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
                 let f = if n == "SECONDS" { sh.marks.lookup_str(n) ?? 0 } else { v.flags & ~F_BLANK }
                 if cmd != "local" && f & on == on && (kind == 0 || kind == 'a' && n == "FUNCNAME") {
                     let a = flag_text(f)
-                    puts(1, "declare -${if n == "FUNCNAME" { "a$a" } else if a.is_empty() { "-" } else { a }} $n\n")
+                    say(mut sh, "declare -${if n == "FUNCNAME" { "a$a" } else if a.is_empty() { "-" } else { a }} $n\n")
                 }
                 continue
             }
             if on != 0 && v.flags & on != on { continue }
             if kind == 'a' && !(v.val is .Arr(_)) || kind == 'A' && !(v.val is .Map(_)) { continue }
-            if print || on != 0 || kind != 0 { puts(1, "${listed_line(sh, cmd, n)}\n") } else { puts(1, plain_line(n, v)) }
+            if print || on != 0 || kind != 0 { say(mut sh, "${listed_line(sh, cmd, n)}\n") } else { say(mut sh, plain_line(n, v)) }
         }
         return 0
     }
@@ -1419,7 +1440,7 @@ priv fn declare_all(mut sh: Sh, cmd: str, av: Vec<str>) -> i32 needs { World } f
             // born-376
             // born-0kk
             if whole_var(sh, a).is_some() {
-                puts(1, "${declare_line(sh, a)}\n")
+                say(mut sh, "${declare_line(sh, a)}\n")
                 if a is "RANDOM" | "SRANDOM" { let _ = random(mut sh) }
             } else {
                 warn(sh, "$cmd: $a: not found")
@@ -2347,8 +2368,8 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let i: u64 = 1
     if av.len() > 1 && av[1] == "--" { i = 2 }
     if av.len() > 1 && av[1] == "-l" {
-        for n in 1..=31i32 { puts(1, "${pad("$n", 2)}) SIG${sig_name(n)}${if n % 5 == 0 { "\n" } else { "\t" }}") }
-        puts(1, "\n")
+        for n in 1..=31i32 { say(mut sh, "${pad("$n", 2)}) SIG${sig_name(n)}${if n % 5 == 0 { "\n" } else { "\t" }}") }
+        say(mut sh, "\n")
         return 0
     }
     if i >= av.len() || av[i] == "-p" || av[i] == "-P" {
@@ -2380,8 +2401,8 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         for k in order {
             if shown.lookup_str(k) is .Some(t) {
                 // born-0kk
-                puts(1, if act_only { "$t\n" } else { "trap -- ${quote_single(t)} ${trap_label(sh, k)}\n" })
-            } else if sh.o.posix && asked && !act_only { puts(1, "trap -- - $k\n") }
+                say(mut sh, if act_only { "$t\n" } else { "trap -- ${quote_single(t)} ${trap_label(sh, k)}\n" })
+            } else if sh.o.posix && asked && !act_only { say(mut sh, "trap -- - $k\n") }
         }
         return good
     }
@@ -2509,22 +2530,22 @@ priv fn b_type(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         let found = false
         if mode != 'P' {
             if sh.so.aliases && sh.aliases.lookup_str(n) is .Some(v) {
-                if mode == 't' { puts(1, "alias\n") } else if mode == 0 { puts(1, "$n is aliased to `$v'\n") }
+                if mode == 't' { say(mut sh, "alias\n") } else if mode == 0 { say(mut sh, "$n is aliased to `$v'\n") }
                 found = true
             }
             if (!found || all) && is_keyword(n) {
-                if mode == 't' { puts(1, "keyword\n") } else if mode == 0 { puts(1, "$n is a shell keyword\n") }
+                if mode == 't' { say(mut sh, "keyword\n") } else if mode == 0 { say(mut sh, "$n is a shell keyword\n") }
                 found = true
             }
             if (!found || all) && !nofn && sh.funcs.contains_str(n) {
-                if mode == 't' { puts(1, "function\n") } else if mode == 0 {
-                    puts(1, "$n is a function\n")
-                    show_func(sh, n)
+                if mode == 't' { say(mut sh, "function\n") } else if mode == 0 {
+                    say(mut sh, "$n is a function\n")
+                    show_func(mut sh, n)
                 }
                 found = true
             }
             if (!found || all) && sh.builtins.contains(n) && !sh.disabled.contains(n) {
-                if mode == 't' { puts(1, "builtin\n") } else if mode == 0 { puts(1, "$n is a shell builtin\n") }
+                if mode == 't' { say(mut sh, "builtin\n") } else if mode == 0 { say(mut sh, "$n is a shell builtin\n") }
                 found = true
             }
         }
@@ -2535,7 +2556,7 @@ priv fn b_type(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 if !all { break }
             } } }
             for h in hits {
-                if mode == 't' { puts(1, "file\n") } else if mode == 0 { puts(1, "$n is $h\n") } else { puts(1, "$h\n") }
+                if mode == 't' { say(mut sh, "file\n") } else if mode == 0 { say(mut sh, "$n is $h\n") } else { say(mut sh, "$h\n") }
                 found = true
             }
         }
@@ -2573,7 +2594,7 @@ priv fn b_command(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
         let st: i32 = 1
         for k in i..av.len() {
             let n = av[k].clone()
-            if sh.so.aliases && sh.aliases.lookup_str(n) is .Some(v) { puts(1, "alias $n=${quote_single(v)}\n") } else if is_keyword(n) || sh.funcs.contains_str(n) || sh.builtins.contains(n) { puts(1, "$n\n") } else if look_up(mut sh, n) is .Some(p) && is_exec_file(p) { puts(1, "$p\n") } else { continue }
+            if sh.so.aliases && sh.aliases.lookup_str(n) is .Some(v) { say(mut sh, "alias $n=${quote_single(v)}\n") } else if is_keyword(n) || sh.funcs.contains_str(n) || sh.builtins.contains(n) { say(mut sh, "$n\n") } else if look_up(mut sh, n) is .Some(p) && is_exec_file(p) { say(mut sh, "$p\n") } else { continue }
             st = 0
         }
         return st
@@ -2607,7 +2628,7 @@ priv fn b_enable(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             if off { let _ = sh.disabled.insert(av[i].clone()) } else { let _ = sh.disabled.remove(av[i]) }
         }
     }
-    if !any { for b in BUILTINS { if sh.disabled.contains(b) == off { puts(1, "enable ${if off { "-n " } else { "" }}$b\n") } } }
+    if !any { for b in BUILTINS { if sh.disabled.contains(b) == off { say(mut sh, "enable ${if off { "-n " } else { "" }}$b\n") } } }
     0
 }
 
@@ -2630,7 +2651,7 @@ priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     if list {
         let names = sh.aliases.keys()
         names.sort()
-        for n in names { puts(1, "$lead$n=${quote_single(sh.aliases.lookup_str(n) ?? "")}\n") }
+        for n in names { say(mut sh, "$lead$n=${quote_single(sh.aliases.lookup_str(n) ?? "")}\n") }
     }
     for a in args {
         // born-376
@@ -2639,7 +2660,7 @@ priv fn b_alias(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             st = 1
             continue
         }
-        if index_of(a, "=", 0) is .Some(e) && e > 0 { sh.aliases.insert(a[..e].clone(), a[(e + 1)..].clone()) } else if sh.aliases.lookup_str(a) is .Some(v) { puts(1, "$lead$a=${quote_single(v)}\n") } else {
+        if index_of(a, "=", 0) is .Some(e) && e > 0 { sh.aliases.insert(a[..e].clone(), a[(e + 1)..].clone()) } else if sh.aliases.lookup_str(a) is .Some(v) { say(mut sh, "$lead$a=${quote_single(v)}\n") } else {
             warn(sh, "alias: $a: not found")
             st = 1
         }
@@ -2685,12 +2706,12 @@ priv fn b_hash(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         }
         if reset || path.is_some() { return 0 }
         if list {
-            sh.hashed.for_each { n, p => puts(1, "builtin hash -p ${quote_needed(p)} ${quote_needed(n)}\n") }
+            sh.hashed.for_each { n, p => say(mut sh, "builtin hash -p ${quote_needed(p)} ${quote_needed(n)}\n") }
         } else if sh.hashed.keys().is_empty() {
-            if !sh.o.posix { puts(1, "hash: hash table empty\n") }
+            if !sh.o.posix { say(mut sh, "hash: hash table empty\n") }
         } else {
-            puts(1, "hits\tcommand\n")
-            for n in sh.hashed.keys() { puts(1, "${pad("${sh.hits.lookup_str(n) ?? 0}", 4)}\t${sh.hashed.lookup_str(n) ?? ""}\n") }
+            say(mut sh, "hits\tcommand\n")
+            for n in sh.hashed.keys() { say(mut sh, "${pad("${sh.hits.lookup_str(n) ?? 0}", 4)}\t${sh.hashed.lookup_str(n) ?? ""}\n") }
         }
         return 0
     }
@@ -2703,7 +2724,7 @@ priv fn b_hash(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
                 st = 1
                 continue
             }
-            if show { puts(1, if list { "builtin hash -p $p $a\n" } else if many { "$a\t$p\n" } else { "$p\n" }) } else { let _ = sh.hashed.shift_remove(a) }
+            if show { say(mut sh, if list { "builtin hash -p $p $a\n" } else if many { "$a\t$p\n" } else { "$p\n" }) } else { let _ = sh.hashed.shift_remove(a) }
             continue
         }
         if path is .Some(p) {
@@ -2791,7 +2812,7 @@ priv fn b_getopts(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     0
 }
 
-priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
+priv fn b_umask(mut sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
     let old = Sys.umask(0)
     let _ = Sys.umask(old)
     let i: u64 = 1
@@ -2806,9 +2827,9 @@ priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
     }
     if i >= av.len() {
         if sym {
-            puts(1, "${if p { "umask -S " } else { "" }}${mask_text(old)}\n")
+            say(mut sh, "${if p { "umask -S " } else { "" }}${mask_text(old)}\n")
         } else {
-            puts(1, "${if p { "umask " } else { "" }}${octal(old.to_u64(), 4)}\n")
+            say(mut sh, "${if p { "umask " } else { "" }}${octal(old.to_u64(), 4)}\n")
         }
         return 0
     }
@@ -2828,7 +2849,7 @@ priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
             v = v * 8 + (a.byte(k) - '0').to_u16()
         }
         let _ = Sys.umask(v)
-        if sym { puts(1, "${mask_text(v)}\n") }
+        if sym { say(mut sh, "${mask_text(v)}\n") }
         return 0
     }
     let allow = ~old & 511
@@ -2872,7 +2893,7 @@ priv fn b_umask(sh: Sh, av: Vec<str>) -> i32 needs { Sys } {
         }
     }
     let _ = Sys.umask(~allow & 511)
-    if sym { puts(1, "${mask_text(~allow & 511)}\n") }
+    if sym { say(mut sh, "${mask_text(~allow & 511)}\n") }
     0
 }
 
@@ -2904,7 +2925,7 @@ priv fn b_ulimit(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             let w = limit_kind(k)
             let r = RLimit { cur: 0, max: 0 }
             if w.0 == 3 { r = sh.stack } else { let _ = Sys.getrlimit(w.0, mut r) }
-            puts(1, "-${std.text.from_scalar(k.to_u32())}\t${limit_text(if hard { r.max } else { r.cur }, w.1)}\n")
+            say(mut sh, "-${std.text.from_scalar(k.to_u32())}\t${limit_text(if hard { r.max } else { r.cur }, w.1)}\n")
         }
         return 0
     }
@@ -2913,7 +2934,7 @@ priv fn b_ulimit(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     let r = RLimit { cur: 0, max: 0 }
     if w.0 == 3 { r = sh.stack } else { let _ = Sys.getrlimit(w.0, mut r) }
     if val.is_empty() {
-        puts(1, "${limit_text(if hard { r.max } else { r.cur }, w.1)}\n")
+        say(mut sh, "${limit_text(if hard { r.max } else { r.cur }, w.1)}\n")
         return 0
     }
     let v: u64 = if val == "unlimited" { 0x7FFFFFFFFFFFFFFF } else if val == "hard" { r.max } else if val == "soft" { r.cur } else if whole(val) is .Some(n) { n.to_u64() * w.1 } else {
@@ -3260,7 +3281,7 @@ priv fn b_jobs(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl } {
 
 // born-0kk
 priv fn show_job(mut sh: Sh, x: u64, how: u8) needs { Sys } {
-    puts(1, if how == 'p' { "${sh.jobs[x].pgid}\n" } else { job_line(sh, x, how == 'l') })
+    say(mut sh, if how == 'p' { "${sh.jobs[x].pgid}\n" } else { job_line(sh, x, how == 'l') })
     if how != 'p' { sh.jobs[x].seen = true }
 }
 
@@ -3524,14 +3545,14 @@ priv fn b_fg(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fails {
     let pg = sh.jobs[i].pgid
     if name == "bg" {
         sh.jobs[i].bg = true
-        puts(1, "[${sh.jobs[i].id}]${if top.0 == .Some(i) { "+" } else if top.1 == .Some(i) { "-" } else { " " }} ${sh.jobs[i].txt} &\n")
+        say(mut sh, "[${sh.jobs[i].id}]${if top.0 == .Some(i) { "+" } else if top.1 == .Some(i) { "-" } else { " " }} ${sh.jobs[i].txt} &\n")
         // born-suh
         rank_jobs(mut sh)
         let _ = Sys.kill(-pg, 19) ?? 0
         return 0
     }
     let .Some(j) = sh.jobs.try_remove(i) else { return 1 }
-    puts(1, "${j.txt}\n")
+    say(mut sh, "${j.txt}\n")
     if sh.tty >= 0 { let _ = Sys.tcsetpgrp(sh.tty, pg) }
     let _ = Sys.kill(-pg, 19) ?? 0
     sh.fg_id = j.id
@@ -3544,7 +3565,7 @@ priv fn b_kill(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
     if i < av.len() && (av[i] == "-l" || av[i] == "-L") {
         if av.len() > 2 {
             for k in 2..av.len() {
-                if whole(av[k]) is .Some(n) { puts(1, "${sig_name((n % 128).to_i32())}\n") } else { puts(1, "${sig_num(av[k])}\n") }
+                if whole(av[k]) is .Some(n) { say(mut sh, "${sig_name((n % 128).to_i32())}\n") } else { say(mut sh, "${sig_num(av[k])}\n") }
             }
             return 0
         }

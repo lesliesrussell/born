@@ -149,9 +149,9 @@ priv fn b_complete(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         return st
     }
     if r.flags.contains("p") || av.len() == 1 {
-        if names.is_empty() { sh.comps.for_each { n, c => puts(1, comp_line(n, c)) } }
+        if names.is_empty() { sh.comps.for_each { n, c => say(mut sh, comp_line(n, c)) } }
         for n in names {
-            if sh.comps.get_view_str(n) is .Some(c) { puts(1, comp_line(n, c)) } else {
+            if sh.comps.get_view_str(n) is .Some(c) { say(mut sh, comp_line(n, c)) } else {
                 warn(sh, "complete: $n: no completion specification")
                 st = 1
             }
@@ -210,7 +210,7 @@ priv fn b_compopt(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
         if on.is_empty() && off.is_empty() {
             let o = "compopt"
             for x in COMP_OPTS { o.push(" ${if c.opts.contains(x) { "-o" } else { "+o" }} $x") }
-            puts(1, "$o $n\n")
+            say(mut sh, "$o $n\n")
             continue
         }
         c.opts = comp_mix(c.opts, on, off)
@@ -535,7 +535,7 @@ priv fn b_compgen(mut sh: Sh, av: Vec<str>) -> i32 needs { World } fails { Ctl }
     if r.c.opts.contains("plusdirs") { out.append_move(comp_files(sh, w, true)) }
     if out.is_empty() && (r.c.opts.contains("default") || r.c.opts.contains("bashdefault")) { out = comp_files(sh, w, false) }
     let st: i32 = if out.is_empty() { 1 } else { 0 }
-    if !r.into.is_empty() { set_list(mut sh, r.into, move out)? } else if st == 0 { puts(1, "${std.text.join(out, "\n")}\n") }
+    if !r.into.is_empty() { set_list(mut sh, r.into, move out)? } else if st == 0 { say(mut sh, "${std.text.join(out, "\n")}\n") }
     st
 }
 

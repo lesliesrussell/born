@@ -187,14 +187,18 @@ priv fn errno_text(n: i32) -> str {
 }
 
 /// Writes everything, retrying after signals. False when the descriptor refuses.
-priv fn put(fd: i32, b: [u8]) -> bool needs { Sys } {
+priv fn put(fd: i32, b: [u8]) -> bool needs { Sys } { put_code(fd, b) == 0 }
+
+// born-c85
+/// `put`, but gives the error number, or 0.
+priv fn put_code(fd: i32, b: [u8]) -> i32 needs { Sys } {
     let at: u64 = 0
     while at < b.len() {
-        let n: i64 = try { Sys.write(fd, b[at..])? } catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }
-        if n < 0 { return false }
+        let n: i64 = try { Sys.write(fd, b[at..])? } catch { std.os.Errno { code } => if code == 4 { 0 } else { -code.to_i64() } }
+        if n < 0 { return (-n).to_i32() }
         at += n.to_u64()
     }
-    true
+    0
 }
 
 priv fn puts(fd: i32, s: str) needs { Sys } {
