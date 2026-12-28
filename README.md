@@ -79,7 +79,8 @@ require the same output and exit status. `just test-terminal` needs `python3` as
 - A full `declare -p` lists variables that change by themselves, such as `RANDOM`, without a value; bash shows their
   value once a script has used them. `set` also lists `BORN_VERSION` and `COMP_WORDBREAKS`, and there is no
   `BASH_LOADABLES_PATH`.
-- After `RANDOM=1` or another seed, the numbers that follow are not the ones bash gives.
+- A seed such as `RANDOM=1` gives the numbers bash gives, but in a few odd places, such as `${RANDOM/1/x}` and
+  `local RANDOM`, bash draws one more number. The sequences then part.
 - A script is read whole before it runs, so one that appends to itself does not see the addition.
 - Processes that a `CHLD` trap starts itself don't set the trap off again.
 - Setting an `EXIT` or signal trap uses descriptors 1020 and 1021.

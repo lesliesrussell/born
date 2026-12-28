@@ -298,3 +298,19 @@ sleep .5 & \jobs | cat; "jobs" | cat; j=jobs; $j | cat; command -p jobs | cat; a
 set -m; sleep 1 & sleep .1; kill -STOP %1; sleep .1; jobs; kill -9 %1; sleep .1; jobs; sleep 2 & sleep 2 & sleep 2 & sleep .1; kill -STOP %1; kill -STOP %2; sleep .1; jobs; kill -CONT %2; sleep .1; jobs; sleep 2 & jobs; kill -CONT %1; sleep .1; jobs; sleep 2 & jobs; bg %1; echo $?; jobs; kill %1 %2 %3 %4 %5
 ### trap-chld-in-plain-script
 printf 'trap "echo c" CHLD; /usr/bin/true; trap -p CHLD; trap - CHLD; trap -p CHLD; echo "$@"\n' >s; chmod +x s; trap '' CHLD; ./s 1 '2 3'; env BASHOPTS=login_shell:nullglob "$BASH" --norc -c 'shopt login_shell nullglob'
+### random-seeded-sequence
+for s in 0 1 42 -5 -1 123456789 2147483646 2147483647 2147483648 4294967295 4294967296 99999999999 9223372036854775807; do RANDOM=$s; echo $s $RANDOM $RANDOM $RANDOM $((RANDOM % 6)); done; RANDOM=3; for i in {1..500}; do echo $RANDOM; done
+RANDOM=5; a=({a..z}); for ((i = 25; i > 0; i--)); do j=$((RANDOM % (i + 1))); t=${a[i]}; a[i]=${a[j]}; a[j]=$t; done; echo ${a[@]}; x=$(RANDOM=1; echo $RANDOM); echo $x $RANDOM; (RANDOM=2; echo $RANDOM); echo $RANDOM
+### random-seed-is-an-expression
+foo=7 a=(3 4); for s in foo 1+1 0x10 010 ' 5 ' '' 'a[1]' nosuch; do RANDOM=$s; echo $RANDOM; done; RANDOM=5; RANDOM=5x; echo $? $RANDOM; RANDOM=1/0; echo $? $RANDOM; (set -u; RANDOM=nosuch; echo no) 2>/dev/null; echo $?
+RANDOM=5; RANDOM+=1; echo $RANDOM; RANDOM=5; : $RANDOM; RANDOM+=1; echo $RANDOM; RANDOM+=; echo $RANDOM; RANDOM+=2+2; echo $RANDOM; unset RANDOM; RANDOM+=1; RANDOM+=1; echo $RANDOM
+### random-in-subshells-and-namerefs
+x=$(echo $RANDOM $RANDOM $RANDOM); y=$(echo $RANDOM $RANDOM $RANDOM); [ "$x" != "$y" ]; echo $?; declare -n r=RANDOM s=SRANDOM; RANDOM=5; echo $r $((r)) ${r} ${#r}; r=9; echo $r; [ $s != $s ]; echo $?; [ $SRANDOM != $SRANDOM ]; echo $?
+### seconds-as-a-number
+t() { for s in 0x10 010 08 ' 7' '7 ' -3 7x 0xg 1+1 1/0 ''; do SECONDS=$s; "$BASH" -c "$1; SECONDS='$s'; echo \$? \$SECONDS"; done; }; for p in : ': $SECONDS' '((SECONDS))' 'declare -i SECONDS' ': ${SECONDS:-}' 'SECONDS=4'; do t "$p" 2>/dev/null; done
+### seconds-added-to
+for p in : ': $SECONDS' '((x = SECONDS))'; do "$BASH" -c "$p; SECONDS=5; SECONDS+=1; echo \$SECONDS; SECONDS+=2+2; echo \$SECONDS; declare -n s=SECONDS; s+=2; echo \$SECONDS"; done; : $SECONDS; (set -u; SECONDS=nosuch; echo no) 2>/dev/null; echo $?
+### bad-number-added
+for t in 'declare -i i=5; i+=5x' ': $SECONDS; SECONDS+=5x' 'RANDOM=5; RANDOM+=5x'; do "$BASH" -c "$t; echo no
+echo hi" 2>/dev/null; echo $?; echo "$t; echo no
+echo hi \$?" >s; "$BASH" ./s 2>/dev/null; echo $?; done

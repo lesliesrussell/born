@@ -108,6 +108,10 @@ priv fn retire_seen(mut sh: Sh) {
 
 priv fn child_init(mut sh: Sh) needs { World } {
     sh.subshell += 1
+    // born-pqi
+    // Numbers of its own, or every `$(echo $$RANDOM)` would be the same.
+    sh.rnd = Sys.arc4random()
+    sh.drawn = 0
     sh.direct = false
     // born-vih
     sh.reaping = false
@@ -966,9 +970,18 @@ priv fn append(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
         env_back(mut sh, i, r.is_ok())
         return r?
     } }
-    if has_flag(sh, deref(sh, name), F_INT) {
+    // born-pqi
+    let own = deref(sh, name)
+    if own is "RANDOM" | "SECONDS" && is_self(sh, own) && (own == "RANDOM" || seconds_int(sh)) {
+        let n = if own == "RANDOM" { sh.seed } else { whole(get_or(sh, own, "0")) ?? 0 }
+        set(mut sh, own, "${n.wrapping_add(if v.trim().is_empty() { 0 } else { subscript(mut sh, v)? })}")?
+        return
+    }
+    if has_flag(sh, own, F_INT) {
         let old = get_or(sh, name, "0")
-        let n = arith(mut sh, old)?.wrapping_add(arith(mut sh, v)?)
+        // born-pqi
+        // As bad a number as in `i=5x`: with `-c` everything ends.
+        let n = subscript(mut sh, old)?.wrapping_add(subscript(mut sh, v)?)
         set(mut sh, name, "$n")?
         return
     }

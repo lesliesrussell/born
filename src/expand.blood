@@ -259,9 +259,30 @@ priv fn pw_text(at: u64, k: u64) -> Option<str> needs { Sys } {
 
 // ---- parameters ----
 
+// born-pqi
+/// The generator that Park and Miller proposed as a minimal standard, which bash uses too, so that a seed gives the
+/// same numbers in both. A number never comes twice in a row.
+priv fn next_random(state: u32, drawn: u32) -> u32 {
+    let x = state.to_u64()
+    while true {
+        if x == 0 { x = 123459876 }
+        let l = x.to_i64()
+        let t = 16807 * (l % 127773) - 2836 * (l / 127773)
+        if t < 0 { t += 2147483647 }
+        x = (t & 4294967295).to_u64()
+        if random_part(x.to_u32()) != drawn { break }
+    }
+    x.to_u32()
+}
+
+priv fn random_part(x: u32) -> u32 { ((x >> 16) ^ (x & 65535)) & 32767 }
+
 priv fn random(mut sh: Sh) -> i64 {
-    sh.rnd = sh.rnd.wrapping_mul(1103515245).wrapping_add(12345)
-    ((sh.rnd >> 16) & 32767).to_i64()
+    // born-pqi
+    sh.rnd = next_random(sh.rnd, sh.drawn)
+    sh.drawn = random_part(sh.rnd)
+    sh.seed = sh.drawn.to_i64()
+    sh.seed
 }
 
 /// Any parameter by name: variables, positionals and the special ones.
@@ -270,9 +291,18 @@ priv fn lookup(mut sh: Sh, name: str) -> Option<str> needs { World } {
     let c = name.byte(0)
     if is_name0(c) {
         if c == 'R' && name == "RANDOM" && !sh.vars.contains_str(name) && !sh.plain.contains(name) { return .Some("${random(mut sh)}") }
-        if c == 'S' && name == "SRANDOM" && !sh.plain.contains(name) { return .Some("${random(mut sh) * 65536 + random(mut sh)}") }
+        if c == 'S' && name == "SRANDOM" && !sh.plain.contains(name) { return .Some("${Sys.arc4random()}") }
+        // born-pqi
+        if c == 'S' && name == "SECONDS" { sh.timed = true }
         if c == '_' && name == "_" { return .Some(sh.last_arg.clone()) }
-        return get(sh, name)
+        // born-pqi
+        let v = get(sh, name)
+        if v.is_none() && has_flag(sh, name, F_REF) {
+            // `declare -n r=RANDOM`
+            let t = deref(sh, name)
+            if t is "RANDOM" | "SRANDOM" | "_" { return lookup(mut sh, t) }
+        }
+        return v
     }
     if is_digit(c) {
         let n = (whole(name) ?? 0).to_u64()

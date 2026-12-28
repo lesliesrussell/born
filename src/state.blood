@@ -225,6 +225,12 @@ pub struct Sh {
     hist: Vec<str>
     t0: i64
     rnd: u32
+    /// The last number that RANDOM gave.
+    drawn: u32
+    /// What `RANDOM+=1` adds to: the last seed or number.
+    seed: i64
+    /// Has `SECONDS` been read?
+    timed: bool
     dirs: Vec<str>
     pend: Vec<Pend>
     subshell: u64
@@ -287,7 +293,7 @@ priv fn top_ctl(mut sh: Sh, n: i32) -> Ctl {
 /// The status of a child that ended with `Discard(n)`.
 priv fn dropped(sh: Sh, n: i32) -> i32 { if n & ~EASY == 1 && strict(sh) { fatal(sh) } else if n & TOP != 0 { 1 } else { n & 255 } }
 
-/// The number of an array element. A bad one is a worse error than a bad number elsewhere.
+/// The number of an array element, or one added to a variable. A bad one is a worse error than a bad number elsewhere.
 priv fn subscript(mut sh: Sh, key: str) -> i64 needs { World } fails { Ctl } {
     match try arith(mut sh, key) {
         .Ok(n) => n,
@@ -737,7 +743,7 @@ priv fn set(mut sh: Sh, name0: str, move v: str) needs { World } fails { Ctl } {
     check_ro(sh, name)?
     // born-0kk
     if is_self(sh, name) {
-        set_self(mut sh, name, v)
+        set_self(mut sh, name, v)?
         return
     }
     let x = cooked(mut sh, name, move v)?
@@ -1056,10 +1062,10 @@ priv fn whole_var(sh: Sh, name: str) -> Option<Var> needs { World } {
     if is_magic(sh, name) { return .Some(Var { val: .Map(magic_map(sh, name)), flags: 0 }) }
     match name {
         "RANDOM" => {
-            let n = sh.rnd.wrapping_mul(1103515245).wrapping_add(12345)
-            return .Some(Var { val: .Str("${(n >> 16) & 32767}"), flags: flags | F_INT })
+            // born-pqi
+            return .Some(Var { val: .Str("${random_part(next_random(sh.rnd, sh.drawn))}"), flags: flags | F_INT })
         },
-        "SRANDOM" => { return .Some(Var { val: .Str("${sh.rnd.wrapping_mul(1103515245).wrapping_add(12345)}"), flags: flags | F_INT }) },
+        "SRANDOM" => { return .Some(Var { val: .Str("${Sys.arc4random()}"), flags: flags | F_INT }) },
         "FUNCNAME" => if !in_func(sh) { return .Some(Var { val: arr_of([]), flags: flags | F_BLANK }) },
         "DIRSTACK" => {
             let all: Vec<str> = [cwd()]
@@ -1108,11 +1114,38 @@ priv fn is_self(sh: Sh, name: str) -> bool {
     !sh.vars.contains_str(name) && !sh.plain.contains(name)
 }
 
+// born-pqi
+/// The value of an expression, or nothing after an error in it. `set -u` still ends the script.
+priv fn any_number(mut sh: Sh, v: str) -> Option<i64> needs { World } fails { Ctl } {
+    match try arith(mut sh, v) {
+        .Ok(n) => .Some(n),
+        .Err(e) => match e {
+            .Discard(n) if n & ~EASY == 1 => .None,
+            _ => { fail e },
+        },
+    }
+}
+
+priv fn seconds_int(sh: Sh) -> bool { sh.timed || (sh.marks.lookup_str("SECONDS") ?? 0) != 0 }
+
 /// Assigning to such a variable: a few take it to heart, the others ignore it.
-priv fn set_self(mut sh: Sh, name: str, v: str) needs { World } {
+priv fn set_self(mut sh: Sh, name: str, v: str) needs { World } fails { Ctl } {
     match name {
-        "SECONDS" => { sh.t0 = std.time.wall_ns() / 1000000000 - (whole(v) ?? 0) },
-        "RANDOM" => { sh.rnd = (whole(v) ?? 0).to_u32() },
+        "SECONDS" => {
+            // born-pqi
+            // Any expression will do once a script has read or declared it, as in bash. Until then, a plain number.
+            let n = if seconds_int(sh) { any_number(mut sh, v)? ?? 0 } else { whole(v.trim()) ?? 0 }
+            sh.t0 = std.time.wall_ns() / 1000000000 - n
+        },
+        "RANDOM" => {
+            // born-pqi
+            // Any expression will do. After a bad one the numbers go on as before.
+            if any_number(mut sh, v)? is .Some(n) {
+                sh.seed = n
+                sh.rnd = (n & 4294967295).to_u32()
+                sh.drawn = 0
+            }
+        },
         "BASH_ARGV0" => { sh.arg0 = v.clone() },
         "BASH_SUBSHELL" => { sh.extra = (whole(v) ?? 0) - sh.subshell.to_i64() },
         _ => {},

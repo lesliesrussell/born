@@ -67,6 +67,7 @@ pub extern service Sys {
     fn lseek(fd: i32, off: i64, whence: i32) -> i64 = "lseek";
     fn exit_now(code: i32) = "_exit";
     fn getpid() -> i32 = "getpid";
+    fn arc4random() -> u32 = "arc4random";
     fn getppid() -> i32 = "getppid";
     fn getuid() -> u32 = "getuid";
     fn geteuid() -> u32 = "geteuid";
