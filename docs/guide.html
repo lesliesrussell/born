@@ -341,7 +341,7 @@ status 1</pre></div>
 <li><code>set</code> also lists <code>BORN_VERSION</code> and <code>COMP_WORDBREAKS</code>, and there is no <code>BASH_LOADABLES_PATH</code>.</li>
 <li>A full <code>declare -p</code> lists variables that change by themselves, such as <code>RANDOM</code>, without a value. bash shows their value once a script has used them.</li>
 <!-- born-pqi -->
-<li>A seed such as <code>RANDOM=1</code> gives the numbers bash gives, but in a few odd places, such as <code>${RANDOM/1/x}</code> and <code>local RANDOM</code>, bash draws one more number. The sequences then part.</li>
+<li>A seed such as <code>RANDOM=1</code> gives the numbers bash gives, but where an expansion edits the value, such as <code>${RANDOM:0:2}</code> or <code>${RANDOM/1/x}</code>, and in <code>local RANDOM</code>, bash draws one more number. The sequences then part.</li>
 <li>A script is read whole before it runs, so one that appends to itself doesn't see the addition.</li>
 <li>An <code>EXIT</code> or signal trap uses descriptors 1020 and 1021.</li>
 <li>The wording of some error messages differs. Exit statuses should not.</li>
