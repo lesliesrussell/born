@@ -156,7 +156,8 @@ priv fn child_init(mut sh: Sh) needs { World } {
     for n in own { let _ = Sys.signal_raw(n, 1) }
     sh.soft = move own
     sh.awake = false
-    for n in sh.deadly { if !keep.contains_str(sig_name(n)) && !sh.deaf.contains(n) { let _ = Sys.signal_raw(n, 0) } }
+    // born-3y8
+    for n in sh.deadly { if !keep.contains_str(sig_name(n)) && !sh.deaf.contains(n) && !sh.soft.contains(n) { let _ = Sys.signal_raw(n, 0) } }
     sh.deadly.clear()
     sh.traps = move keep
     sh.sigs = false
