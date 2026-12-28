@@ -972,6 +972,9 @@ priv fn capture(mut sh: Sh, body: Cmd) -> str needs { World } fails { Ctl } {
     let _ = Sys.close(p.r)
     sh.subst = exit_of(wait_sh(mut sh, pid, 0)?)
     sh.last = sh.subst
+    // born-3tx
+    // Ctrl-C reaches both this shell and the substitution; it stops the whole line.
+    if sh.o.interactive && sh.subst == 130 { poll_signals(mut sh)? }
     text_of(b)
 }
 

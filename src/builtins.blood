@@ -1881,8 +1881,11 @@ priv fn run_file(mut sh: Sh, who: str, path: str, move with: Vec<str>) -> i32 ne
     sh.args_set = false
     // born-fjs
     sh.nest += 1
+    // born-3tx
+    sh.listing += 1
     let r = try eval_text(mut sh, text, 1)
     sh.nest -= 1
+    sh.listing -= 1
     // born-0kk
     if r is .Err(e) { if stuck(mut sh, e) is .Some(x) { fail x } }
     sh.sourced -= 1

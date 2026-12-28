@@ -168,6 +168,8 @@ pub struct Sh {
     bail: bool
     /// The EXIT trap is running.
     leaving: bool
+    /// How many lists (`;`, `&&`, `||`) and sourced files the command runs in. Ctrl-C ends them all.
+    listing: u64
     /// Did the parent of this child have job control? `$-` still says so.
     lent: bool
     /// The `eval`, `.` or trap that runs is itself being tested.

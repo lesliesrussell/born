@@ -365,6 +365,14 @@ priv fn child_traps(mut sh: Sh) needs { World } fails { Ctl } {
     }
 }
 
+// born-3tx
+/// Ctrl-C: back to the prompt, or the end of the text of `-i -c`.
+priv fn cut_short(mut sh: Sh) -> Ctl {
+    if !sh.from_c || sh.starting { return .Discard(130) }
+    sh.unwind = true
+    .Exit(1)
+}
+
 /// Runs the traps of signals that arrived since the last look.
 priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
     if !sh.sigs { return }
@@ -385,11 +393,7 @@ priv fn poll_signals(mut sh: Sh) needs { World } fails { Ctl } {
             // born-3tx
             // It ends the whole text of `-i -c`.
             if sh.tty < 0 || sh.from_c { puts(2, "\n") }
-            if sh.from_c && !sh.starting {
-                sh.unwind = true
-                fail .Exit(1)
-            }
-            fail .Discard(130)
+            fail cut_short(mut sh)
         }
         // born-0kk
         // The last command of a trap may have sent another signal.
@@ -513,7 +517,18 @@ priv fn exec(mut sh: Sh, c: Cmd) -> i32 needs { World } fails { Ctl } {
         warn(sh, "maximum nesting level exceeded")
         fail .Exit(2)
     }
-    exec_cmd(mut sh, c)?
+    // born-3tx
+    let long = match c {
+        .List(items) => items.len() > 1,
+        .AndOr(items) => items.len() > 1,
+        _ => false,
+    }
+    if !long { return exec_cmd(mut sh, c)? }
+    let was = sh.listing
+    sh.listing = was + 1
+    let r = try exec_cmd(mut sh, c)
+    sh.listing = was
+    r?
 }
 
 /// The command as `$BASH_COMMAND` shows it, for the shapes that matter there.
@@ -1990,9 +2005,20 @@ priv fn wait_fg(mut sh: Sh, pg: i32, pids: Vec<i32>, txt: str) -> i32 needs { Wo
             puts(2, "\n")
             // born-ule
             // The signal went to the command's own group; a trap here still wants to know.
-            let .Some(t) = sh.traps.lookup_str("INT") else { fail .Discard(130) }
+            // born-3tx
+            // Alone it just fails; in a list, a loop or a sourced file it ends them all.
+            let whole = sh.loops + sh.held > 0
+            let .Some(t) = sh.traps.lookup_str("INT") else {
+                // At a prompt, `set -e` doesn't make Ctrl-C leave the shell.
+                if whole || sh.listing > 0 || sh.o.errexit && !sh.from_c { fail cut_short(mut sh) }
+                return exit_of(raw)
+            }
+            if sh.from_c {
+                if whole { fail cut_short(mut sh) }
+                return exit_of(raw)
+            }
             // Even so it ends a loop, or there would be no way out of one.
-            if sh.loops + sh.held > 0 {
+            if whole {
                 run_trap(mut sh, "INT", t)?
                 fail .Discard(130)
             }
@@ -2247,7 +2273,7 @@ priv fn eval_lines(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fail
                 // An array that stays open is a failed assignment.
                 if what == "=(" {
                     if sh.subshell > 0 { fail .Discard(1) }
-                    if sh.o.errexit && !calm && !sh.o.interactive { fail .Exit(2) }
+                    if sh.o.errexit && !calm { fail .Exit(2) }
                     if strict(sh) { fail .Exit(if sh.from_c { 127 } else { 1 }) }
                 }
                 sh.last = if what == "=(" { 1 } else { 2 }
@@ -2290,11 +2316,7 @@ priv fn eval_lines(mut sh: Sh, text: str, line: u64) -> i32 needs { World } fail
                     sh.pend.clear()
                     // born-ule
                     // Ctrl-C stops the whole line, not only the text of an `eval`, `fc` or `source`.
-                    if n == 130 {
-                        // born-3tx
-                        if !(sh.o.interactive && sh.from_c && !sh.starting && sh.nest == 0) { fail .Discard(n) }
-                        st = 1
-                    }
+                    if n == 130 { fail .Discard(n) }
                 },
                 _ => { fail e },
             },
