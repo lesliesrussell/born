@@ -45,6 +45,23 @@ lint:
 # Everything that must pass before a merge
 check: lint test test-terminal
 
+# born-dgs
+# Pack the binary for a release: build/born-VERSION-darwin-arm64.tar.gz and its checksum
+dist: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
+    name="born-$v-darwin-arm64"
+    [[ $(build/born --version) == "born $v,"* ]] || { echo "package.blood and born --version disagree" >&2; exit 1; }
+    rm -rf "build/$name"
+    mkdir "build/$name"
+    install -m 755 build/born "build/$name/born"
+    install -m 644 LICENSE README.md "build/$name/"
+    cd build
+    COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 --uname root --gname wheel -czf "$name.tar.gz" "$name"
+    rm -rf "$name"
+    shasum -a 256 "$name.tar.gz" | tee "$name.tar.gz.sha256"
+
 # Remove the build output
 clean:
     rm -rf build

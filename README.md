@@ -4,6 +4,16 @@
 A bash-compatible shell written in Blood. No C, no parser generator, no
 readline: about 15,600 lines of Blood calling libc directly.
 
+<!-- born-dgs -->
+Install it with Homebrew, on a Mac with Apple silicon and macOS 15 or later:
+
+```
+brew install lesliesrussell/tap/born
+born                       # a prompt; leave it with exit
+```
+
+Or build it yourself:
+
 ```
 just build                 # -> build/born
 ./build/born               # interactive
@@ -13,13 +23,14 @@ just build                 # -> build/born
 just test                  # unit tests, then a comparison with GNU bash
 just test-terminal         # the same for line editing and completion
 just bench                 # time born against GNU bash
+just dist                  # pack build/born for a release
 just site                  # preview the site in docs/
 ```
 
 <!-- born-bw5 -->
 The site in `docs/` has the [guide](docs/guide.html): setup, keys, completion, scripting and speed.
 
-Needs the Blood toolchain (0.0.23) and `just`. The comparison tests also need
+Building needs the Blood toolchain (0.0.23) and `just`. The comparison tests also need
 bash 5 or later on `PATH` (or `REF_BASH=/path/to/bash`); they run every snippet under both shells and
 require the same output and exit status. `just test-terminal` needs `python3` as well.
 
