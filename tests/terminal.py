@@ -172,6 +172,7 @@ GROUPS = {
         'set -o vi\r\0echo no >~/f; trap "echo ran \\$? >~/f" INT\r\0(sleep .2; kill -INT $$; sleep .4; cat ~/f >&9) & false\rp a\0\0\0\0p b\r\0p end',
         'set -o vi\r\0echo no >~/f; trap "echo ran \\$? >~/f" QUIT\r\0(sleep .2; kill -QUIT $$; sleep .4; cat ~/f >&9) & false\rp a\0\0\0\0p b\r\0p end',
         ('echo no >~/f; trap "echo ran >~/f" TERM\r\0(sleep .2; kill $$; sleep .4; cat ~/f >&9) &\r\0\0\0\0p end', 'ran\n<end>\nEND\n'),
+        'set -o vi\r\0(sleep .5; kill -INT $$) &\rp one two\0\x1b\x000wd\0\0\0p k\r\0p end',
         # born-oio
         '("$BASH" -l)\r\0. ~/.bashrc; shopt -s huponexit; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) &\r\0exit\r\0\0\0\0p $?',
         '("$BASH" -l)\r\0. ~/.bashrc; (trap "p hup; exit" HUP; for i in {1..6}; do sleep .1; done; p spared) &\r\0exit\r\0\0\0\0p $?',

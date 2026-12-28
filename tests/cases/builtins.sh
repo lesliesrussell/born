@@ -316,7 +316,7 @@ echo hi" 2>/dev/null; echo $?; echo "$t; echo no
 echo hi \$?" >s; "$BASH" ./s 2>/dev/null; echo $?; done
 ### random-looks
 # born-bla
-for w in '${RANDOM:0:2}' '${RANDOM#1}' '${RANDOM/1/x}' '${RANDOM^^}' '${RANDOM@Q}' '${RANDOM@a}' '${RANDOM[0]}' '${RANDOM[@]}' '${RANDOM[@]:0:3}' '${RANDOM[@]#1}' '${RANDOM[*]/1/x}' '${RANDOM[1]}' '${RANDOM[0]:0:2}' '${RANDOM[0]#1}' '${RANDOM[0]:-3}' '${RANDOM[0]:+3}' '${#RANDOM[@]}' '${#RANDOM[0]}' '${#RANDOM}' '${!RANDOM[@]}' '$((RANDOM[0]))' '${n:0:2}' '${!r}' '${!r:0:2}' '${RANDOM:-3}' '${RANDOM:+3}'; do declare -n n=RANDOM; r=RANDOM; RANDOM=1; eval "echo \"$w\" \$RANDOM"; done; [ -n "${SRANDOM[0]}" ]; echo $?
+for w in '${RANDOM:0:2}' '${RANDOM#1}' '${RANDOM/1/x}' '${RANDOM^^}' '${RANDOM@Q}' '${RANDOM@a}' '${RANDOM[0]}' '${RANDOM[@]}' '${RANDOM[@]:0:3}' '${RANDOM[@]#1}' '${RANDOM[*]/1/x}' '${RANDOM[1]}' '${RANDOM[0]:0:2}' '${RANDOM[0]#1}' '${RANDOM[0]:-3}' '${RANDOM[0]:+3}' '${#RANDOM[@]}' '${#RANDOM[0]}' '${#RANDOM}' '${!RANDOM[@]}' '$((RANDOM[0]))' '$((RANDOM[1]))' '${n:0:2}' '${!r}' '${!r:0:2}' '${RANDOM:-3}' '${RANDOM:+3}'; do declare -n n=RANDOM; r=RANDOM; RANDOM=1; eval "echo \"$w\" \$RANDOM"; done; [ -n "${SRANDOM[0]}" ]; echo $?
 for c in 50 5.0 5.1 44 42 '' 53; do BASH_COMPAT=$c; RANDOM=1; echo "$c" $RANDOM $RANDOM $RANDOM; RANDOM=0; echo $RANDOM; done; BASH_COMPAT=50 "$BASH" -c 'RANDOM=1; echo $RANDOM $RANDOM'; "$BASH" -O compat44 -c 'RANDOM=1; echo $RANDOM $RANDOM'
 f() { local BASH_COMPAT=44; RANDOM=1; echo $RANDOM $RANDOM; }; f; RANDOM=1; echo $RANDOM $RANDOM; shopt -s compat44; echo $BASH_COMPAT; shopt -u compat44; echo $BASH_COMPAT; BASH_COMPAT=43; shopt compat43 compat44; BASH_COMPAT=99; echo $? $BASH_COMPAT; unset BASH_COMPAT; shopt compat43
 ### special-from-environment
@@ -331,5 +331,5 @@ declare -ia a=(1 2); eval 'a+=(3x)' 2>/dev/null; echo no
 ### output-refused
 # born-c85
 f() { :; }; alias q=1; ls /dev/null >/dev/null; trap : USR1; cd /; cd /usr
-for c in 'type ls' 'type -t ls' 'type nosuch ls' pwd 'declare -p HOME' 'declare -i' 'declare -f f' declare export readonly set 'set -o' shopt 'shopt extglob' trap 'trap -l' 'kill -l' alias 'alias q' hash 'command -v ls' 'command pwd' umask 'umask -S' ulimit dirs 'pushd /' 'cd -' 'help cd' help times enable jobs 'compgen -W a' 'echo a' 'printf a' 'eval pwd' 'printf ""' 'fc -l'; do { eval "$c"; } 2>&1 >&- | sed 's/^.*line [0-9]*: //' ; eval "$c" 2>/dev/null >&-; echo "$c $?"; done
+for c in 'type ls' 'type -t ls' 'type nosuch ls' pwd 'declare -p HOME' 'declare -i' 'declare -f f' declare export readonly set 'set -o' shopt 'shopt extglob' trap 'trap -l' 'kill -l' alias 'alias q' hash 'command -v ls' 'command pwd' umask 'umask -S' ulimit dirs 'pushd /' popd 'cd -' 'help cd' help times enable jobs 'compgen -W a' 'echo a' 'printf a' 'eval pwd' 'printf ""' 'fc -l'; do { eval "$c"; } 2>&1 >&- | sed 's/^.*line [0-9]*: //' ; eval "$c" 2>/dev/null >&-; echo "$c $?"; done
 (trap '' PIPE; { sleep .3; type ls; pwd; echo a; printf b; echo "d$?" >&2; } 2>&1 >&3 3>&- | sed 's/^.*line [0-9]*: //') 3> >(exec true)

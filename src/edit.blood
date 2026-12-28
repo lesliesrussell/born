@@ -370,7 +370,8 @@ priv fn edit_line(mut sh: Sh, ps: str) -> Got1 needs { World } {
         // born-qs2
         e.wake = [1, 2, 3, 14, 15, 28]
         let k = if e.back != 0 { std.mem.replace(mut e.back, 0) } else if sh.o.vi { vi_key(mut e) } else { key() }
-        e.wake.clear()
+        // In the middle of a command only INT, which drops the line, doesn't wait for a key.
+        e.wake = [2]
         if k == -2 { continue }
         if sh.o.vi && (e.vi.cmd || k == 27 || k == 22) {
             if !e.vi.cmd && k == 22 {

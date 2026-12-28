@@ -142,7 +142,7 @@ priv fn builtin(mut sh: Sh, name: str, av: Vec<str>) -> i32 needs { World } fail
     warn(sh, "$name: write error: ${errno_text(e)}")
     let n = r?
     // Two kinds keep their status in bash.
-    if name == "pushd" { return n }
+    if name is "pushd" | "popd" { return n }
     if name is "declare" | "typeset" | "local" && av.len() > 1 {
         let bare = true
         for a in av.slice(1, av.len()) { if !a.starts_with("-") || a.contains("p") { bare = false } }
@@ -2462,6 +2462,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             sh.taken.retain { x => x != n }
             continue
         }
+        if act == "-" { sh.taken.retain { x => x != n } }
         if key == "EXIT" && act != "-" && !act.is_empty() {
             // A signal must not kill us before the trap has run.
             for d in DEADLY {

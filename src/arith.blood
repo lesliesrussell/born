@@ -157,7 +157,10 @@ priv fn a_read(mut sh: Sh, a: Ar, p: Place) -> i64 needs { World } fails { Ctl }
         if k.is_empty() && !given_value(mut sh, p.name) && sh.o.nounset { unbound(sh, p.name)? }
         if k.is_empty() { if sh.o.nounset { fail fatal_ctl(sh) } else { return 0 } }
         // born-bla
-        v = if k == "0" && is_random(sh, p.name) { .Some(draw_random(mut sh, 2)) } else { elem(sh, p.name, k) }
+        if is_random(sh, p.name) {
+            let n = draw_random(mut sh, 2)
+            if k == "0" { v = .Some(move n) }
+        } else { v = elem(sh, p.name, k) }
     } else {
         v = lookup(mut sh, p.name)
     }
