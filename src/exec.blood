@@ -150,7 +150,10 @@ priv fn child_init(mut sh: Sh) needs { World } {
     }
     // born-qwy
     for n in sh.deaf { if n != 20 { let _ = Sys.signal_raw(n, 1) } }
-    for n in sh.soft { let _ = Sys.signal_raw(n, 1) }
+    let own: Vec<i32> = []
+    for n in sh.soft { if (sh.traps.lookup_str(sig_name(n)) ?? "").is_empty() { own.push(n) } }
+    for n in own { let _ = Sys.signal_raw(n, 1) }
+    sh.soft = move own
     sh.awake = false
     for n in sh.deadly { if !keep.contains_str(sig_name(n)) && !sh.deaf.contains(n) { let _ = Sys.signal_raw(n, 0) } }
     sh.deadly.clear()
@@ -1468,6 +1471,8 @@ priv fn launch(mut sh: Sh, path: str, argv: Vec<str>) -> i32 needs { World } {
     let e = exec_file(path, argv, envs)
     if e == 8 && !sh.exe.is_empty() {
         // No `#!`: a fresh shell reads it, knowing nothing of this one but its environment.
+        // born-qwy
+        for n in sh.soft { let _ = Sys.signal_raw(n, 1) }
         let av: Vec<str> = ["born"]
         // born-suh
         if deaf { av.push("--quiet-chld") }
@@ -2101,6 +2106,8 @@ priv fn start_bg(mut sh: Sh, c: Cmd, txt0: str) -> i32 needs { World } fails { C
     if pid == 0 {
         // born-0kk
         sh.told = c is .Simple(_)
+        // born-qwy
+        sh.aside = true
         if sh.o.monitor { let _ = Sys.setpgid(0, 0) } else { hush(mut sh, true) }
         run_child(mut sh, c, false)
     }

@@ -279,5 +279,17 @@ exec /bin/sh -c 'kill -@ $$; echo in'
 END
 done; done
 trap '' INT; "$BASH" -c 'trap "echo e" EXIT; trap - INT; kill -INT $$; echo b'; echo $?; "$BASH" -c 'trap - INT; trap "echo e" EXIT; kill -INT $$; echo b'; echo $?
+### soft-signals-at-a-prompt
+printf '/bin/sh -c "kill -HUP \\$\\$; echo in"\n' >sc; chmod +x sc; trap '' HUP; while IFS= read -r l; do echo "- $l"; HOME=$PWD "$BASH" -i -c "$l" 2>/dev/null </dev/null; echo "= $?"; done <<'END'
+{ trap; } & wait
+trap : HUP; trap - HUP; /bin/sh -c 'kill -HUP $$; echo in'; echo $?
+trap : HUP; trap - HUP; (kill -HUP $BASHPID; echo in); echo $?
+(trap : HUP; trap - HUP; kill -HUP $BASHPID; echo in); echo $?
+trap '' HUP; trap - HUP; /bin/sh -c 'kill -HUP $$; echo in'; echo $?
+trap : HUP; { trap; kill -HUP $BASHPID; echo in; } & wait $!; echo $?
+exec ./sc
+trap : HUP; exec ./sc
+./sc
+END
 ### pipe-ignored-on-arrival
 trap '' PIPE; "$BASH" -c 'yes 2>/dev/null | head -1; echo ${PIPESTATUS[@]}; for i in {1..40000}; do echo $i || exit 7; done 2>/dev/null | :; echo ${PIPESTATUS[@]}; trap'

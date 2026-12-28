@@ -2363,6 +2363,7 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             // Listed, but not a trap of ours: at a prompt INT still ends the command.
             shown.insert(sig_name(n), "")
         } }
+        if sh.aside { for n in sh.soft { if !shown.contains_str(sig_name(n)) { shown.insert(sig_name(n), "") } } }
         // born-0kk
         if !want.is_empty() {
             order.clear()
@@ -2412,10 +2413,10 @@ priv fn b_trap(mut sh: Sh, av: Vec<str>) -> i32 needs { World } {
             continue
         }
         // born-qwy
-        // Once trapped, such a signal is like any other. Before that, there is nothing to reset.
+        // Without a trap there is nothing to reset. Once a subshell has trapped it, such a signal is like any other.
         if sh.soft.contains(n) {
-            if act == "-" { continue }
-            sh.soft.retain { x => x != n }
+            if act == "-" && !sh.traps.contains_str(key) { continue }
+            if !sh.o.interactive { sh.soft.retain { x => x != n } }
         }
         if key == "EXIT" && act != "-" && !act.is_empty() && !sh.o.interactive {
             // A signal must not kill us before the trap has run.

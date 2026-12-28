@@ -111,6 +111,8 @@ pub struct Sh {
     soft: Vec<i32>
     /// After `trap - INT` this shell, but no child of it, hears an INT that was ignored on arrival.
     awake: bool
+    /// A background job of a prompt: `trap` lists the `soft` ones too.
+    aside: bool
     /// The parent's traps, for `trap -p` in a subshell.
     was: Map<str, str>
     /// Environment entries whose names are not identifiers, passed on untouched.
